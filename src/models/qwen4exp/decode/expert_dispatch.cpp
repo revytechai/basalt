@@ -86,6 +86,7 @@ constexpr int64_t kMaxWindowEntries = kMaxWindowRows * 10;
 constexpr int kGroupMaxEntries = 8;
 }  // namespace
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out) {
     using namespace basalt::kernels::cpu;
@@ -397,6 +398,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     d.experts += n_tok * k;
 }
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids, int64_t k) {
     ExpertDispatch& d = *(ExpertDispatch*) user;
     if (d.failed) return;

@@ -130,6 +130,7 @@ bool thp_default_faults_stall(std::string_view enabled, std::string_view defrag)
     return enabled == "always" && defrag == "always";
 }
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 uint64_t thp_ready_huge_bytes(std::string_view buddyinfo, uint64_t page_size, uint64_t huge_size) {
     if (page_size == 0 || huge_size == 0 || page_size > huge_size) return 0;
     if ((page_size & (page_size - 1)) != 0 || (huge_size & (huge_size - 1)) != 0 || (huge_size % page_size) != 0)

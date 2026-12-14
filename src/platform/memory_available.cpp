@@ -181,6 +181,7 @@ struct LoadMemorySample {
     }
 };
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
                                 const std::string& cgroup_root_arg, LoadMemorySample* sample = nullptr) {
     m = HostMemory{};

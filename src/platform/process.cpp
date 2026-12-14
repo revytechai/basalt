@@ -138,6 +138,7 @@ int exited(int status) {
 #endif
 }  // namespace
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 bool spawn_piped(const std::vector<std::string>& argv, const std::string& stderr_path, PipedChild& out,
                  std::string& err) {
     out = PipedChild{};

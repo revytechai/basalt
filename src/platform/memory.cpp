@@ -85,6 +85,7 @@ void release_working_set(uint64_t bytes) {
 }  // namespace
 #endif
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 LockResult lock_resident(void* p, uint64_t bytes, const LockProgress& progress) {
     LockResult r;
     if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
@@ -205,6 +206,7 @@ std::string commit_headroom_note() {
 }
 
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,
                               uint64_t shared_hash, void*& mapping_base, uint64_t& mapping_bytes) {
     (void) shared_hash;
@@ -383,6 +385,7 @@ bool pread_exact(int fd, void* buf, size_t n, off_t off) {
 }
 }  // namespace
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,
                               uint64_t shared_hash, void*& mapping_base, uint64_t& mapping_bytes) {
     mapping_base = nullptr;
