@@ -161,44 +161,70 @@ Channel::Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeou
 uint64_t Channel::send(uint32_t kind, const void* data, size_t n) {
     if (kind == kCreditKind) throw std::invalid_argument("expert link: kind 0 is the link's credit frame");
     if (n > kMaxPayload) throw std::invalid_argument("expert link: payload over the link's limit");
+    usable();
     while (credits_ == 0) take_one();
     Header h;
     h.kind = kind;
     h.seq = send_seq_;
     h.len = n;
-    // header and a small payload leave in one write, so a decode window is one segment on TCP
-    if (n <= 64 * 1024) {
-        std::vector<uint8_t> buf(kHeaderBytes + n);
-        encode_header(h, buf.data());
-        if (n) std::memcpy(buf.data() + kHeaderBytes, data, n);
-        stream_->write_all(buf.data(), buf.size(), timeout_ms_);
-    } else {
-        uint8_t b[kHeaderBytes];
-        encode_header(h, b);
-        stream_->write_all(b, kHeaderBytes, timeout_ms_);
-        stream_->write_all(data, n, timeout_ms_);
-    }
+    write_frame(h, data, n);
     --credits_;
     return send_seq_++;
 }
 
+void Channel::usable() const {
+    if (broken_) throw LinkError(Fail::protocol, "expert link: channel unusable after a partial frame");
+}
+
+// A timeout or error (other than the stream closing) once the first byte may have left breaks the channel: the other
+// side would read the rest out of step.
+void Channel::write_frame(const Header& h, const void* data, size_t n) {
+    try {
+        // header and a small payload leave in one write, so a decode window is one segment on TCP
+        if (n <= 64 * 1024) {
+            std::vector<uint8_t> buf(kHeaderBytes + n);
+            encode_header(h, buf.data());
+            if (n) std::memcpy(buf.data() + kHeaderBytes, data, n);
+            stream_->write_all(buf.data(), buf.size(), timeout_ms_);
+        } else {
+            uint8_t b[kHeaderBytes];
+            encode_header(h, b);
+            stream_->write_all(b, kHeaderBytes, timeout_ms_);
+            stream_->write_all(data, n, timeout_ms_);
+        }
+    } catch (const LinkError& e) {
+        broken_ |= e.kind != Fail::peer_gone;   // a closed stream keeps reporting itself; a cut one would misframe
+        throw;
+    }
+}
+
 Frame Channel::recv() {
+    usable();
     while (pending_.empty()) take_one();
     Frame f = std::move(pending_.front());
     pending_.pop_front();
     Header credit;
     credit.kind = kCreditKind;
     credit.seq = 1;
-    uint8_t b[kHeaderBytes];
-    encode_header(credit, b);
-    stream_->write_all(b, kHeaderBytes, timeout_ms_);
+    // the frame is the caller's now: a credit the other side can no longer take does not lose it. A closed stream
+    // shows on the next call; a cut credit (timeout) has broken the channel through write_frame.
+    try {
+        write_frame(credit, nullptr, 0);
+    } catch (const LinkError&) {
+    }
     return f;
 }
 
-void Channel::read_exact(uint8_t* p, size_t n) {
+void Channel::read_exact(uint8_t* p, size_t n, bool in_frame) {
     size_t done = 0;
     while (done < n) {
-        size_t k = stream_->read_some(p + done, n - done, timeout_ms_);
+        size_t k = 0;
+        try {
+            k = stream_->read_some(p + done, n - done, timeout_ms_);
+        } catch (const LinkError& e) {
+            broken_ |= e.kind != Fail::peer_gone && (in_frame || done > 0);   // part of a frame is consumed: the next read would start mid-frame
+            throw;
+        }
         if (k == 0) throw gone(done ? "(part way through a frame)" : "(read)");
         done += k;
     }
@@ -206,25 +232,33 @@ void Channel::read_exact(uint8_t* p, size_t n) {
 
 void Channel::take_one() {
     uint8_t b[kHeaderBytes];
-    read_exact(b, kHeaderBytes);
+    read_exact(b, kHeaderBytes, false);
     Header h;
     std::string why;
-    if (!decode_header(b, h, why)) throw LinkError(Fail::protocol, "expert link: " + why);
+    if (!decode_header(b, h, why)) {
+        broken_ = true;
+        throw LinkError(Fail::protocol, "expert link: " + why);
+    }
     if (h.kind == kCreditKind) {
-        if (h.len != 0 || h.seq == 0 || h.seq > 0xffffffffu - credits_) throw LinkError(Fail::protocol, "expert link: bad credit frame");
+        if (h.len != 0 || h.seq == 0 || h.seq > 0xffffffffu - credits_) {
+            broken_ = true;   // a credit frame that is not one: what follows cannot be trusted to be in step
+            throw LinkError(Fail::protocol, "expert link: bad credit frame");
+        }
         credits_ += (uint32_t) h.seq;
         return;
     }
 #if !defined(BASALT_LINK_SEED_BUG)
-    if (h.seq != recv_seq_)
+    if (h.seq != recv_seq_) {
+        broken_ = true;   // its payload is still unread on the stream
         throw LinkError(Fail::protocol, "expert link: frame " + std::to_string(h.seq) + " arrived where " + std::to_string(recv_seq_) + " is due");
+    }
 #endif
     ++recv_seq_;
     Frame f;
     f.kind = h.kind;
     f.seq = h.seq;
     f.payload.resize(h.len);
-    if (h.len) read_exact(f.payload.data(), h.len);
+    if (h.len) read_exact(f.payload.data(), h.len, true);
     pending_.push_back(std::move(f));
 }
 
