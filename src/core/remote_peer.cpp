@@ -1,0 +1,137 @@
+// src/core/remote_peer.cpp - RemotePeer and the worker loop (basalt/core/remote_peer.hpp).
+#include "basalt/core/remote_peer.hpp"
+
+#include <cstring>
+
+namespace basalt::core {
+
+namespace {
+struct LaunchHead {
+    int64_t layer, n_tok, k, n_embd;
+};
+// Bounds a launch must stay within before any size is multiplied: a decode window or a prompt chunk's rows, top-k.
+constexpr int64_t kMaxRows = 1 << 16, kMaxK = 64;
+
+template <class T> void append(std::vector<uint8_t>& b, const T* p, size_t n) {
+    const auto* c = reinterpret_cast<const uint8_t*>(p);
+    b.insert(b.end(), c, c + n * sizeof(T));
+}
+}  // namespace
+
+bool RemotePeer::launch(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
+                        std::string& err, float* out) {
+    if (broken_) { err = "remote peer: the link failed on an earlier window"; return false; }
+    if (launched_) { err = "remote peer: launch while a share is running"; return false; }
+    if (n_tok <= 0 || n_tok > kMaxRows || k <= 0 || k > kMaxK) { err = "remote peer: window outside the link's bounds"; return false; }
+    const size_t entries = (size_t) (n_tok * k);
+    LaunchHead h{layer, n_tok, k, n_embd_};
+    std::vector<uint8_t> msg;
+    msg.reserve(sizeof h + (size_t) (n_tok * n_embd_) * sizeof(float) + entries * 2 * sizeof(int32_t));
+    append(msg, &h, 1);
+    append(msg, x, (size_t) (n_tok * n_embd_));
+    append(msg, ids, entries);
+    append(msg, kind, entries);
+    remote_entries_.clear();
+    for (size_t e = 0; e < entries; ++e)
+        if (kind[e] == kExpertKindPeer) remote_entries_.push_back((int64_t) e);
+    try {
+        ch_.send(kLaunch, msg.data(), msg.size());
+    } catch (const link::LinkError& e) {
+        err = std::string("remote peer: ") + e.what();
+        return false;
+    }
+    direct_ = out;
+    launched_ = true;
+    return true;
+}
+
+bool RemotePeer::finish(float* out, std::string& err) {
+    if (!launched_) { err = "remote peer: finish without a launch"; return false; }
+    launched_ = false;
+    broken_ = true;   // until this window's rows are in: a failure leaves a late reply on the link
+    link::Frame f;
+    try {
+        f = ch_.recv();
+    } catch (const link::LinkError& e) {
+        err = std::string("remote peer: ") + e.what();
+        return false;
+    }
+    if (f.kind == kError) {   // a whole reply: the link stays in step
+        broken_ = false;
+        err = "remote peer: the worker refused: " + std::string(f.payload.begin(), f.payload.end());
+        return false;
+    }
+    const size_t row = (size_t) n_embd_ * sizeof(float);
+    if (f.kind != kRows || f.payload.size() != remote_entries_.size() * row) {
+        err = "remote peer: the worker's answer is not this launch's rows";
+        return false;
+    }
+    float* dst = direct_ ? direct_ : out;
+    for (size_t i = 0; i < remote_entries_.size(); ++i)
+        std::memcpy(dst + remote_entries_[i] * n_embd_, f.payload.data() + i * row, row);
+    broken_ = false;
+    return true;
+}
+
+void RemotePeer::close() {
+    try {
+        ch_.send(kClose, nullptr, 0);
+    } catch (const link::LinkError&) {
+    }
+    ch_.close();
+}
+
+namespace {
+// The launch frame's header, checked within bounds before any size from the wire is multiplied. Empty why: usable.
+std::string check_launch(const link::Frame& f, int64_t n_embd, LaunchHead& h) {
+    if (f.kind != RemotePeer::kLaunch || f.payload.size() < sizeof h) return "not a launch frame";
+    std::memcpy(&h, f.payload.data(), sizeof h);
+    if (h.n_embd != n_embd || h.n_tok <= 0 || h.n_tok > kMaxRows || h.k <= 0 || h.k > kMaxK)
+        return "launch frame outside the link's bounds";
+    const size_t entries = (size_t) (h.n_tok * h.k);
+    if (f.payload.size() != sizeof h + (size_t) (h.n_tok * n_embd) * sizeof(float) + entries * 2 * sizeof(int32_t))
+        return "launch frame of the wrong size";
+    return {};
+}
+
+// Runs one checked launch on the local peer; the answer is the rows of the peer's entries, in entry order.
+std::string run_launch(ExpertPeer& local, const link::Frame& f, const LaunchHead& h, int64_t n_embd, std::vector<float>& rows,
+                       std::vector<uint8_t>& answer) {
+    const size_t entries = (size_t) (h.n_tok * h.k);
+    std::vector<float> x((size_t) (h.n_tok * n_embd));
+    std::vector<int32_t> ids(entries), kind(entries);
+    const uint8_t* p = f.payload.data() + sizeof h;
+    std::memcpy(x.data(), p, x.size() * sizeof(float));
+    p += x.size() * sizeof(float);
+    std::memcpy(ids.data(), p, entries * sizeof(int32_t));
+    std::memcpy(kind.data(), p + entries * sizeof(int32_t), entries * sizeof(int32_t));
+    rows.assign(entries * (size_t) n_embd, 0.0f);
+    std::string why;
+    if (!local.launch(h.layer, x.data(), ids.data(), h.n_tok, h.k, kind.data(), why) || !local.finish(rows.data(), why))
+        return why.empty() ? "the local peer failed" : why;
+    for (size_t e = 0; e < entries; ++e)
+        if (kind[e] == kExpertKindPeer) append(answer, rows.data() + e * (size_t) n_embd, (size_t) n_embd);
+    return {};
+}
+}  // namespace
+
+bool serve_expert_peer(link::Channel& ch, ExpertPeer& local, int64_t n_embd, std::string& err) {
+    std::vector<float> rows;
+    try {
+        for (;;) {
+            link::Frame f = ch.recv();
+            if (f.kind == RemotePeer::kClose) return true;
+            LaunchHead h{};
+            std::vector<uint8_t> answer;
+            std::string why = check_launch(f, n_embd, h);
+            if (why.empty()) why = run_launch(local, f, h, n_embd, rows, answer);
+            if (why.empty()) ch.send(RemotePeer::kRows, answer.data(), answer.size());
+            else ch.send(RemotePeer::kError, why.data(), why.size());
+        }
+    } catch (const link::LinkError& e) {
+        err = std::string("worker: ") + e.what();
+        return false;
+    }
+}
+
+}  // namespace basalt::core
