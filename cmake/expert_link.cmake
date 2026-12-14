@@ -1,0 +1,25 @@
+# cmake/expert_link.cmake - the link a remote expert peer talks over (basalt/core/expert_link.hpp): framing, credits,
+# the in-process fake and TCP. No CUDA, so it is part of the host-only build too. The socket calls are in the platform
+# layer (src/platform/socket.cpp).
+find_package(Threads REQUIRED)
+add_library(expert_link STATIC src/core/expert_link.cpp src/platform/socket.cpp)
+target_include_directories(expert_link PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../include)
+target_link_libraries(expert_link PUBLIC Threads::Threads PRIVATE warnings)
+if(WIN32)
+  target_link_libraries(expert_link PRIVATE ws2_32)
+endif()
+if(BUILD_TESTING)
+  add_executable(expert_link_test tests/core/expert_link_test.cpp)
+  target_link_libraries(expert_link_test PRIVATE expert_link warnings)
+  basalt_cpu_test(NAME expert_link_test COMMAND expert_link_test)
+  set_tests_properties(expert_link_test PROPERTIES TIMEOUT 120)
+  # the seeded bug (the receiver skips its sequence check): the suite must catch it, so this test passes by failing
+  add_library(expert_link_seedbug STATIC src/core/expert_link.cpp src/platform/socket.cpp)
+  target_include_directories(expert_link_seedbug PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_compile_definitions(expert_link_seedbug PRIVATE BASALT_LINK_SEED_BUG)
+  target_link_libraries(expert_link_seedbug PUBLIC Threads::Threads PRIVATE warnings)
+  add_executable(expert_link_seedbug_test tests/core/expert_link_test.cpp)
+  target_link_libraries(expert_link_seedbug_test PRIVATE expert_link_seedbug warnings)
+  basalt_cpu_test(NAME expert_link_seedbug_test COMMAND expert_link_seedbug_test)
+  set_tests_properties(expert_link_seedbug_test PROPERTIES WILL_FAIL TRUE TIMEOUT 120)
+endif()
