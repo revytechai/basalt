@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <stdexcept>
 #include <thread>
 
 using namespace basalt::core;
@@ -47,6 +48,31 @@ public:
 private:
     int64_t n_embd_;
     std::vector<float> rows_;
+};
+
+// A local peer whose kernels throw (an allocation or driver failure): the worker must answer, not die.
+// Throws on its first launch, then serves like ThirdsPeer: proves the worker answers the throw and keeps serving.
+class ThrowingPeer final : public ExpertPeer {
+public:
+    explicit ThrowingPeer(int64_t n_embd) : inner_(n_embd) {}
+    bool has(int64_t layer, int64_t e) const override { return inner_.has(layer, e); }
+    bool launch(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind, std::string& err,
+                float* direct) override {
+        if (!thrown_) {
+            thrown_ = true;
+            throw std::runtime_error("boom in the local peer");
+        }
+        return inner_.launch(layer, x, ids, n_tok, k, kind, err, direct);
+    }
+    bool finish(float* out, std::string& err) override { return inner_.finish(out, err); }
+    bool adapt(const float* x, const int32_t* ids, int n, std::string& err) override { return inner_.adapt(x, ids, n, err); }
+    void apply_pending(bool keep) override { inner_.apply_pending(keep); }
+    bool has_pending() const override { return inner_.has_pending(); }
+    void close() override { inner_.close(); }
+
+private:
+    ThirdsPeer inner_;
+    bool thrown_ = false;
 };
 
 constexpr int64_t kEmbd = 64, kTok = 6, kK = 8, kExperts = 256;
@@ -137,6 +163,45 @@ void hostile_frames(const std::string& n, const std::function<Pair()>& make) {
     check(served_ok, n + ": and the worker still closes cleanly after them");
 }
 
+void worker_survives_throw(const std::string& n, const std::function<Pair()>& make) {
+    ThrowingPeer thrower(kEmbd);
+    ThirdsPeer local(kEmbd);
+    auto [a, b] = make();
+    Channel main_ch(std::move(a), 4, 3000), worker_ch(std::move(b), 4, 3000);
+    bool served_ok = false;
+    std::string werr;
+    std::thread worker([&] { served_ok = serve_expert_peer(worker_ch, thrower, kEmbd, werr); });
+    RemotePeer remote(main_ch, thirds(), kEmbd);
+    Window w = window(5, local);
+    bool ok = true;
+    std::string err;
+    rows_of(remote, w, false, ok, err);
+    check(!ok && err.find("boom") != std::string::npos, n + ": an exception in the worker's peer comes back as its reason");
+    Window w2 = window(6, local);
+    bool ok_local = false, ok_remote = false;
+    std::string e_local, e_remote;
+    auto want = rows_of(local, w2, false, ok_local, e_local);
+    auto got = rows_of(remote, w2, false, ok_remote, e_remote);
+    check(ok_local && ok_remote && want == got, n + ": the next window after the throw is served bit-identical: " + e_remote);
+    remote.close();
+    worker.join();
+    check(served_ok, n + ": and the worker keeps serving until close");
+}
+
+// A launch whose frame cannot leave (no reader, tiny buffer): the peer is broken and says so on the next launch.
+void send_fails(const std::string& n) {
+    ThirdsPeer local(kEmbd);
+    auto [a, b] = link::fake_pair(256);
+    Channel main_ch(std::move(a), 4, 100);
+    RemotePeer remote(main_ch, thirds(), kEmbd);
+    Window w = window(9, local);
+    std::string e1, e2;
+    bool first = remote.launch(3, w.x.data(), w.ids.data(), kTok, kK, w.kind.data(), e1);
+    bool second = remote.launch(3, w.x.data(), w.ids.data(), kTok, kK, w.kind.data(), e2);
+    check(!first && !e1.empty(), n + ": a launch whose frame cannot be sent fails");
+    check(!second && e2.find("earlier window") != std::string::npos, n + ": the next launch is refused as broken");
+}
+
 void worker_gone(const std::string& n, const std::function<Pair()>& make) {
     ThirdsPeer local(kEmbd);
     auto [a, b] = make();
@@ -162,6 +227,8 @@ int main() {
     const std::function<Pair()> fake = [] { return link::fake_pair(64 << 10); };
     suite("fake", fake);
     hostile_frames("fake", fake);
+    worker_survives_throw("fake", fake);
+    send_fails("fake");
     worker_gone("fake", fake);
 #if !defined(_WIN32)
     const std::function<Pair()> tcp = [] {
@@ -172,6 +239,7 @@ int main() {
     };
     suite("tcp", tcp);
     hostile_frames("tcp", tcp);
+    worker_survives_throw("tcp", tcp);
     worker_gone("tcp", tcp);
 #endif
     std::printf("remote_peer: %s\n", failures ? "FAILED" : "all ok");
