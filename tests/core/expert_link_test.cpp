@@ -1,0 +1,195 @@
+// tests/core/expert_link_test.cpp - the remote-peer link (basalt/core/expert_link.hpp). CPU only, no GPU, no network
+// beyond loopback. One suite runs against the in-process fake and against TCP on 127.0.0.1: framing, sequence numbers,
+// credits, timeouts, the other side closing (also mid-frame), and the round-trip time of a Qwen4 layer's activations.
+#include "basalt/core/expert_link.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace basalt::core::link;
+
+namespace {
+int failures = 0;
+void check(bool ok, const std::string& what) {
+    std::printf("expert_link %-66s -> %s\n", what.c_str(), ok ? "ok" : "FAILED   <-- WRONG");
+    failures |= !ok;
+}
+using Pair = std::pair<std::unique_ptr<ByteStream>, std::unique_ptr<ByteStream>>;
+using MakePair = std::function<Pair()>;
+
+template <class F> bool fails_with(Fail want, F&& f) {
+    try { f(); } catch (const LinkError& e) { return e.kind == want; } catch (...) { return false; }
+    return false;
+}
+template <class F> bool refuses_argument(F&& f) {
+    try { f(); } catch (const std::invalid_argument&) { return true; } catch (...) { return false; }
+    return false;
+}
+long ms_since(std::chrono::steady_clock::time_point t0) {
+    return (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+std::vector<uint8_t> pattern(size_t n, uint8_t seed) {
+    std::vector<uint8_t> v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = (uint8_t) (seed + i * 131 + (i >> 8));
+    return v;
+}
+void raw_frame(ByteStream& s, uint32_t magic, uint32_t kind, uint64_t seq, const std::vector<uint8_t>& body, size_t send_body) {
+    Header h; h.magic = magic; h.kind = kind; h.seq = seq; h.len = body.size();
+    uint8_t b[kHeaderBytes]; encode_header(h, b);
+    s.write_all(b, kHeaderBytes, 1000);
+    if (send_body) s.write_all(body.data(), send_body, 1000);
+}
+
+void header_codec() {
+    Header h; h.kind = 7; h.seq = 0x0102030405060708ull; h.len = 4096;
+    uint8_t b[kHeaderBytes]; encode_header(h, b);
+    check(b[0] == 'B' && b[1] == 'S' && b[2] == 'L' && b[3] == 'K', "header: magic is BSLK on the wire");
+    check(b[8] == 0x08 && b[15] == 0x01, "header: sequence is little-endian");
+    Header back; std::string why;
+    check(decode_header(b, back, why) && back.kind == 7 && back.seq == h.seq && back.len == 4096, "header: round trip");
+    b[0] = 'X';
+    check(!decode_header(b, back, why) && !why.empty(), "header: wrong magic refused with a reason");
+    Header big; big.len = kMaxPayload + 1; encode_header(big, b);
+    check(!decode_header(b, back, why), "header: length over kMaxPayload refused");
+}
+
+void suite_frames(const char* name, const MakePair& make) {
+    const std::string n = name;
+    {   // round trip, sequences, empty payload
+        auto [a, b] = make();
+        Channel ca(std::move(a), 4, 2000), cb(std::move(b), 4, 2000);
+        auto p1 = pattern(1000, 1), p2 = pattern(0, 0), p3 = pattern(49152, 3);
+        uint64_t s0 = ca.send(1, p1.data(), p1.size());
+        uint64_t s1 = ca.send(2, p2.data(), p2.size());
+        uint64_t s2 = ca.send(3, p3.data(), p3.size());
+        check(s0 == 0 && s1 == 1 && s2 == 2, n + ": send returns sequences 0, 1, 2");
+        Frame f0 = cb.recv(), f1 = cb.recv(), f2 = cb.recv();
+        check(f0.kind == 1 && f0.seq == 0 && f0.payload == p1, n + ": first frame arrives whole");
+        check(f1.kind == 2 && f1.seq == 1 && f1.payload.empty(), n + ": empty payload arrives as a frame");
+        check(f2.kind == 3 && f2.seq == 2 && f2.payload == p3, n + ": 48 KiB payload arrives whole");
+        check(refuses_argument([&] { ca.send(kCreditKind, p1.data(), 1); }), n + ": kind 0 is the link's own and refused to callers");
+    }
+    {   // a payload far over the fake's buffer, read by another thread
+        auto [a, b] = make();
+        Channel ca(std::move(a), 2, 5000), cb(std::move(b), 2, 5000);
+        auto big = pattern(8u << 20, 9);
+        Frame got;
+        std::thread t([&] { try { got = cb.recv(); } catch (...) {} });
+        try { ca.send(5, big.data(), big.size()); } catch (...) {}
+        t.join();
+        check(got.payload == big, n + ": 8 MiB payload arrives whole across partial writes");
+    }
+    {   // credits: window 2, a third send waits and times out until the reader takes one
+        auto [a, b] = make();
+        Channel ca(std::move(a), 2, 150), cb(std::move(b), 2, 2000);
+        auto p = pattern(64, 2);
+        ca.send(1, p.data(), p.size());
+        ca.send(1, p.data(), p.size());
+        check(ca.credits() == 0, n + ": two sends spend the window of 2");
+        auto t0 = std::chrono::steady_clock::now();
+        check(fails_with(Fail::timeout, [&] { ca.send(1, p.data(), p.size()); }), n + ": third send with no credit times out");
+        long ms = ms_since(t0);
+        check(ms >= 100 && ms < 2000, n + ": that timeout honours the channel's 150 ms");
+        bool through = false;
+        try { cb.recv(); through = ca.send(1, p.data(), p.size()) == 2; } catch (...) {}
+        check(through, n + ": a credit back lets the send through, next sequence");
+    }
+    {   // nothing arrives: recv times out, no hang
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 100);
+        auto t0 = std::chrono::steady_clock::now();
+        check(fails_with(Fail::timeout, [&] { cb.recv(); }), n + ": recv with nothing sent times out");
+        check(ms_since(t0) < 2000, n + ": and returns within the timeout");
+    }
+}
+
+void suite_errors(const char* name, const MakePair& make) {
+    const std::string n = name;
+    {   // a frame out of order
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 1000);
+        raw_frame(*a, kMagic, 1, 5, pattern(16, 1), 16);
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": sequence 5 where 0 is due is a protocol error");
+    }
+    {   // a wrong magic
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 1000);
+        raw_frame(*a, 0xdeadbeefu, 1, 0, pattern(16, 1), 16);
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": wrong magic is a protocol error");
+    }
+    {   // the other side closes part way through a frame
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 3000);
+        raw_frame(*a, kMagic, 1, 0, pattern(100, 1), 10);
+        a->close();
+        auto t0 = std::chrono::steady_clock::now();
+        check(fails_with(Fail::peer_gone, [&] { cb.recv(); }), n + ": close mid-frame is 'the other node is gone'");
+        check(ms_since(t0) < 2500, n + ": and is seen before the timeout, not as one");
+    }
+    {   // the other side closes between frames, and a send to a closed side
+        auto [a, b] = make();
+        Channel ca(std::move(a), 64, 1000), cb(std::move(b), 2, 1000);
+        cb.close();
+        check(fails_with(Fail::peer_gone, [&] { ca.recv(); }), n + ": clean close is peer_gone on recv");
+        auto p = pattern(1 << 20, 1);
+        auto t0 = std::chrono::steady_clock::now();
+        check(fails_with(Fail::peer_gone, [&] { for (int i = 0; i < 64; ++i) ca.send(1, p.data(), p.size()); }),
+              n + ": sending to a closed side is peer_gone");
+        check(ms_since(t0) < 2500, n + ": and never hangs");
+    }
+}
+
+void suite_latency(const char* name, const MakePair& make) {
+    const std::string n = name;
+    {   // round trip of one Qwen4 decode window's activations (T=6 x 2048 fp32 = 48 KiB) and back
+        auto [a, b] = make();
+        Channel ca(std::move(a), 8, 5000), cb(std::move(b), 8, 5000);
+        const int iters = 2000;
+        auto x = pattern(49152, 4);
+        std::thread echo([&] {
+            try { for (int i = 0; i < iters; ++i) { Frame f = cb.recv(); cb.send(2, f.payload.data(), f.payload.size()); } } catch (...) {}
+        });
+        std::vector<double> us;
+        bool same = true;
+        try {
+            for (int i = 0; i < iters; ++i) {
+                auto t0 = std::chrono::steady_clock::now();
+                ca.send(1, x.data(), x.size());
+                Frame f = ca.recv();
+                us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+                same &= f.payload == x;
+            }
+        } catch (...) { same = false; }
+        echo.join();
+        std::sort(us.begin(), us.end());
+        if (!us.empty())
+            std::printf("expert_link %s: 48 KiB out and back x%zu: p50 %.1f us, p99 %.1f us, max %.1f us\n", name, us.size(),
+                        us[us.size() / 2], us[us.size() * 99 / 100], us.back());
+        check(same && us.size() == (size_t) iters, n + ": 2000 round trips of 48 KiB return what was sent");
+    }
+}
+}  // namespace
+
+int main() {
+    header_codec();
+    const MakePair fake = [] { return fake_pair(64 << 10); };
+    const MakePair tcp = [] {
+        TcpListener l("127.0.0.1", 0);
+        auto c = tcp_connect("127.0.0.1", l.port(), 2000);
+        auto s = l.accept(2000);
+        return Pair(std::move(c), std::move(s));
+    };
+    for (auto [name, make] : {std::pair{"fake", fake}, std::pair{"tcp", tcp}}) {
+        suite_frames(name, make);
+        suite_errors(name, make);
+        suite_latency(name, make);
+    }
+    std::printf("expert_link: %s\n", failures ? "FAILED" : "all ok");
+    return failures ? 1 : 0;
+}
