@@ -27,6 +27,17 @@ bool MemoryPlan::fits_full() const {
     return held >= experts_total;
 }
 
+std::string plan_kv_floor(int64_t floor, const std::vector<core::KvFloorCard>& cards, const std::vector<uint64_t>& held,
+                          std::vector<uint64_t>& extra) {
+    extra.assign(cards.size(), 0);
+    if (floor == 0) return "";
+    for (size_t i = 0; i < cards.size(); ++i) {
+        const uint64_t bytes = cards[i].plan.bytes(floor), have = i < held.size() ? held[i] : 0;
+        extra[i] = bytes > have ? bytes - have : 0;
+    }
+    return core::kv_floor_refusal(floor, cards);
+}
+
 void settle(MemoryPlan& p) {
     if (!p.why.empty()) {
         p.verdict = "no";

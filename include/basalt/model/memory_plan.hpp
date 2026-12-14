@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "basalt/core/kv_floor.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/peer_hooks.hpp"
@@ -157,6 +158,14 @@ struct TierPeers {
 /// beyond what the reserve keeps for it, takes the tier's slots past its homes), and the experts the host computes. A tier
 /// that cannot open sets p.why to `refusal`.
 void plan_tier_card(CardMemory& c, TierAsk t, int n_layers, const std::string& refusal, MemoryPlan& p, const TierPeers* peers = nullptr);
+
+/// The KV floor (--kv-pool) as the start holds it, card by card: `cards[i]` is card i's floor plan beside its `room` for the floor's
+/// pages (what it holds already, the cells the start backs, counted in) and `held[i]` the pages it backs at start. `extra[i]` is what
+/// the floor adds beside them, the bytes the card's KV grows by (core::KvFloorPlan::bytes less `held`; 0 for no floor). Returns the
+/// start's refusal (core::kv_floor_refusal: the card it does not fit, the numbers, the largest count that does), "" when the floor
+/// fits every card.
+std::string plan_kv_floor(int64_t floor, const std::vector<core::KvFloorCard>& cards, const std::vector<uint64_t>& held,
+                          std::vector<uint64_t>& extra);
 
 /// The verdict once a planner filled the cards and host: "no" when `why` is set, "ram" when experts are off the cards at
 /// start or at the whole context, else "fits".

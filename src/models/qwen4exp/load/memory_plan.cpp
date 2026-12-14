@@ -9,6 +9,7 @@
 #include "basalt/program/flag_rules.hpp"
 #include "context.hpp"
 #include "models/qwen4exp/cli/kv_batch.hpp"
+#include "models/qwen4exp/serve/pool_floor_room.hpp"
 #include "models/qwen4exp/meta.hpp"
 
 namespace basalt::models::qwen4exp {
@@ -31,6 +32,21 @@ struct KvSwitches {
         basalt::core::qsa_set_kv_k8v5(false);
     }
 };
+
+// The elastic KV's base cells per session (elastic_kv_floor), 0 when the start backs the whole context.
+int64_t elastic_base(const Options& o, int64_t want) {
+    const int64_t base = o.batch > 0 ? core::kElasticKvBaseBatch : core::kElasticKvBase;
+    return o.serve && o.kv_resident == 0 && !o.vram_elastic && want > base ? base : 0;
+}
+
+// What a conversation of `positions` holds in layers [lo, hi) of the KV floor (--kv-pool): its cells (the start's own count,
+// serve::floor_conv_cells) in those layers' pools, without the session's fixed part (the floor holds pages alone).
+uint64_t pages_at(const core::ModelGeometry& g, int64_t cells, int64_t lo, int64_t hi) {
+    return core::session_bytes(g, cells, g.n_expert_used, lo, hi) - core::session_bytes(g, cells, g.n_expert_used, 0, 0);
+}
+uint64_t floor_pages(const Options& o, const core::ModelGeometry& g, int64_t elastic, int64_t want, int64_t positions, int64_t lo, int64_t hi) {
+    return pages_at(g, serve::floor_conv_cells(o.batch, elastic, want, positions, basalt::kernels::kVerifySegMaxT), lo, hi);
+}
 
 uint64_t tensor_bytes(const core::Json* tensors, const std::string& name) {
     const core::Json* t = tensors ? tensors->get(name) : nullptr;
@@ -74,8 +90,7 @@ bool split_cards(const model::MemoryAsk& ask, const Options& o, const core::Mode
     for (size_t i = 0; i < n; ++i)
         extra[i] = (uint64_t) (i == 0 ? engine_local::kSplitDrafterMib
                                       : engine_local::kSplitWindowMib + (pair ? engine_local::kSplitPairLaterMib : 0) + (i + 1 == n ? engine_local::kSplitHeadMib : 0)) * kMiB;
-    const int64_t floor = o.serve && o.kv_resident == 0 && !o.vram_elastic && want > (o.batch > 0 ? core::kElasticKvBaseBatch : core::kElasticKvBase)
-                              ? (o.batch > 0 ? core::kElasticKvBaseBatch : core::kElasticKvBase) : 0;
+    const int64_t floor = elastic_base(o, want);
     const int64_t cells = floor > 0 ? floor : want;
     const core::PackFiles pack = core::PackFiles::from(srcs);
     const std::vector<std::string> shards = {ask.req.paths.front()};
@@ -111,13 +126,38 @@ bool split_cards(const model::MemoryAsk& ask, const Options& o, const core::Mode
     kv.fixed_full.assign(n, full0);
     const model::SplitCut cut = model::plan_split(o.gpus, ask.cards, spec, kv, p);
     on_gpus_full = 0;
+    // the KV floor (--kv-pool), held once everything else is placed: each card's layers' conversations beside the room its
+    // cache leaves above the slots a token needs (the start's hold_pool_floor)
+    std::vector<uint64_t> floor_extra(p.cards.size(), 0);
+    if (o.kv_floor != 0 && floor > 0 && p.why.empty()) {
+        std::vector<core::KvFloorCard> fc;
+        std::vector<uint64_t> held;
+        for (size_t i = 0; i < p.cards.size(); ++i) {
+            const int lo = cut.first[i], end = i + 1 < cut.first.size() ? cut.first[i + 1] : (int) g.n_layers;
+            core::KvFloorCard c;
+            c.label = "CUDA" + std::to_string(ask.cards[i].device);
+            c.plan.slots = std::max(o.batch, 1);
+            c.plan.context = want;
+            c.plan.conv = [&, lo, end](int64_t q) { return floor_pages(o, g, floor, want, q, lo, end); };
+            const uint64_t have = pages_at(g, floor, lo, end);   // the cells the start backs
+            const int64_t cache = (int64_t) spec.room[i] - (int64_t) cut.need[i];
+            c.room = have + (uint64_t) std::max<int64_t>(0, cache - (int64_t) ((uint64_t) (K * (end - lo)) * slot));
+            held.push_back(have);
+            fc.push_back(std::move(c));
+        }
+        p.why = model::plan_kv_floor(o.kv_floor, fc, held, floor_extra);
+        for (model::CardMemory& m : p.cards) {
+            m.kv += floor_extra[(size_t) (&m - p.cards.data())];
+            m.kv_full = std::max(m.kv_full, m.kv);
+        }
+    }
     for (size_t i = 0; i < p.cards.size(); ++i) {
         model::CardMemory& m = p.cards[i];
         m.reserve = keep;
         m.runtime = extra[i];
         const int end = i + 1 < cut.first.size() ? cut.first[i + 1] : (int) g.n_layers;
         const int64_t mine = (int64_t) (end - cut.first[i]) * g.n_expert;
-        const int64_t room = (int64_t) spec.room[i] - (int64_t) cut.need[i];
+        const int64_t room = (int64_t) spec.room[i] - (int64_t) cut.need[i] - (int64_t) floor_extra[i];
         const int64_t slots = std::min<int64_t>(std::max<int64_t>(room, 0) / (int64_t) slot, mine);
         const uint64_t tail = m.kv_full > m.kv ? m.kv_full - m.kv : 0;
         const int64_t left = (std::max<int64_t>(room, 0) - (int64_t) tail) / (int64_t) slot;
@@ -258,16 +298,18 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     }
     c.workspace += core::cuda_malloc_bytes((uint64_t) n_vocab * 4);   // the logits
 
+    int64_t kv_floor_elastic = 0;   // the elastic KV's base cells, 0 when the whole context is backed
     // the session: the elastic KV backs its first cells at start, the rest come out of the cache's last slots
     {
         const KvSwitches kv(ask.kv);
-        const int64_t floor = o.serve && want > core::kElasticKvBaseBatch ? (o.batch > 0 ? core::kElasticKvBaseBatch : core::kElasticKvBase) : 0;
+        const int64_t floor = elastic_base(o, want);
         const uint64_t at = core::session_bytes(g, want, g.n_expert_used);
         const uint64_t base = core::session_bytes(g, floor > 0 ? floor : want, g.n_expert_used);
         const uint64_t more = core::session_bytes(g, want + 1024, g.n_expert_used);
         c.kv = base;
         c.kv_full = at;
         c.kv_per_token = (more - at) / 1024;
+        kv_floor_elastic = floor;
     }
 
     // what the start allocates after the cache, beside the reserve (cache_size's late and first terms)
@@ -287,6 +329,23 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         if (!split_cards(ask, o, srcs, g, i8, c.reserve, slot, want, p, on_gpus_full)) return;
     } else {
         // the RAM copy of the experts and its mapping on the card
+        // the KV floor (--kv-pool), held once everything else is placed (Engine::hold_pool_floor): the conversations of every slot
+        // beside the room the cache leaves above the slots a token needs; the cells the start backs count toward it
+        // (with the whole context backed at start, the floor is held already)
+        const int64_t least = g.n_expert_used * g.n_layers;
+        if (o.kv_floor != 0 && kv_floor_elastic > 0) {
+            const uint64_t have = pages_at(g, kv_floor_elastic, 0, -1);
+            core::KvFloorCard fc;
+            fc.plan.slots = std::max(o.batch, 1);
+            fc.plan.context = want;
+            fc.plan.conv = [&](int64_t q) { return floor_pages(o, g, kv_floor_elastic, want, q, 0, -1); };
+            const int64_t cache = (int64_t) c.free - (int64_t) (c.weights + c.workspace + c.kv + c.reserve + c.runtime) - least * (int64_t) slot;
+            fc.room = have + (uint64_t) std::max<int64_t>(0, cache);
+            std::vector<uint64_t> more;
+            p.why = model::plan_kv_floor(o.kv_floor, {fc}, {have}, more);
+            c.kv += more[0];
+            c.kv_full = std::max(c.kv_full, c.kv);
+        }
         const int64_t room = (int64_t) c.free - (int64_t) (c.weights + c.workspace + c.kv + c.reserve + c.runtime);
         // the cache holds at most the profile's pairs (every expert); the elastic KV's tail takes the slots past the room
         // that leaves first, then the cache's own
@@ -307,11 +366,11 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
             on_gpus_full = std::min<int64_t>(n_experts, full + dealt);
         }
         // a token reads K experts in every layer: a cache that the full context's KV leaves fewer slots than that cannot run
-        const int64_t least = g.n_expert_used * g.n_layers;
-        if (left < least) {
+        // (a KV floor's refusal stands)
+        if (p.why.empty() && left < least) {
             p.why = "--max-context " + std::to_string(want) + ": its KV leaves the main card's expert cache " +
                     std::to_string(std::max<int64_t>(left, 0)) + " slots, a token needs " + std::to_string(least);
-        } else if (room < (int64_t) slot) {
+        } else if (p.why.empty() && room < (int64_t) slot) {
             p.why = "the main card has " + std::to_string(c.free >> 20) + " MiB free; the dense weights, the session and the reserve take " +
                     std::to_string((c.weights + c.workspace + c.kv + c.reserve + c.runtime) >> 20) + " MiB, which leaves no expert cache";
         }

@@ -4,6 +4,7 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/memory_plan.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -158,6 +159,59 @@ bool has(const std::string& s, const std::string& part) {
     std::fprintf(stderr, "  missing %s in %s\n", part.c_str(), s.c_str());
     return false;
 }
+
+// a card of 16 GiB free with a KV floor: 1 KiB of K/V a position (a conversation of the 1M context is 1 GiB), the first 64K
+// positions of a conversation backed at start, 16 slots, 5 GiB of weights, a GiB reserve, 64 experts of 256 MiB that take what the KV
+// leaves (plan_kv_floor, as a planner lays the floor out)
+class FloorPlanner final : public ModelAdapter {
+public:
+    int64_t floor = 0;
+    int slots = 16;
+    const char* arch() const override { return "made-up"; }
+    std::string validate(const basalt::GgufFile&) const override { return {}; }
+    ModelDesc describe(const basalt::GgufFile&) const override { return {}; }
+    TokenizerSpec tokenizer_spec() const override { return {}; }
+    int max_slots() const override { return 4; }
+    basalt::program::GpuModes gpu_modes() const override { return {}; }
+    TokenNames token_names() const override { return {}; }
+    PreTokenizer pretokenizer() const override { return {}; }
+    basalt::program::grammar::ToolForm tool_form() const override { return {}; }
+    KvFormats kv_formats() const override { return {{"fp16"}}; }
+    void plan_memory(const MemoryAsk& ask, MemoryPlan& p) const override {
+        p.kv = ask.kv;
+        p.context = ask.context;
+        p.longest = 1 << 20;
+        p.experts_total = 64;
+        p.experts_total_bytes = 64 * 256 * kMiB;
+        CardMemory c;
+        c.role = "main";
+        c.free = ask.cards[0].free;
+        c.total = ask.cards[0].total;
+        c.reserve = 1024 * kMiB;
+        c.weights = 5120 * kMiB;
+        c.kv_per_token = 1024;
+        c.kv_full = c.kv_per_token * (uint64_t) ask.context;
+        const uint64_t base = 65536 * 1024;
+        c.kv = base;
+        const int64_t least = 8;   // experts a token needs
+        basalt::core::KvFloorCard fc;
+        fc.plan.slots = slots;
+        fc.plan.context = ask.context;
+        fc.plan.conv = [](int64_t pos) { return (uint64_t) pos * 1024; };
+        const int64_t beyond = (int64_t) c.free - (int64_t) (c.weights + c.reserve + c.kv) - least * 256 * (int64_t) kMiB;
+        fc.room = base + (uint64_t) std::max<int64_t>(0, beyond);
+        std::vector<uint64_t> more;
+        p.why = plan_kv_floor(floor, {fc}, {base}, more);
+        c.kv += more[0];
+        c.kv_full = std::max(c.kv_full, c.kv);
+        const int64_t left = (int64_t) c.free - (int64_t) (c.weights + c.reserve + c.kv);
+        c.experts = c.experts_full = std::clamp<int64_t>(left / (int64_t) (256 * kMiB), 0, 64);
+        c.expert_bytes = (uint64_t) c.experts * 256 * kMiB;
+        p.host.experts = 64 - c.experts;
+        p.cards.push_back(c);
+    }
+};
+
 
 }  // namespace
 
@@ -414,6 +468,49 @@ int main() {
         CHECK(on_peers == 12 * 64 && p.host.experts == 0);
         CHECK(p.cards[1].experts > 0 && p.cards[2].experts > 0 && p.cards[3].experts > p.cards[1].experts);
         CHECK(p.cards[0].experts == 12 * 64);
+    }
+    // the KV floor (--kv-pool): "on" backs what the start backs; "full" the slots' whole contexts; N tokens whole conversations
+    // and the rest in one; a floor the card cannot hold is refused as the start refuses it, with the count that fits
+    {
+        FloorPlanner m;
+        const uint64_t base = 64ull * 1024 * kMiB / 1024;   // 64K positions of 1 KiB
+        const auto json = [&](int64_t floor, int64_t context) {
+            m.floor = floor;
+            return memory_json(m, ask("fp16", context));
+        };
+        const std::string on = json(0, 1 << 20);
+        CHECK(has(on, "\"kv\":{\"bytes\":" + std::to_string(base)) && has(on, "\"verdict\":\"ram\""));
+        // full: 16 conversations of the whole 1M context, 16 GiB, past what the card has: refused
+        const std::string full = json(basalt::core::kKvFloorFull, 1 << 20);
+        CHECK(has(full, "\"verdict\":\"no\"") && has(full, "--kv-pool full (16x1048576) needs 16384 MiB of KV"));
+        CHECK(has(full, "limit is --kv-pool "));
+        // a shorter context: the floor of 16 x 256K is 4 GiB of KV, the card holds it and the experts take what is left
+        const std::string small = json(basalt::core::kKvFloorFull, 262144);
+        CHECK(has(small, "\"kv\":{\"bytes\":" + std::to_string(4096 * kMiB)) && small.find("\"verdict\":\"no\"") == std::string::npos);
+        CHECK(has(small, "\"experts\":{\"count\":24,") && has(on, "\"experts\":{\"count\":39,"));   // (16 - 5 - 1 - 4) GiB, and 64 MiB of KV
+        CHECK(has(small, "\"full\":4294967296"));
+        // N tokens: 300000 is one whole 262144-token conversation and 37856 positions of the next
+        const std::string n = json(300000, 262144);
+        CHECK(has(n, "\"kv\":{\"bytes\":" + std::to_string((262144ull + 37856ull) * 1024)));
+        // N within what the start backs adds nothing; N past every slot is full
+        CHECK(has(json(1000, 262144), "\"kv\":{\"bytes\":" + std::to_string(base)));
+        CHECK(has(json(5000000, 262144), "\"kv\":{\"bytes\":" + std::to_string(4096 * kMiB)));
+        // the limit a refusal names starts: full does not fit at 1M, its count of tokens does
+        m.floor = basalt::core::kKvFloorFull;
+        MemoryPlan p;
+        m.plan_memory(ask("fp16", 1 << 20), p);
+        const size_t at = p.why.find("limit is --kv-pool ");
+        CHECK(at != std::string::npos);
+        const int64_t fits = at == std::string::npos ? 0 : std::stoll(p.why.substr(at + 19));
+        CHECK(fits > 0 && fits < 16ll << 20);
+        MemoryPlan q;
+        m.floor = fits;
+        m.plan_memory(ask("fp16", 1 << 20), q);
+        CHECK(q.why.empty());
+        m.floor = fits + 1;
+        MemoryPlan r;
+        m.plan_memory(ask("fp16", 1 << 20), r);
+        CHECK(!r.why.empty());
     }
     if (g_fail == 0) std::printf("memory_plan_test: ok\n");
     return g_fail == 0 ? 0 : 1;
