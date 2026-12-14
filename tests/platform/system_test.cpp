@@ -68,6 +68,7 @@ void trimmed_view_case() {
 #endif
 }  // namespace
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 int main() {
     using namespace basalt::platform;
     check(process_id() > 0, "process_id is positive");

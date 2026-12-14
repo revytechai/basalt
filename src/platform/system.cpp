@@ -37,6 +37,7 @@ extern "C" { extern char** environ; }
 
 namespace basalt::platform {
 
+/* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr) {
     if (argv.empty()) return std::nullopt;
 #if defined(_WIN32)
