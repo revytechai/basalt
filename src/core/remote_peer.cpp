@@ -2,6 +2,7 @@
 #include "basalt/core/remote_peer.hpp"
 
 #include <cstring>
+#include <exception>
 
 namespace basalt::core {
 
@@ -37,6 +38,7 @@ bool RemotePeer::launch(int64_t layer, const float* x, const int32_t* ids, int64
     try {
         ch_.send(kLaunch, msg.data(), msg.size());
     } catch (const link::LinkError& e) {
+        broken_ = true;   // part of the frame may be on the link: nothing more can be sent in step
         err = std::string("remote peer: ") + e.what();
         return false;
     }
@@ -124,7 +126,17 @@ bool serve_expert_peer(link::Channel& ch, ExpertPeer& local, int64_t n_embd, std
             LaunchHead h{};
             std::vector<uint8_t> answer;
             std::string why = check_launch(f, n_embd, h);
-            if (why.empty()) why = run_launch(local, f, h, n_embd, rows, answer);
+            if (why.empty()) {
+                try {   // a throwing local peer (allocation, driver) answers with its reason; the worker keeps serving
+                    why = run_launch(local, f, h, n_embd, rows, answer);
+                } catch (const std::exception& e) {
+                    why = std::string("the local peer threw: ") + e.what();
+                    answer.clear();
+                } catch (...) {
+                    why = "the local peer threw a non-standard exception";
+                    answer.clear();
+                }
+            }
             if (why.empty()) ch.send(RemotePeer::kRows, answer.data(), answer.size());
             else ch.send(RemotePeer::kError, why.data(), why.size());
         }

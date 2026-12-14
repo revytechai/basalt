@@ -49,9 +49,9 @@ private:
     std::set<std::pair<int64_t, int64_t>> held_;
     int64_t n_embd_;
     bool launched_ = false;
-    bool broken_ = false;   // a finish failed before its rows came: a late reply could pass for the next window's
+    bool broken_ = false;   // a launch send or a finish receive failed: the link may hold a cut frame or a late reply
     float* direct_ = nullptr;
-    std::vector<int64_t> remote_entries_;   // the entries of the running launch with kind 2, in order
+    std::vector<int64_t> remote_entries_;   // the entries of the running launch with kind kExpertKindPeer, in order
 };
 
 /// Serves local over ch until the main side sends kClose (true) or the link fails (false, err says why).
