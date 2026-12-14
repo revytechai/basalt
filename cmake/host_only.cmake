@@ -36,7 +36,7 @@ if(BUILD_TESTING)
   target_link_libraries(path_utf8_test PRIVATE platform)
   basalt_cpu_test(NAME path_utf8_test COMMAND path_utf8_test)
   # the platform seams: thread placement and topology, the system questions, the piped child, the file writes
-  foreach(_t cpu_test compiler_test region_test process_pipe_test system_test file_write_test)
+  foreach(_t cpu_test compiler_test region_test process_pipe_test system_test file_write_test temp_dir_test)
     add_executable(platform_${_t} tests/platform/${_t}.cpp)
     target_link_libraries(platform_${_t} PRIVATE platform Threads::Threads)
     target_include_directories(platform_${_t} PRIVATE include)

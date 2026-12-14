@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -353,7 +354,15 @@ std::string module_path() {
 }
 
 std::string temp_dir() {
-    return "/tmp";
+    // TMPDIR when it names a writable directory by an absolute path (POSIX's variable for this), else /tmp, as it was:
+    // a relative one would follow the engine's working directory, a stale one would fail every scratch write.
+    const char* t = std::getenv("TMPDIR");
+    if (t == nullptr || t[0] != '/') return "/tmp";
+    std::string s(t);
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    struct stat st{};
+    if (::stat(s.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || ::access(s.c_str(), W_OK | X_OK) != 0) return "/tmp";
+    return s;
 }
 
 int64_t pread(int fd, void* dst, size_t n, uint64_t off) {
