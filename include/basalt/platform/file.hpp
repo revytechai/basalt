@@ -67,8 +67,9 @@ std::string module_path();
 /// the OS does not name the executable.
 std::string install_root();
 
-/// The directory for scratch files, with no trailing separator: the system's temp directory on Windows, /tmp on
-/// Linux. Never empty; where the OS cannot name one it says ".".
+/// The directory for scratch files, with no trailing separator (the root itself excepted): the system's temp directory
+/// on Windows; elsewhere TMPDIR when it is an absolute path to a writable directory, else /tmp. Never empty; where the
+/// OS cannot name one it says ".".
 std::string temp_dir();
 
 /// Reads up to `n` bytes at the absolute offset `off` into `dst`, without moving any file position. Returns the
