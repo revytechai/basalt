@@ -46,6 +46,8 @@ public:
     void apply_pending(bool) override { pending_ = false; }
     bool has_pending() const override { return pending_; }
     void close() override { closed_ = true; }
+    bool launched_direct() const override { return launched_ && direct_ != nullptr; }
+    int64_t max_entries() const override { return 6; }
     bool closed_ = false;
 
 private:
@@ -74,6 +76,15 @@ bool dispatch(ExpertPeer& peer, const Window& w, std::vector<float>& out, bool d
     return peer.launch(0, w.x.data(), w.ids.data(), w.n_tok, w.k, kind.data(), err, direct ? out.data() : nullptr) &&
            peer.finish(out.data(), err);
 }
+// The dispatch's wide-window rule (qwen4exp decode): more entries than the peer takes and its entries go to the CPU.
+int64_t peer_kinds(const ExpertPeer& peer, const std::vector<int32_t>& ids, std::vector<int32_t>& kind) {
+    kind.assign(ids.size(), -1);
+    const bool fits = (int64_t) ids.size() <= peer.max_entries();
+    int64_t n = 0;
+    for (size_t e = 0; e < ids.size(); ++e)
+        if (fits && peer.has(0, ids[e])) { kind[e] = kExpertKindPeer; ++n; }
+    return n;
+}
 }  // namespace
 
 int main() {
@@ -95,6 +106,25 @@ int main() {
         check(out[1 * n_embd] == -1 && out[5 * n_embd] == -1, how + ": the main card's entries are left alone");
         std::vector<float> z;
         check(dispatch(peer, zero, z, direct, err) && z[0] == 0 && z[3] == 0, how + ": a zero row of the peer's arrives as zeros");
+    }
+    {
+        OddPeer q(n_embd);
+        const ExpertPeer& view = q;
+        std::vector<int32_t> kind;
+        check(peer_kinds(view, {1, 2, 5, 4, 3, 0}, kind) == 3, "a window within max_entries gives the peer its experts");
+        check(peer_kinds(view, {1, 2, 5, 4, 3, 0, 7}, kind) == 0 && kind[0] == -1, "a wider window gives the peer nothing");
+        ExpertPeer& peer = q;
+        std::vector<float> out(w.ids.size() * (size_t) n_embd, 0.0f);
+        std::vector<int32_t> k2(w.ids.size(), 0);
+        for (size_t e = 0; e < w.ids.size(); ++e) k2[e] = peer.has(0, w.ids[e]) ? kExpertKindPeer : 0;
+        std::string e1;
+        check(!peer.launched_direct(), "no launch: nothing is being written directly");
+        check(peer.launch(0, w.x.data(), w.ids.data(), w.n_tok, w.k, k2.data(), e1, out.data()) && peer.launched_direct(),
+              "a launch with rows given is a direct one");
+        check(peer.finish(out.data(), e1) && !peer.launched_direct(), "finish ends it");
+        check(peer.launch(0, w.x.data(), w.ids.data(), w.n_tok, w.k, k2.data(), e1) && !peer.launched_direct(),
+              "a launch without rows is not direct");
+        check(peer.finish(out.data(), e1), "and finishes");
     }
     OddPeer p(n_embd);
     ExpertPeer& peer = p;
