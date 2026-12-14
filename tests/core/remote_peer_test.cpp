@@ -44,6 +44,8 @@ public:
     void apply_pending(bool) override {}
     bool has_pending() const override { return false; }
     void close() override {}
+    bool launched_direct() const override { return false; }
+    int64_t max_entries() const override { return 1 << 20; }
 
 private:
     int64_t n_embd_;
@@ -69,6 +71,8 @@ public:
     void apply_pending(bool keep) override { inner_.apply_pending(keep); }
     bool has_pending() const override { return inner_.has_pending(); }
     void close() override { inner_.close(); }
+    bool launched_direct() const override { return inner_.launched_direct(); }
+    int64_t max_entries() const override { return inner_.max_entries(); }
 
 private:
     ThirdsPeer inner_;
@@ -114,6 +118,24 @@ void suite(const std::string& n, const std::function<Pair()>& make) {
     std::thread worker([&] { served_ok = serve_expert_peer(worker_ch, served, kEmbd, werr); });
     RemotePeer remote(main_ch, thirds(), kEmbd);
     check(remote.has(3, 0) && remote.has(3, 255) && !remote.has(3, 1) && !remote.has(2, 0), n + ": has() answers from the held set");
+    check(remote.max_entries() == RemotePeer::kMaxEntries, n + ": max_entries() is the launch frame's entry bound");
+    {   // rows and k each in bounds, their product past kMaxEntries: refused before anything is sent
+        const int64_t rows = 1 << 16, k2 = 2;
+        std::vector<float> xw((size_t) (rows * kEmbd), 0.0f);
+        std::vector<int32_t> idw((size_t) (rows * k2), 0), kw((size_t) (rows * k2), 0);
+        std::string ew;
+        check(!remote.launch(3, xw.data(), idw.data(), rows, k2, kw.data(), ew) && ew.find("bounds") != std::string::npos,
+              n + ": a window of more than max_entries() entries is refused: " + ew);
+    }
+    {
+        Window w0 = window(77, local);
+        bool ok0 = false;
+        std::string e0;
+        std::vector<float> out0((size_t) (kTok * kK * kEmbd), 0.0f);
+        ok0 = remote.launch(3, w0.x.data(), w0.ids.data(), kTok, kK, w0.kind.data(), e0, out0.data());
+        check(ok0 && !remote.launched_direct(), n + ": the remote rows land at finish, so the dispatch may clear its rows first");
+        check(remote.finish(out0.data(), e0), n + ": and that window finishes: " + e0);
+    }
     bool all_same = true, all_ok = true;
     for (uint32_t s = 1; s <= 200; ++s) {
         Window w = window(s, local);

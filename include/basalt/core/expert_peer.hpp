@@ -29,6 +29,11 @@ public:
     virtual void apply_pending(bool wait) = 0;
     virtual bool has_pending() const = 0;
     virtual void close() = 0;
+
+    /// True while a launch given out rows may still be writing them (the dispatch must not clear those rows).
+    virtual bool launched_direct() const = 0;
+    /// The most entries (n_tok x k) one launch takes; a wider window's peer entries run on the main side instead.
+    virtual int64_t max_entries() const = 0;
 };
 
 }  // namespace basalt::core

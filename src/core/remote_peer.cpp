@@ -23,7 +23,7 @@ bool RemotePeer::launch(int64_t layer, const float* x, const int32_t* ids, int64
                         std::string& err, float* out) {
     if (broken_) { err = "remote peer: the link failed on an earlier window"; return false; }
     if (launched_) { err = "remote peer: launch while a share is running"; return false; }
-    if (n_tok <= 0 || n_tok > kMaxRows || k <= 0 || k > kMaxK) { err = "remote peer: window outside the link's bounds"; return false; }
+    if (n_tok <= 0 || n_tok > kMaxRows || k <= 0 || k > kMaxK || n_tok * k > kMaxEntries) { err = "remote peer: window outside the link's bounds"; return false; }
     const size_t entries = (size_t) (n_tok * k);
     LaunchHead h{layer, n_tok, k, n_embd_};
     std::vector<uint8_t> msg;

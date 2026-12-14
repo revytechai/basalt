@@ -8,7 +8,7 @@
 
 namespace basalt::core {
 
-class PeerExperts;
+class ExpertPeer;
 
 /// The adapter's own state.  One per session, reused every layer so the token path allocates nothing.
 struct ExpertDispatch {
@@ -124,8 +124,8 @@ struct ExpertDispatch {
     std::vector<float> usage;
     int64_t multi_misses = 0;      ///< distinct (layer, expert) pairs the CPU computed in verify windows
     int64_t multi_entries = 0;     ///< routed (token, expert) entries the CPU served in verify windows
-    /// Multi-GPU: the second GPU's tier.  Its experts are computed there instead of on the CPU (kind 2).
-    PeerExperts* peer = nullptr;
+    /// Multi-GPU or a remote worker: the peer tier.  Its experts are computed there instead of on the CPU (kind 2).
+    ExpertPeer* peer = nullptr;
     int64_t peer_entries = 0;      ///< routed entries the peer served in verify windows
     /// The server's expert map: the sample's routed entries in verify windows (counted once the server asks for it).
     ExpertMapTally map;

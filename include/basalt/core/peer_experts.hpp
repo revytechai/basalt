@@ -206,7 +206,8 @@ public:
 
     int64_t resident() const { return resident_; }
     /// the last launch writes its rows into the host rows itself (the caller must not touch them)
-    bool launched_direct() const { return launched_direct_; }
+    bool launched_direct() const override { return launched_direct_; }
+    int64_t max_entries() const override { return capacity(); }
     double gib() const { return cache_.gib(); }
     int64_t entries() const { return entries_; }      ///< routed entries the peer computed
     int64_t experts() const { return experts_; }      ///< distinct (layer, expert) the peer computed

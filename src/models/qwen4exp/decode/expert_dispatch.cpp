@@ -3,7 +3,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
 #include "basalt/core/load_progress.hpp"
-#include "basalt/core/peer_experts.hpp"
+#include "basalt/core/expert_peer.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/core/pinned.hpp"
@@ -260,7 +260,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     : (e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2 : -1;
         }
     }
-    const bool peer_ok = d.peer != nullptr && n <= basalt::core::PeerExperts::capacity();
+    const bool peer_ok = d.peer != nullptr && n <= d.peer->max_entries();
     if (d.peer != nullptr && !ext && !peer_ok)   // a wide window: the peer's entries run on the CPU, from the host's blob
         for (int64_t i = 0; i < n; ++i)
             if (kind[i] == 2) kind[i] = -1;

@@ -28,6 +28,7 @@ static_assert(std::endian::native == std::endian::little, "the remote peer's fra
 class RemotePeer final : public ExpertPeer {
 public:
     static constexpr uint32_t kLaunch = 1, kRows = 2, kError = 3, kClose = 4;
+    static constexpr int64_t kMaxEntries = 1 << 16;   ///< entries (n_tok x k) in one launch frame
 
     RemotePeer(link::Channel& ch, std::set<std::pair<int64_t, int64_t>> held, int64_t n_embd)
         : ch_(ch), held_(std::move(held)), n_embd_(n_embd) {}
@@ -43,6 +44,8 @@ public:
     void apply_pending(bool) override {}
     bool has_pending() const override { return false; }
     void close() override;
+    bool launched_direct() const override { return false; }   // the rows land at finish, never during the window
+    int64_t max_entries() const override { return kMaxEntries; }
 
 private:
     link::Channel& ch_;
