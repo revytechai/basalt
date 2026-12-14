@@ -8,6 +8,7 @@
 #include <vector>
 
 using basalt::core::ExpertPeer;
+using basalt::core::kExpertKindPeer;
 
 namespace {
 int failures = 0;
@@ -25,18 +26,19 @@ public:
         if (launched_) { err = "launch while a share is running"; return false; }
         rows_.assign((size_t) (n_tok * k * n_embd_), 0.0f);
         for (int64_t e = 0; e < n_tok * k; ++e) {
-            if (kind[e] != 2) continue;
+            if (kind[e] != kExpertKindPeer) continue;
             if (!has(0, ids[e])) { err = "entry names an expert the peer does not hold"; return false; }
             for (int64_t c = 0; c < n_embd_; ++c) rows_[(size_t) (e * n_embd_ + c)] = x[(e / k) * n_embd_ + c] * (float) (ids[e] + 1);
         }
+        mine_.assign(kind, kind + n_tok * k);
         direct_ = out;
-        if (direct_) for (size_t i = 0; i < rows_.size(); ++i) if (kind[i / (size_t) n_embd_] == 2) direct_[i] = rows_[i];
+        if (direct_) copy_mine(direct_);
         launched_ = true;
         return true;
     }
     bool finish(float* out, std::string& err) override {
         if (!launched_) { err = "finish without a launch"; return false; }
-        if (!direct_) for (size_t i = 0; i < rows_.size(); ++i) if (rows_[i] != 0.0f) out[i] = rows_[i];
+        if (!direct_) copy_mine(out);
         launched_ = false;
         return true;
     }
@@ -47,8 +49,13 @@ public:
     bool closed_ = false;
 
 private:
+    void copy_mine(float* out) const {   // exactly the rows of the peer's entries, zeros included
+        for (size_t i = 0; i < rows_.size(); ++i)
+            if (mine_[i / (size_t) n_embd_] == kExpertKindPeer) out[i] = rows_[i];
+    }
     int64_t n_embd_;
     std::vector<float> rows_;
+    std::vector<int32_t> mine_;
     float* direct_ = nullptr;
     bool launched_ = false;
     bool pending_ = false;
@@ -62,7 +69,7 @@ struct Window {
 };
 bool dispatch(ExpertPeer& peer, const Window& w, std::vector<float>& out, bool direct, std::string& err) {
     std::vector<int32_t> kind(w.ids.size());
-    for (size_t e = 0; e < w.ids.size(); ++e) kind[e] = peer.has(0, w.ids[e]) ? 2 : 0;
+    for (size_t e = 0; e < w.ids.size(); ++e) kind[e] = peer.has(0, w.ids[e]) ? kExpertKindPeer : 0;
     out.assign(w.ids.size() * (size_t) w.n_embd, -1.0f);
     return peer.launch(0, w.x.data(), w.ids.data(), w.n_tok, w.k, kind.data(), err, direct ? out.data() : nullptr) &&
            peer.finish(out.data(), err);
@@ -73,6 +80,8 @@ int main() {
     const int64_t n_embd = 4;
     // token 0 routes to experts 1, 2, 5; token 1 to 4, 3, 0
     const Window w{{1, 2, 3, 4, 5, 6, 7, 8}, {1, 2, 5, 4, 3, 0}, 2, 3, n_embd};
+    // an all-zero token routed to the peer: its row is 0 + nothing else, and must arrive as 0, not be skipped
+    const Window zero{{0, 0, 0, 0, 1, 1, 1, 1}, {1, 2, 4, 3, 2, 4}, 2, 3, n_embd};
     for (bool direct : {false, true}) {
         OddPeer p(n_embd);
         ExpertPeer& peer = p;
@@ -84,6 +93,8 @@ int main() {
         check(out[2 * n_embd] == 6 && out[2 * n_embd + 3] == 24, how + ": entry 2 (expert 5) is x row 0 times 6");
         check(out[4 * n_embd] == 20 && out[4 * n_embd + 3] == 32, how + ": entry 4 (expert 3) is x row 1 times 4");
         check(out[1 * n_embd] == -1 && out[5 * n_embd] == -1, how + ": the main card's entries are left alone");
+        std::vector<float> z;
+        check(dispatch(peer, zero, z, direct, err) && z[0] == 0 && z[3] == 0, how + ": a zero row of the peer's arrives as zeros");
     }
     OddPeer p(n_embd);
     ExpertPeer& peer = p;

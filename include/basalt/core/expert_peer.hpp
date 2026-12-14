@@ -2,7 +2,7 @@
 // routed experts: today the second card (core::PeerExperts), next a basalt worker on another node over the expert link
 // (core/expert_link.hpp). CUDA-free on purpose, so a remote peer and its tests build without the toolkit.
 //
-// Contract, per MoE layer and verify window: launch() starts the peer's share, the entries i with kind[i] == 2 of
+// Contract, per MoE layer and verify window: launch() starts the peer's share, the entries i with kind[i] == kExpertKindPeer of
 // (ids, n_tok x k), for x = n_tok rows of n_embd floats; finish() waits for it and writes row i (entry i, n_embd floats)
 // into out. With out given to launch (pinned, mapped host rows) the peer writes there itself and finish only waits.
 // has() says whether the peer holds (layer, expert) now; the adaptive-tier calls move experts between windows only.
@@ -12,6 +12,9 @@
 #include <string>
 
 namespace basalt::core {
+
+/// The kind value that gives an entry to the peer (the other kinds are the main card's and the CPU's).
+inline constexpr int32_t kExpertKindPeer = 2;
 
 class ExpertPeer {
 public:
