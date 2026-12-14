@@ -6,7 +6,8 @@
 // credits: a sender holds 'window' credits, spends one per data frame and gets one back each time the other side
 // takes a frame with recv(), so at most 'window' frames wait unread. Every wait has the channel's timeout. A stream
 // that closes, also part way through a frame, ends in LinkError with Fail::peer_gone ("the other node is gone"),
-// never a hang.
+// never a hang. A timeout part way through a frame, or a protocol error, leaves the stream out of step, so the channel
+// then refuses every call with Fail::protocol; a timeout before any byte of a frame moved (waiting for a credit or for a frame) does not.
 //
 // Two ByteStreams exist: fake_pair() (in-process, bounded, for tests) and TCP (platform/socket.hpp underneath).
 #pragma once
@@ -95,7 +96,9 @@ public:
     void close() { stream_->close(); }
 
 private:
-    void read_exact(uint8_t* p, size_t n);
+    void read_exact(uint8_t* p, size_t n, bool in_frame);
+    void usable() const;
+    void write_frame(const Header& h, const void* data, size_t n);
     void take_one();   // reads one frame: a credit adds to credits_, a data frame is checked and queued
 
     std::unique_ptr<ByteStream> stream_;
@@ -104,6 +107,7 @@ private:
     uint64_t send_seq_ = 0;
     uint64_t recv_seq_ = 0;
     std::deque<Frame> pending_;
+    bool broken_ = false;   // a frame was cut by a timeout or error; the stream is out of step
 };
 
 }  // namespace basalt::core::link

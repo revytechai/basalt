@@ -116,6 +116,8 @@ void suite_errors(const char* name, const MakePair& make) {
         Channel cb(std::move(b), 2, 1000);
         raw_frame(*a, kMagic, 1, 5, pattern(16, 1), 16);
         check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": sequence 5 where 0 is due is a protocol error");
+        raw_frame(*a, kMagic, 1, 0, pattern(16, 1), 16);
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": after it the channel stays refused, even for a good frame");
     }
     {   // a wrong magic
         auto [a, b] = make();
@@ -174,20 +176,61 @@ void suite_latency(const char* name, const MakePair& make) {
         check(same && us.size() == (size_t) iters, n + ": 2000 round trips of 48 KiB return what was sent");
     }
 }
+
+// After a timeout part way through a frame the stream is out of step: the channel must refuse further use, not misframe.
+// A frame already taken stays the caller's even when the credit it returns cannot be sent.
+void suite_partial(const char* name, const MakePair& make) {
+    const std::string n = name;
+    {   // send times out with the payload half written: the next send is refused, never a new header mid-payload
+        auto [a, b] = make();
+        Channel ca(std::move(a), 4, 100);
+        auto big = pattern(32u << 20, 5), small = pattern(16, 1);
+        check(fails_with(Fail::timeout, [&] { ca.send(1, big.data(), big.size()); }), n + ": 32 MiB send with no reader times out");
+        check(fails_with(Fail::protocol, [&] { ca.send(1, small.data(), small.size()); }), n + ": the channel is broken after that, send refused");
+    }
+    {   // recv times out with the frame half read: the rest arriving later does not get read as a header
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 100);
+        auto body = pattern(100, 1);
+        raw_frame(*a, kMagic, 1, 0, body, 10);
+        check(fails_with(Fail::timeout, [&] { cb.recv(); }), n + ": recv of a half-sent frame times out");
+        a->write_all(body.data() + 10, 90, 1000);
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": the channel is broken after that, recv refused");
+    }
+    {   // the sender's last frame, then it closes: recv returns the frame, then reports the other node gone
+        auto [a, b] = make();
+        Channel ca(std::move(a), 2, 1000), cb(std::move(b), 2, 1000);
+        auto p = pattern(4096, 7);
+        ca.send(1, p.data(), p.size());
+        ca.close();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        bool got = false;
+        try { got = cb.recv().payload == p; } catch (...) {}
+        check(got, n + ": a frame taken before the other side closed is returned");
+        check(fails_with(Fail::peer_gone, [&] { cb.recv(); }), n + ": the next recv is peer_gone");
+    }
+}
 }  // namespace
 
 int main() {
     header_codec();
     const MakePair fake = [] { return fake_pair(64 << 10); };
+#if !defined(_WIN32)
     const MakePair tcp = [] {
         TcpListener l("127.0.0.1", 0);
         auto c = tcp_connect("127.0.0.1", l.port(), 2000);
         auto s = l.accept(2000);
         return Pair(std::move(c), std::move(s));
     };
-    for (auto [name, make] : {std::pair{"fake", fake}, std::pair{"tcp", tcp}}) {
+    const std::pair<const char*, MakePair> backends[] = {{"fake", fake}, {"tcp", tcp}};
+#else
+    // the TCP backend is not built on Windows yet (platform/socket.cpp refuses there): only the fake runs
+    const std::pair<const char*, MakePair> backends[] = {{"fake", fake}};
+#endif
+    for (const auto& [name, make] : backends) {
         suite_frames(name, make);
         suite_errors(name, make);
+        suite_partial(name, make);
         suite_latency(name, make);
     }
     std::printf("expert_link: %s\n", failures ? "FAILED" : "all ok");
