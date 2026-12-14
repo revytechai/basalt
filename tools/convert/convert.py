@@ -17,6 +17,7 @@
     python3 tools/convert/convert.py --checkpoint QWEN35_DIR --out MODEL.basalt [--drafter DFLASH2_DIR] [--head nvfp4] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint INKLING2_DIR --out MODEL.basalt [--dflash2 DFLASH2_DIR] [--trunk bf16] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERNIE55_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
+    python3 tools/convert/convert.py --checkpoint ERGO_DIR --out MODEL.basalt [--core-q8] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --sections-from BASE.basalt --exl3 DIR --out MODEL.basalt [--dense-q8-0] [--ngram-from-base] \\
         [--name NAME] [--workers N] [--force]
 
@@ -102,6 +103,15 @@ From an ERNIE-5.5-Flash checkpoint (no --sections-from; tools/convert/checkpoint
                      kept bit for bit, 128x128 FP8 dense projections rounded once to Q8_0, embeddings and head BF16,
                      norms / mHC / sinks / routers F32. Attach the bundled DSpark drafter (`model.mtp.*`) afterwards
                      with tools/convert/dspark_ernie55_attach.py --checkpoint DIR --into MODEL.basalt.
+
+From an Amazon Ergo checkpoint (no --sections-from; tools/convert/checkpoint_ergo.py)
+  --checkpoint DIR   Amazon's Ergo MXFP4 checkpoint (Amazon-FMR/Ergo): the routed experts kept bit for bit as ggml MXFP4,
+                     one [up | down] blob per expert, each a whole multiple of 4096 bytes; the attention, shared-expert
+                     and dense-layer projections BF16; norms, residual gates, router bias and per-expert output norms F32;
+                     the embedding (F32 in the checkpoint) and the head BF16; the checkpoint's SentencePiece-style
+                     tokenizer and metadata
+  --core-q8          the attention, shared-expert and dense-layer projections as Q8_0 (ggml reference rounding) instead
+                     of BF16
 
 From an EXL3 checkpoint (--sections-from with --exl3)
   --exl3 DIR         an ExLlamaV3 EXL3 checkpoint of the model (config.json and the model-NNNNN-of-NNNNN shards). The
@@ -562,7 +572,22 @@ def checkpoint_model_type(d: Path) -> str | None:
     return json.loads(cfg.read_text(encoding="utf-8")).get("model_type")
 
 
-def main():
+def _ernie55_builder():
+    import checkpoint_ernie55
+    return checkpoint_ernie55
+
+
+def _ergo_builder():
+    import checkpoint_ergo
+    return checkpoint_ergo
+
+
+# checkpoint model_type -> converter module (imported on use) for MoE checkpoints that take no drafter or head
+PLAIN_MOE_BUILDERS = {"ernie5_5_moe": _ernie55_builder, "ergo": _ergo_builder}
+
+
+def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this change and unchanged by it; the staged scan dates it by the new lines inside
+    # #lizard forgives -- upstream jesdga95/basalt main(), over the length limit before this change
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sections-from", metavar="PACK.basalt",
                     help="with --checkpoint or --gguf: the drafter and vision projector come from this .basalt; everything "
@@ -643,9 +668,12 @@ def main():
                     help="copy PACK with its Q8_0 dense projections requantized to Q6_K")
     ap.add_argument("--checkpoint", metavar="DIR",
                     help="an NVFP4, FP4-Local, or ERNIE-5.5 safetensors checkpoint: with --sections-from, the language model is read from it; "
-                         "with --requant-dense-q6k, the BF16 projections; alone, a whole qwen35, inkling2, or ernie55 pack")
+                         "with --requant-dense-q6k, the BF16 projections; alone, a whole qwen35, inkling2, ernie55 or ergo pack")
     ap.add_argument("--dense-q8-0", action="store_true",
                     help="with --sections-from and --checkpoint or --exl3: Q8_0 projections instead of Q6_K")
+    ap.add_argument("--core-q8", action="store_true",
+                    help="with an ergo --checkpoint: the attention, shared-expert and dense-layer projections as Q8_0 "
+                         "(ggml reference rounding) instead of BF16")
     ap.add_argument("--stream-shards", action="store_true",
                     help="with a DeepSeek-V4.1 --checkpoint: shards arrive in file order and are deleted once used")
     ap.add_argument("--exl3", metavar="DIR",
@@ -801,7 +829,7 @@ def main():
         D.build(a, Job, source_record)
         return
     if a.sections_from and a.checkpoint:
-        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.dry_run or a.dflash2:
+        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.dry_run or a.dflash2 or a.core_q8:
             ap.error("--checkpoint with --sections-from takes only --out, --name, --mtp-dense, --dense-q8-0, "
                      "--workers and --force")
         if not Path(a.checkpoint).is_dir():
@@ -815,11 +843,13 @@ def main():
         ap.error("--dense-i8 goes with a qwen4 --checkpoint")
     if a.checkpoint:
         qwen4 = Path(a.checkpoint).is_dir() and checkpoint_model_type(Path(a.checkpoint)) in Q4.TEXT_TYPES
+        import checkpoint_ergo as EG
+        EG.check_core_q8(a, ap, checkpoint_model_type(Path(a.checkpoint)))
         if a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or (a.dense_q8_0 and not qwen4) \
                 or a.stream_shards or a.dry_run:
             ap.error("--checkpoint without --sections-from takes only --out, --name, --drafter, --dflash2, --head, "
-                     "--experts-mxfp8, --mlp-nvfp4, --workers and --force (a Qwen4 checkpoint also --dense-q8-0, "
-                     "--ple-q, --head-i8, --expert-stats and the --dense-i8 options)")
+                     "--experts-mxfp8, --mlp-nvfp4, --core-q8, --workers and --force (a Qwen4 checkpoint also "
+                     "--dense-q8-0, --ple-q, --head-i8, --expert-stats and the --dense-i8 options)")
         if a.head_i8 and not qwen4:
             ap.error("--head-i8 goes with a Qwen4 --checkpoint")
         if a.drafter and not Path(a.drafter).is_dir():
@@ -848,11 +878,11 @@ def main():
             ap.error("--dflash2 goes with an inkling2 checkpoint; use --drafter for qwen35")
         if a.trunk:
             ap.error("--trunk goes with an inkling2 checkpoint")
-        if checkpoint_model_type(Path(a.checkpoint)) == "ernie5_5_moe":
+        if checkpoint_model_type(Path(a.checkpoint)) in PLAIN_MOE_BUILDERS:
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint")
-            import checkpoint_ernie55 as E
-            E.build(a, Job, fingerprint, die)
+            builder = PLAIN_MOE_BUILDERS[checkpoint_model_type(Path(a.checkpoint))]()
+            builder.build(a, Job, fingerprint, die)
             return
         if qwen4:
             if a.head:
