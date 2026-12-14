@@ -16,7 +16,7 @@ class EngineBatch:
     """ProcessEngine's batched generation."""
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                         pin_session=False):
+                         pin_session=False, stamps=None):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
@@ -33,7 +33,7 @@ class EngineBatch:
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                                              pin_session=pin_session)
+                                              pin_session=pin_session, stamps=stamps)
         finally:
             if held["gen"] == self.gen and self.alive():
                 try:
@@ -42,7 +42,7 @@ class EngineBatch:
                     pass
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                          pin_session=False):
+                          pin_session=False, stamps=None):
         keys = self.sampling_keys(sampling or {})
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
@@ -129,6 +129,8 @@ class EngineBatch:
                     else:
                         head = f"GENI {left}{gen_keys()} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}"
                     self._send(f"{head} {ref()}")
+                    if stamps is not None:                  # a solo run reads the prompt at once
+                        stamps.setdefault("admitted", time.time())
                     run0, run_size, yield_sent = len(out), size(), False
                     if solo_slot is not None:
                         self._hold(solo_slot, 0)                # the run overwrites what the slot held
@@ -278,6 +280,10 @@ class EngineBatch:
                         head = (f"BGENI {slot} {left}{gen_keys()}{more} {embeddings}" if embeddings
                                 else f"BGEN {slot} {left}{gen_keys()}{more}")
                         self._send(f"{head} {ref()}")
+                        # admitted from here, unless the KV pool sends it back to wait (below)
+                        stamped = stamps is not None and "admitted" not in stamps
+                        if stamped:
+                            stamps["admitted"] = time.time()
                         self._hold(slot, 0)                     # admission overwrites the slot
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
@@ -301,6 +307,8 @@ class EngineBatch:
                         if self._ctl_result and self._ctl_result[0] == "wait":
                             # no KV room for it now: the slot goes back and the request asks again once a slot ends
                             phase = "none"
+                            if stamped:                         # it waits again: not admitted yet
+                                stamps.pop("admitted", None)
                             with self.slot_cv:
                                 ends = self.slot_ends
                                 self.admission.room_refused(place, ends)
