@@ -26,8 +26,10 @@
 #include <malloc.h>   // _aligned_malloc, _aligned_free, _heapmin
 #else
 #include <fcntl.h>
+#if defined(__linux__)
 #include <malloc.h>   // malloc_trim
 #include <linux/mman.h>   // MAP_HUGE_2MB
+#endif
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -35,6 +37,24 @@
 #endif
 #include <cerrno>
 #include <cstring>
+#if !defined(_WIN32)
+namespace basalt::platform::memory_detail {
+// The transparent-huge-page advice, where the OS has it. FreeBSD has none (it promotes superpages by itself,
+// vm.pmap.pg_ps_enabled): there the hint is refused with EINVAL without a system call, the same answer a Linux
+// kernel without THP gives, so the callers take their existing refused path.
+inline int madvise_hugepage(void* p, size_t bytes, bool on) {
+#if defined(MADV_HUGEPAGE) && defined(MADV_NOHUGEPAGE)
+    return madvise(p, bytes, on ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+#else
+    (void) p;
+    (void) bytes;
+    (void) on;
+    errno = EINVAL;
+    return -1;
+#endif
+}
+}  // namespace basalt::platform::memory_detail
+#endif
 #include "basalt/log.hpp"
 #include "basalt/platform/system.hpp"
 

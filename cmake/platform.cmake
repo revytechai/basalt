@@ -62,6 +62,12 @@ target_include_directories(platform PUBLIC ${BASALT_CMAKE_ROOT}/include)
 # dlopen (DynLib) lives in libdl before glibc 2.34
 target_link_libraries(platform PUBLIC warnings ${CMAKE_DL_LIBS})
 
+# FreeBSD keeps backtrace() in libexecinfo and the thread calls in libthr, not in libc
+if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+  find_package(Threads REQUIRED)
+  target_link_libraries(platform PUBLIC execinfo Threads::Threads)
+endif()
+
 if(WIN32)
   target_link_libraries(platform PUBLIC advapi32 dxgi)   # processor name and adapter memory budgets
 endif()

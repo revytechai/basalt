@@ -20,6 +20,18 @@ void check(bool ok, const std::string& what) {
     std::printf("system %-60s -> %s\n", what.c_str(), ok ? "ok" : "FAILED   <-- WRONG");
     failures |= !ok;
 }
+// FreeBSD: kinfo_proc gives the thread count and no disk-wait state is read; available memory comes from sysctl.
+// Nothing to check elsewhere.
+void check_freebsd_readings(const basalt::platform::ThreadWaits& w) {
+#if defined(__FreeBSD__)
+    check(w.threads >= 1 && w.waiting == 0, "FreeBSD: threads_in_disk_wait counts this process's threads, none waiting");
+    basalt::platform::HostMemory hm;
+    // pinnable is free pages, read apart from available, so it is not compared here: the two can be sampled apart
+    check(basalt::platform::host_available_memory(hm) && hm.available > 0, "FreeBSD: available memory reads from sysctl");
+#else
+    (void) w;
+#endif
+}
 
 #if defined(_WIN32)
 void trimmed_view_case() {
@@ -99,6 +111,7 @@ int main() {
     check(rot >= -1 && rot <= 1, "disk_rotational answers 1, 0 or unknown");
     const ThreadWaits w = threads_in_disk_wait();
     check(w.waiting <= w.threads, "threads_in_disk_wait counts waiting within all");
+    check_freebsd_readings(w);
     if (!mi.empty()) check(w.threads >= 1, "and lists this process's threads");
 
     check(keep_full_speed(), "keep_full_speed is accepted");
@@ -132,7 +145,11 @@ int main() {
     const DynLib crt = DynLib::open_app("ucrtbase.dll");
 #else
     check(DynLib::versioned_name("avformat", 62) == "libavformat.so.62", "versioned_name follows the platform's spelling");
+    #if defined(__FreeBSD__)
+    const DynLib crt = DynLib::open_app("libc.so.7");
+#else
     const DynLib crt = DynLib::open_app("libc.so.6");
+#endif
 #endif
     check((bool) crt && !crt.path().empty(), "open_app: the C runtime loads and path() names its file");
     const std::string crt_path = crt.path();
@@ -141,7 +158,11 @@ int main() {
 #if defined(_WIN32)
     const DynLib crt_near = DynLib::open_app("ucrtbase.dll", crt_dir);
 #else
+    #if defined(__FreeBSD__)
+    const DynLib crt_near = DynLib::open_app("libc.so.7", crt_dir);
+#else
     const DynLib crt_near = DynLib::open_app("libc.so.6", crt_dir);
+#endif
 #endif
     check((bool) crt_near && !crt_near.path().empty(), "open_app with prefer_dir loads companion library");
     return failures ? 1 : 0;

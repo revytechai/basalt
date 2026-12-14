@@ -2,6 +2,10 @@
 // This file: the memory the host can give (the cgroup and /proc readers), the RAM budget, the memory watchdog and the
 // RAM guard.
 #include "memory_internal.hpp"
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace basalt::platform {
 
@@ -31,6 +35,31 @@ uint64_t os_available_memory() {
     return avail;
 }
 uint64_t os_pinnable_memory() { return os_available_memory(); }
+}  // namespace
+#elif defined(__FreeBSD__)
+namespace {
+// One unsigned sysctl by name, 4 or 8 bytes wide; 0 when it is missing.
+uint64_t sysctl_count(const char* name) {
+    uint64_t v = 0;
+    size_t len = sizeof v;
+    if (sysctlbyname(name, &v, &len, nullptr, 0) != 0) return 0;
+    if (len == sizeof(uint32_t)) {
+        uint32_t u = 0;
+        std::memcpy(&u, &v, sizeof u);
+        return u;
+    }
+    return len == sizeof v ? v : 0;
+}
+
+// No /proc/meminfo here: free plus inactive pages, the reading top(1) and FreeBSD's own tools give as available.
+// Dirty inactive pages need a pageout first, so the pinnable figure below takes free pages only.
+uint64_t os_available_memory() {
+    const uint64_t page = sysctl_count("hw.pagesize");
+    return (sysctl_count("vm.stats.vm.v_free_count") + sysctl_count("vm.stats.vm.v_inactive_count")) * page;
+}
+// A deliberately conservative bound: free pages only. Stock FreeBSD does not split inactive pages into clean and
+// dirty, and a pin that was promised and then fails is worse than one refused up front.
+uint64_t os_pinnable_memory() { return sysctl_count("vm.stats.vm.v_free_count") * sysctl_count("hw.pagesize"); }
 }  // namespace
 #else
 namespace {

@@ -29,6 +29,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__FreeBSD__)
+extern char** environ;   // unistd.h declares it only for _GNU_SOURCE-style builds on glibc
+#endif
 #endif
 
 namespace basalt::platform {

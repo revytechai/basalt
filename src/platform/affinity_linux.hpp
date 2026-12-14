@@ -2,6 +2,9 @@
 
 #include <pthread.h>
 #include <sched.h>
+#if defined(__FreeBSD__)
+#include <pthread_np.h>   // pthread_getaffinity_np, pthread_setaffinity_np
+#endif
 
 #include <cerrno>
 #include <climits>

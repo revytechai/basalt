@@ -479,6 +479,7 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
     }
 
     constexpr uint64_t kAlign = 2ull << 20;
+#if defined(MAP_HUGETLB)
     {
         // Linux munmap() of a MAP_HUGETLB mapping requires the length to be a multiple of the huge page size (2 MiB);
         // round up here and record the rounded length in mapping_bytes so free_region() releases it without EINVAL.
@@ -507,6 +508,10 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
         note = "MAP_HUGETLB unavailable (needed " + std::to_string(need) + " 2 MiB pages, vm.nr_hugepages=" +
                (have_pool ? std::to_string(pool) : std::string("?")) + "); using 4 KB pages";
     }
+#else
+    // No hugetlbfs here (FreeBSD): the kernel promotes a 2 MiB-aligned anonymous range to a superpage by itself.
+    note = "no MAP_HUGETLB on this OS; using 4 KB pages, 2 MiB aligned for superpage promotion";
+#endif
     // No hugetlb mapping: a 2 MiB-aligned anonymous mapping with MADV_HUGEPAGE where the kernel's defrag policy
     // gives huge pages without stalling the fault, so transparent huge pages can back the arena. The CPU expert
     // pool streams whole experts out of this arena; with 4 KB pages every 3 MB expert costs ~750 TLB misses.
