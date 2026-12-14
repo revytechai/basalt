@@ -2,6 +2,7 @@
 // reference peer, over the in-process fake and over TCP on 127.0.0.1. CPU only. The rows that come back over the link
 // must be bit-identical to the rows the same peer gives when called in-process.
 #include "basalt/core/remote_peer.hpp"
+#include "basalt/platform/socket.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -252,18 +253,18 @@ int main() {
     worker_survives_throw("fake", fake);
     send_fails("fake");
     worker_gone("fake", fake);
-#if !defined(_WIN32)
     const std::function<Pair()> tcp = [] {
         link::TcpListener l("127.0.0.1", 0);
         auto c = link::tcp_connect("127.0.0.1", l.port(), 2000);
         auto s = l.accept(2000);
         return Pair(std::move(c), std::move(s));
     };
-    suite("tcp", tcp);
-    hostile_frames("tcp", tcp);
-    worker_survives_throw("tcp", tcp);
-    worker_gone("tcp", tcp);
-#endif
+    if constexpr (basalt::platform::kTcpLinkBuilt) {  // see kTcpLinkBuilt
+        suite("tcp", tcp);
+        hostile_frames("tcp", tcp);
+        worker_survives_throw("tcp", tcp);
+        worker_gone("tcp", tcp);
+    }
     std::printf("remote_peer: %s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }

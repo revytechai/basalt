@@ -1,7 +1,7 @@
 // src/platform/socket.cpp - TCP sockets (basalt/platform/socket.hpp): the raw socket calls of the expert link.
 #include "basalt/platform/socket.hpp"
 
-#if defined(_WIN32)
+#if !BASALT_TCP_LINK_BUILT  // the header decides; kTcpLinkBuilt reads the same switch
 
 namespace basalt::platform {
 TcpSocket::~TcpSocket() = default;

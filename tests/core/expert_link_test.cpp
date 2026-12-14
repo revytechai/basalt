@@ -2,6 +2,7 @@
 // beyond loopback. One suite runs against the in-process fake and against TCP on 127.0.0.1: framing, sequence numbers,
 // credits, timeouts, the other side closing (also mid-frame), and the round-trip time of a Qwen4 layer's activations.
 #include "basalt/core/expert_link.hpp"
+#include "basalt/platform/socket.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -215,18 +216,14 @@ void suite_partial(const char* name, const MakePair& make) {
 int main() {
     header_codec();
     const MakePair fake = [] { return fake_pair(64 << 10); };
-#if !defined(_WIN32)
     const MakePair tcp = [] {
         TcpListener l("127.0.0.1", 0);
         auto c = tcp_connect("127.0.0.1", l.port(), 2000);
         auto s = l.accept(2000);
         return Pair(std::move(c), std::move(s));
     };
-    const std::pair<const char*, MakePair> backends[] = {{"fake", fake}, {"tcp", tcp}};
-#else
-    // the TCP backend is not built on Windows yet (platform/socket.cpp refuses there): only the fake runs
-    const std::pair<const char*, MakePair> backends[] = {{"fake", fake}};
-#endif
+    std::vector<std::pair<const char*, MakePair>> backends{{"fake", fake}};
+    if constexpr (basalt::platform::kTcpLinkBuilt) backends.emplace_back("tcp", tcp);  // see kTcpLinkBuilt
     for (const auto& [name, make] : backends) {
         suite_frames(name, make);
         suite_errors(name, make);

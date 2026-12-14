@@ -9,6 +9,16 @@
 
 namespace basalt::platform {
 
+/// Whether the TCP link is built on this platform. Callers branch on this instead of on OS macros; on Windows every
+/// socket call reports that the link is not built there yet.
+// BASALT_TCP_LINK_BUILT is the one switch: platform/socket.cpp picks its real or refusing implementation from it.
+#if defined(_WIN32)
+#define BASALT_TCP_LINK_BUILT 0
+#else
+#define BASALT_TCP_LINK_BUILT 1
+#endif
+inline constexpr bool kTcpLinkBuilt = BASALT_TCP_LINK_BUILT != 0;
+
 enum class SocketIo { ok, timeout, closed, error };
 
 class TcpSocket {
