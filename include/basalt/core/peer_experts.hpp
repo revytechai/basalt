@@ -17,6 +17,7 @@
 #pragma once
 
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/core/expert_peer.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 
@@ -38,10 +39,11 @@ class LoadPlan;
 void set_peer_portable(bool on);
 bool peer_portable();
 
-class PeerExperts {
+// The second card's tier: the ExpertPeer seam's local implementation. final, so calls through a PeerExperts* stay direct.
+class PeerExperts final : public ExpertPeer {
 public:
     PeerExperts() = default;
-    ~PeerExperts();
+    ~PeerExperts() override;
     PeerExperts(const PeerExperts&) = delete;
     PeerExperts& operator=(const PeerExperts&) = delete;
 
@@ -112,7 +114,7 @@ public:
     bool run_fetched(std::string& err);
     /// A slot's bytes for an expert of `layer`.
     static uint64_t slot_bytes(int64_t layer);
-    void close();
+    void close() override;
     /// The device bytes `open` allocates besides the expert slots (buffers and kernel scratch), taken before the
     /// slots are sized from what is left.
     static uint64_t device_overhead_bytes(int64_t n_embd, int64_t n_ff);
@@ -125,7 +127,7 @@ public:
     int device() const { return device_; }
 
     /// Whether the peer holds (layer, expert) right now.
-    bool has(int64_t layer, int64_t expert) const { return res_[(size_t) (layer * n_expert_ + expert)] >= 0; }
+    bool has(int64_t layer, int64_t expert) const override { return res_[(size_t) (layer * n_expert_ + expert)] >= 0; }
 
     /// The device address of (layer, expert)'s blob on the peer, or null when it is not resident.
     const uint8_t* slot_ptr(int64_t layer, int64_t expert) {
@@ -164,22 +166,22 @@ public:
     /// multi-GPU: with `out` (pinned, portable host rows) the peer writes its rows straight into
     /// out[entry] with a scatter kernel (no D2H copy + host memcpy in finish).
     bool launch(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
-                std::string& err, float* out = nullptr);
+                std::string& err, float* out = nullptr) override;
     /// `launch` for a model that states its own layout: the entries i with kind[i] == 2 of `layer`, whose blobs the layout describes.
     bool launch_layout(int64_t layer, const kernels::NativeExpertLayout& L, const float* x, const int32_t* ids, int64_t n_tok,
                        int64_t k, const int32_t* kind, std::string& err, float* out);
     /// Waits for the launched share and writes its rows into `out` (row i = entry i, n_embd floats).
-    bool finish(float* out, std::string& err);
+    bool finish(float* out, std::string& err) override;
 
     /// Adaptive tier: swap up to `max_swaps` experts routed at least twice that neither the primary (`res0`, slot
     /// or -1) nor the peer holds into the peer's least-used slots.  Copies run on the peer's refill stream; a
     /// swapped-in expert becomes resident at `apply_pending`.  Call only between verify windows.
-    bool adapt(const float* usage, const int32_t* res0, int max_swaps, std::string& err);
-    void apply_pending(bool wait);
+    bool adapt(const float* usage, const int32_t* res0, int max_swaps, std::string& err) override;
+    void apply_pending(bool wait) override;
     /// The first half of `apply_pending`: once the evictions' copies landed, queue the incoming experts' copies and
     /// return without waiting for them (`apply_pending` then lands them).  False when `wait` is off and they are not done.
     bool issue_pending(bool wait);
-    bool has_pending() const { return !pending_.empty() || !evicting_.empty(); }
+    bool has_pending() const override { return !pending_.empty() || !evicting_.empty(); }
     /// The residency indices (layer * n_expert + expert) of the experts the peer is taking in: the last round's picks
     /// and any refill still landing.
     std::vector<size_t> incoming() const;
