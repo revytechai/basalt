@@ -2,7 +2,7 @@
 # the in-process fake and TCP. No CUDA, so it is part of the host-only build too. The socket calls are in the platform
 # layer (src/platform/socket.cpp).
 find_package(Threads REQUIRED)
-add_library(expert_link STATIC src/core/expert_link.cpp src/core/remote_peer.cpp src/platform/socket.cpp)
+add_library(expert_link STATIC src/core/expert_link.cpp src/core/remote_peer.cpp src/core/worker_options.cpp src/core/expert_worker.cpp src/platform/socket.cpp)
 target_include_directories(expert_link PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../include)
 target_link_libraries(expert_link PUBLIC Threads::Threads PRIVATE warnings)
 if(BUILD_TESTING)
@@ -21,6 +21,15 @@ if(BUILD_TESTING)
   target_link_libraries(socket_link_built_test PRIVATE expert_link warnings)
   basalt_cpu_test(NAME socket_link_built_test COMMAND socket_link_built_test)
   set_tests_properties(socket_link_built_test PROPERTIES TIMEOUT 30)
+  # a worker's options: its listen address and the experts it holds
+  add_executable(worker_options_test tests/core/worker_options_test.cpp)
+  target_link_libraries(worker_options_test PRIVATE expert_link warnings)
+  basalt_cpu_test(NAME worker_options_test COMMAND worker_options_test)
+  # a worker and the main side's connection to it: the hello, then rows bit-identical over TCP
+  add_executable(expert_worker_test tests/core/expert_worker_test.cpp)
+  target_link_libraries(expert_worker_test PRIVATE expert_link warnings)
+  basalt_cpu_test(NAME expert_worker_test COMMAND expert_worker_test)
+  set_tests_properties(expert_worker_test PROPERTIES TIMEOUT 120)
   add_executable(expert_link_test tests/core/expert_link_test.cpp)
   target_link_libraries(expert_link_test PRIVATE expert_link warnings)
   basalt_cpu_test(NAME expert_link_test COMMAND expert_link_test)
