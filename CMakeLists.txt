@@ -128,6 +128,7 @@ endif()
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
 # the remote expert peer's link (framing, credits, fake and TCP), CPU only: in both builds
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/ergo.cmake)
 if(NOT BASALT_CUDA)
   include(${CMAKE_CURRENT_LIST_DIR}/cmake/host_only.cmake)
   return()
