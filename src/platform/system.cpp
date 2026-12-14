@@ -22,7 +22,14 @@
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/stat.h>
+#if defined(__linux__)
 #include <sys/sysmacros.h>
+#endif
+#if defined(__FreeBSD__)
+#include <sys/sysctl.h>
+#include <sys/user.h>   // kinfo_proc
+#include "basalt/platform/memory.hpp"
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 extern "C" { extern char** environ; }
@@ -213,6 +220,69 @@ int disk_rotational(const std::string&, std::string&) {
 
 ThreadWaits threads_in_disk_wait() {
     return ThreadWaits{};   // state D and wchan are Linux readings; there is no per-thread wait address to list here
+}
+
+#elif defined(__FreeBSD__)
+// --------------------------------------------------------------------------------------------- FreeBSD
+// No procfs is mounted by default: the readings come from sysctl, and there are no cgroup files.
+
+int64_t process_id() { return (int64_t) getpid(); }
+
+std::string host_os_name() { return "FreeBSD"; }
+
+std::string python_interpreter(const std::string& root) {
+    const std::string venv = root + "/.venv/bin/python";
+    return path_executable(venv) ? venv : "python3";
+}
+
+void prefer_oom_victim() {}   // no per-process OOM score to raise (procctl PROC_SPROTECT only protects)
+
+bool keep_full_speed() { return true; }
+
+bool gpu_memory_pages() { return false; }
+
+bool stderr_is_terminal() { return isatty(STDERR_FILENO) != 0; }
+
+void set_stdio_binary() {}
+
+std::string meminfo_path() { return {}; }
+std::string self_cgroup_path() { return {}; }
+std::string cgroup_root() { return {}; }
+
+namespace {
+// This process's kinfo_proc; false when the sysctl fails.
+bool self_kinfo(struct kinfo_proc& kp) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int) getpid()};
+    size_t len = sizeof kp;
+    return sysctl(mib, 4, &kp, &len, nullptr, 0) == 0 && len == sizeof kp;
+}
+}  // namespace
+
+ProcessMemory process_memory() {
+    ProcessMemory m;
+    struct kinfo_proc kp{};
+    if (self_kinfo(kp)) {
+        const uint64_t rss = (uint64_t) kp.ki_rssize * (uint64_t) getpagesize();
+        m.rss_mib = rss >> 20;
+        m.faults = (uint64_t) kp.ki_rusage.ru_majflt;
+    }
+    m.footprint_mib = m.rss_mib;
+    m.commit_mib = 0;   // the swap a process holds is not reported per process
+    m.avail_mib = available_memory() >> 20;
+    return m;
+}
+
+int disk_rotational(const std::string& path, std::string& dev) {
+    (void) path;
+    (void) dev;
+    return -1;   // no /sys/dev/block: unknown
+}
+
+ThreadWaits threads_in_disk_wait() {
+    ThreadWaits w;
+    struct kinfo_proc kp{};
+    if (self_kinfo(kp)) w.threads = kp.ki_numthreads;
+    return w;
 }
 
 #else

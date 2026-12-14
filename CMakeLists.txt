@@ -2,21 +2,31 @@
 cmake_minimum_required(VERSION 3.24)
 # The compute capability defaults by target architecture (120 on x86-64, 121 on Arm64), which is known only after
 # project(): cmake/target_arch.cmake sets it there when the caller named none.
+# BASALT_CUDA=OFF builds only the parts that need no CUDA toolkit (cmake/host_only.cmake), for hosts without nvcc.
+option(BASALT_CUDA "Build the CUDA engine (needs the CUDA toolkit); OFF builds the host-only tools and tests" ON)
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
   set(_basalt_cuda_arch_default ON)
 endif()
 # The generator, its build tool and nvcc, before project() runs any of them (cmake/requirements.cmake).
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/requirements.cmake)
-basalt_check_build_tools()
+if(BASALT_CUDA)
+  basalt_check_build_tools()
+endif()
 # Set the default after reading the toolchain and before enabling the languages.
 list(APPEND CMAKE_PROJECT_TOP_LEVEL_INCLUDES "${CMAKE_CURRENT_LIST_DIR}/cmake/default_build_type.cmake")
-project(basalt VERSION 0.7.3 LANGUAGES C CXX CUDA)
+set(_basalt_languages C CXX)
+if(BASALT_CUDA)
+  list(APPEND _basalt_languages CUDA)
+endif()
+project(basalt VERSION 0.7.3 LANGUAGES ${_basalt_languages})
 list(REMOVE_ITEM CMAKE_PROJECT_TOP_LEVEL_INCLUDES "${CMAKE_CURRENT_LIST_DIR}/cmake/default_build_type.cmake")
 if("${CMAKE_PROJECT_TOP_LEVEL_INCLUDES}" STREQUAL "")
   unset(CMAKE_PROJECT_TOP_LEVEL_INCLUDES)
 endif()
 basalt_check_host_compiler()
-include(cmake/target_arch.cmake)
+if(BASALT_CUDA)
+  include(cmake/target_arch.cmake)
+endif()
 # The version reaches the sources that print it as a header (on the include path of the targets that hold them), not
 # as a definition on every compile command: a new version recompiles those sources alone.
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/basalt_version.h
@@ -37,7 +47,7 @@ option(PEER_AMPERE "Compile peer kernels for sm_86 and sm_80 (Ampere) in additio
 option(BASALT_NVTX "NVTX ranges and marks in domain basalt (header-only, no cost without a tool attached)" ON)
 # The define and the include stay global on purpose: trace.hpp's inline Scope/mark must compile the same in every
 # translation unit. A CUDA toolkit installed without its nvtx3 headers builds with NVTX off.
-if(BASALT_NVTX)
+if(BASALT_NVTX AND BASALT_CUDA)
   find_path(BASALT_NVTX_INCLUDE_DIR nvtx3/nvToolsExt.h HINTS ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES} NO_DEFAULT_PATH)
   if(BASALT_NVTX_INCLUDE_DIR)
     add_compile_definitions(BASALT_NVTX=1)
@@ -69,6 +79,7 @@ function(basalt_gpu_test)
   _basalt_labelled_test(gpu ${ARGN})
 endfunction()
 
+if(BASALT_CUDA)
 # the toolkit libraries (cudart, cuBLAS) come from the CUDA compiler's own toolkit: without a root, FindCUDAToolkit can take
 # them from a distribution package's library root instead (Debian's nvidia-cuda-toolkit), an older cuBLAS beside a newer nvcc
 if(NOT DEFINED CUDAToolkit_ROOT AND NOT DEFINED ENV{CUDAToolkit_ROOT} AND CMAKE_CUDA_COMPILER_TOOLKIT_ROOT)
@@ -111,8 +122,14 @@ if(WIN32)
   endif()
 endif()
 
+endif()
+
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
+if(NOT BASALT_CUDA)
+  include(${CMAKE_CURRENT_LIST_DIR}/cmake/host_only.cmake)
+  return()
+endif()
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/cublas.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/python_env.cmake)
 

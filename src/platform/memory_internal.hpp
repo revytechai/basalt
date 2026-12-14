@@ -26,12 +26,20 @@
 #include <malloc.h>   // _aligned_malloc, _aligned_free, _heapmin
 #else
 #include <fcntl.h>
+#if defined(__linux__)
 #include <malloc.h>   // malloc_trim
 #include <linux/mman.h>   // MAP_HUGE_2MB
+#endif
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#if defined(__FreeBSD__) && !defined(MADV_HUGEPAGE)
+// FreeBSD has no transparent-huge-page advice: it promotes superpages itself (vm.pmap.pg_ps_enabled). An advice
+// value madvise() does not know is refused with EINVAL, so each Linux hint below becomes a refused no-op.
+#define MADV_HUGEPAGE (-1)
+#define MADV_NOHUGEPAGE (-1)
 #endif
 #include <cerrno>
 #include <cstring>
