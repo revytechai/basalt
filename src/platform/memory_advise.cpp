@@ -331,7 +331,7 @@ ThpAdviceResult memory_detail::apply_thp_advice(void* p, uint64_t bytes) {
     r.requested = bytes & ~(huge - 1);
     if (thp.enabled == "never") return r;
     if (!thp.stalls) {
-        if (madvise(p, (size_t) bytes, MADV_HUGEPAGE) == 0) {
+        if (memory_detail::madvise_hugepage(p, (size_t) bytes, true) == 0) {
             r.granted = r.requested;
             r.madvise_ok = true;
         }
@@ -360,7 +360,7 @@ ThpAdviceResult memory_detail::apply_thp_advice(void* p, uint64_t bytes) {
         grant = g_thp_budget.reserve(in, rss, vsize);
     }
     if (grant > 0) {
-        if (madvise(p, (size_t) grant, MADV_HUGEPAGE) == 0) {
+        if (memory_detail::madvise_hugepage(p, (size_t) grant, true) == 0) {
             r.granted = grant;
             r.madvise_ok = true;
         } else {
@@ -369,7 +369,7 @@ ThpAdviceResult memory_detail::apply_thp_advice(void* p, uint64_t bytes) {
         }
     }
     if (r.granted < bytes && thp.default_stalls) {
-        (void) madvise((uint8_t*) p + r.granted, (size_t) (bytes - r.granted), MADV_NOHUGEPAGE);
+        (void) memory_detail::madvise_hugepage((uint8_t*) p + r.granted, (size_t) (bytes - r.granted), false);
     }
     return r;
 }
@@ -397,7 +397,7 @@ Collapse collapse_hugepages(void* p, uint64_t bytes) {
     if (hi <= lo) return Collapse::Unavailable;
     if (madvise((void*) lo, (size_t) (hi - lo), kMadvCollapse) == 0) return Collapse::Done;
     if (errno == EINVAL) {   // a kernel without MADV_COLLAPSE: khugepaged collapses a hinted range in the background
-        if (madvise((void*) lo, (size_t) (hi - lo), MADV_HUGEPAGE) == 0) return Collapse::Deferred;
+        if (memory_detail::madvise_hugepage((void*) lo, (size_t) (hi - lo), true) == 0) return Collapse::Deferred;
     }
     return Collapse::Unavailable;
 #endif
@@ -419,7 +419,7 @@ void advise_no_hugepages(void* p, uint64_t bytes) {
     (void) p;
     (void) bytes;
 #else
-    if (p != nullptr && bytes > 0) (void) madvise(p, (size_t) bytes, MADV_NOHUGEPAGE);
+    if (p != nullptr && bytes > 0) (void) memory_detail::madvise_hugepage(p, (size_t) bytes, false);
 #endif
 }
 

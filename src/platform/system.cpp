@@ -279,7 +279,7 @@ int disk_rotational(const std::string& path, std::string& dev) {
 }
 
 ThreadWaits threads_in_disk_wait() {
-    ThreadWaits w;
+    ThreadWaits w;   // the thread count only: no per-thread disk-wait state or wait channel is read here
     struct kinfo_proc kp{};
     if (self_kinfo(kp)) w.threads = kp.ki_numthreads;
     return w;

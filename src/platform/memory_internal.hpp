@@ -35,14 +35,26 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
-#if defined(__FreeBSD__) && !defined(MADV_HUGEPAGE)
-// FreeBSD has no transparent-huge-page advice: it promotes superpages itself (vm.pmap.pg_ps_enabled). An advice
-// value madvise() does not know is refused with EINVAL, so each Linux hint below becomes a refused no-op.
-#define MADV_HUGEPAGE (-1)
-#define MADV_NOHUGEPAGE (-1)
-#endif
 #include <cerrno>
 #include <cstring>
+#if !defined(_WIN32)
+namespace basalt::platform::memory_detail {
+// The transparent-huge-page advice, where the OS has it. FreeBSD has none (it promotes superpages by itself,
+// vm.pmap.pg_ps_enabled): there the hint is refused with EINVAL without a system call, the same answer a Linux
+// kernel without THP gives, so the callers take their existing refused path.
+inline int madvise_hugepage(void* p, size_t bytes, bool on) {
+#if defined(MADV_HUGEPAGE) && defined(MADV_NOHUGEPAGE)
+    return madvise(p, bytes, on ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+#else
+    (void) p;
+    (void) bytes;
+    (void) on;
+    errno = EINVAL;
+    return -1;
+#endif
+}
+}  // namespace basalt::platform::memory_detail
+#endif
 #include "basalt/log.hpp"
 #include "basalt/platform/system.hpp"
 

@@ -51,12 +51,15 @@ uint64_t sysctl_count(const char* name) {
     return len == sizeof v ? v : 0;
 }
 
-// No /proc/meminfo here: free plus inactive pages is what the VM can hand out without paging, the MemAvailable reading.
+// No /proc/meminfo here: free plus inactive pages, the reading top(1) and FreeBSD's own tools give as available.
+// Dirty inactive pages need a pageout first, so the pinnable figure below takes free pages only.
 uint64_t os_available_memory() {
     const uint64_t page = sysctl_count("hw.pagesize");
     return (sysctl_count("vm.stats.vm.v_free_count") + sysctl_count("vm.stats.vm.v_inactive_count")) * page;
 }
-uint64_t os_pinnable_memory() { return os_available_memory(); }
+// A deliberately conservative bound: free pages only. Stock FreeBSD does not split inactive pages into clean and
+// dirty, and a pin that was promised and then fails is worse than one refused up front.
+uint64_t os_pinnable_memory() { return sysctl_count("vm.stats.vm.v_free_count") * sysctl_count("hw.pagesize"); }
 }  // namespace
 #else
 namespace {
