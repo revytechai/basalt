@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -201,12 +202,16 @@ public:
     /// code, not from the file: a snapshot's pin is kept only on a block this cache already pinned with pin(), and
     /// every block pinned before the import stays pinned, so a snapshot cannot pin blocks past the slots.
     void import_state(const std::vector<BlockState>& blocks, uint64_t clock) {
-        std::unordered_map<uint64_t, Entry> pinned;
+        std::unordered_map<uint64_t, Entry> kept;
+        std::unordered_set<uint64_t> code_pins;   // fixed before the loop: a duplicate in blocks cannot add one
         for (const auto& [k, en] : map_)
-            if (en.pinned) pinned[k] = en;
-        map_ = std::move(pinned);
+            if (en.pinned) {
+                kept[k] = en;
+                code_pins.insert(k);
+            }
+        map_ = std::move(kept);
         for (const BlockState& b : blocks) {
-            const bool keep_pin = map_.count(b.key) != 0;   // pinned by code before the import
+            const bool keep_pin = code_pins.count(b.key) != 0;   // pinned by code before the import
             map_[b.key] = {b.count, b.last, b.tier, keep_pin};
         }
         clock_ = clock;

@@ -28,8 +28,8 @@
 namespace basalt::models::ergo {
 
 /// The file's first 8 bytes and its format version.
-inline constexpr char kSnapshotMagic[8] = {'E', 'R', 'G', 'O', 'S', 'N', 'P', '1'};
-inline constexpr uint32_t kSnapshotVersion = 1;
+inline constexpr char kSnapshotMagic[8] = {'E', 'R', 'G', 'O', 'S', 'N', 'P', '2'};
+inline constexpr uint32_t kSnapshotVersion = 2;   // 2: records carry no pin byte (pins come from code)
 /// The largest snapshot read: about 10 million block records, far past any resident set, so a huge file or a link
 /// to an endless one is refused before it is read.
 inline constexpr uint64_t kMaxSnapshotBytes = 256ull << 20;
@@ -42,10 +42,11 @@ struct CacheSnapshot {
     std::vector<BlockState> blocks;
 };
 
-/// What a snapshot must have been taken under to be used: this pack and this cache's decay setting.
+/// What a snapshot must have been taken under to be used: this pack, this cache's decay setting and block size.
 struct SnapshotMatch {
     uint64_t pack_id = 0;
     uint32_t decay_every = 0;
+    uint64_t block_bytes = kCacheBlockBytes;
 };
 
 namespace detail {
@@ -85,8 +86,8 @@ inline constexpr size_t kSnapLastAt = kSnapCountAt + sizeof BlockState::count;  
 inline constexpr size_t kSnapTierAt = kSnapLastAt + sizeof BlockState::last;        // in a record
 inline constexpr size_t kSnapNAt = kSnapHeaderBytes - sizeof(uint64_t);
 inline constexpr size_t kSnapBlockBytes =
-    sizeof BlockState::key + sizeof BlockState::count + sizeof BlockState::last + sizeof(uint8_t) + sizeof(uint8_t);
-static_assert(kSnapBlockBytes == kSnapTierAt + 2, "a record ends with its tier and pin bytes");
+    sizeof BlockState::key + sizeof BlockState::count + sizeof BlockState::last + sizeof(uint8_t);
+static_assert(kSnapBlockBytes == kSnapTierAt + 1, "a record ends with its tier byte");
 
 /// The snapshot's bytes, its checksum last.
 inline std::vector<uint8_t> encode(const CacheSnapshot& snap) {
@@ -102,7 +103,6 @@ inline std::vector<uint8_t> encode(const CacheSnapshot& snap) {
         put(b, s.count);
         put(b, s.last);
         put(b, (uint8_t) s.tier);
-        put(b, (uint8_t) (s.pinned ? 1 : 0));
     }
     put(b, fnv1a64(b.data(), b.size()));
     return b;
@@ -161,14 +161,13 @@ inline bool take_records(const std::vector<uint8_t>& b, size_t at, CacheSnapshot
     uint64_t prev = 0;
     for (size_t i = 0; i < s.blocks.size(); ++i) {
         BlockState& r = s.blocks[i];
-        uint8_t tier = 0, pinned = 0;
-        const bool read_all = take(b, at, r.key) && take(b, at, r.count) && take(b, at, r.last) && take(b, at, tier) &&
-                              take(b, at, pinned);
+        uint8_t tier = 0;
+        const bool read_all = take(b, at, r.key) && take(b, at, r.count) && take(b, at, r.last) && take(b, at, tier);
         if (!read_all) {
             err = "cache snapshot: a record runs past the file (" + std::to_string(i) + ")";
             return false;
         }
-        const bool shape = tier <= (uint8_t) Tier::Full && pinned <= 1 && std::isfinite(r.count) && r.count >= 0.0;
+        const bool shape = tier <= (uint8_t) Tier::Full && std::isfinite(r.count) && r.count >= 0.0;
         const bool place = r.key != kNoBlockKey && (i == 0 || r.key > prev) && r.last <= s.clock;
         if (!shape || !place) {
             err = "cache snapshot: a bad block record (" + std::to_string(i) + ")";
@@ -176,7 +175,7 @@ inline bool take_records(const std::vector<uint8_t>& b, size_t at, CacheSnapshot
         }
         prev = r.key;
         r.tier = (Tier) tier;
-        r.pinned = pinned == 1;
+        r.pinned = false;   // not in the file: pins come from code
     }
     return true;
 }
@@ -251,8 +250,8 @@ inline bool read_cache_snapshot(const std::string& path, SnapshotMatch want, Cac
         err = "cache snapshot: decay setting " + std::to_string(s.decay_every) + ", not " + std::to_string(want.decay_every);
         return false;
     }
-    if (s.block_bytes != kCacheBlockBytes) {
-        err = "cache snapshot: block size " + std::to_string(s.block_bytes) + ", not " + std::to_string(kCacheBlockBytes);
+    if (s.block_bytes != want.block_bytes) {
+        err = "cache snapshot: block size " + std::to_string(s.block_bytes) + ", not " + std::to_string(want.block_bytes);
         return false;
     }
     if (n != (b.size() - detail::kSnapSumBytes - detail::kSnapHeaderBytes) / detail::kSnapBlockBytes ||
@@ -266,19 +265,22 @@ inline bool read_cache_snapshot(const std::string& path, SnapshotMatch want, Cac
     return true;
 }
 
-/// The resident blocks to reload, hottest first: Full before Low, then by hotter() (count, recency, key; the same
-/// ranking import_state clamps by); Disk blocks are not reloaded.
-inline std::vector<uint64_t> preload_order(const CacheSnapshot& snap) {
-    std::vector<const BlockState*> r;
-    for (const BlockState& b : snap.blocks)
-        if (b.tier != Tier::Disk) r.push_back(&b);
-    std::sort(r.begin(), r.end(), [](const BlockState* a, const BlockState* b) {
-        if (a->tier != b->tier) return a->tier > b->tier;
-        return hotter(*a, *b);
+/// The blocks to reload after import_state, hottest first: taken from the restored cache, so only what it kept
+/// resident under its own slots (never a block the clamp moved to disk); Full before Low, then by hotter().
+/// Pinned resident blocks are listed first (nothing else is shown to load them; a caller that already holds one
+/// skips it: an extra load fails safe, a missing one would not).
+inline std::vector<uint64_t> preload_order(const BlockLfu& cache) {
+    std::vector<BlockState> r;
+    for (const BlockState& b : cache.export_state())
+        if (b.tier != Tier::Disk || b.pinned) r.push_back(b);
+    std::sort(r.begin(), r.end(), [](const BlockState& x, const BlockState& y) {
+        if (x.pinned != y.pinned) return x.pinned;
+        if (x.tier != y.tier) return x.tier > y.tier;
+        return hotter(x, y);
     });
     std::vector<uint64_t> keys;
     keys.reserve(r.size());
-    for (const BlockState* b : r) keys.push_back(b->key);
+    for (const BlockState& x : r) keys.push_back(x.key);
     return keys;
 }
 

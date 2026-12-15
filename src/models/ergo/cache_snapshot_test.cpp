@@ -70,11 +70,12 @@ ergo::CacheSnapshot take(const ergo::BlockLfu& c) {
     return s;
 }
 
-bool same_blocks(const std::vector<ergo::BlockState>& a, const std::vector<ergo::BlockState>& b) {
+/// Equal blocks; pins compared only when pins is true (a snapshot file carries none: pins come from code).
+bool same_blocks(const std::vector<ergo::BlockState>& a, const std::vector<ergo::BlockState>& b, bool pins = true) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
         if (a[i].key != b[i].key || a[i].count != b[i].count || a[i].last != b[i].last || a[i].tier != b[i].tier ||
-            a[i].pinned != b[i].pinned)
+            (pins && a[i].pinned != b[i].pinned))
             return false;
     return true;
 }
@@ -90,8 +91,11 @@ void test_round_trip() {
     ergo::CacheSnapshot r;
     expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3}, r, err), "snapshot reads back: " + err);
     expect(r.pack_id == kPack && r.block_bytes == ergo::kCacheBlockBytes && r.clock == s.clock && r.decay_every == 3 &&
-               same_blocks(r.blocks, s.blocks) && !r.blocks.empty(),
+               same_blocks(r.blocks, s.blocks, false) && !r.blocks.empty(),
            "the snapshot round-trips every field");
+    expect(std::none_of(r.blocks.begin(), r.blocks.end(), [](const ergo::BlockState& b) { return b.pinned; }) &&
+               std::any_of(s.blocks.begin(), s.blocks.end(), [](const ergo::BlockState& b) { return b.pinned; }),
+           "the file carries no pins (the writer's pinned core block reads back unpinned)");
     ergo::BlockLfu b({2, 2, 3});
     b.pin(ergo::block_key(0, 0, 0));   // pins come from code: the restarted cache pins its core block first
     b.import_state(r.blocks, r.clock);
@@ -121,6 +125,32 @@ void put_bytes(const std::string& p, const std::vector<uint8_t>& b) {
     f.write(reinterpret_cast<const char*>(b.data()), (std::streamsize) b.size());
 }
 
+/// The block size is part of the match: a snapshot cut for another size is refused, a cache cut for another size
+/// refuses a good snapshot, and a matching non-default size is accepted.
+void test_block_size_match() {
+    const ergo::CacheSnapshot good = take(warmed());
+    std::string err;
+    ergo::CacheSnapshot out;
+    out.clock = 4242;
+    const auto refused = [&](const std::string& needle, const std::string& what) {
+        const bool ok = ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err);
+        expect(!ok && err.find(needle) != std::string::npos && out.clock == 4242, what + " (err '" + err + "')");
+    };
+    ergo::CacheSnapshot other = good;
+    other.block_bytes = 2 * ergo::kCacheBlockBytes;
+    ergo::write_cache_snapshot(snap_path(), other, err);
+    refused("block size", "a snapshot with another block size is refused");
+    ergo::write_cache_snapshot(snap_path(), good, err);
+    expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3, 2 * ergo::kCacheBlockBytes}, out, err) &&
+               err.find("block size") != std::string::npos && out.clock == 4242,
+           "the block size is part of the match: a cache cut for another size refuses a good snapshot (err '" + err + "')");
+    ergo::write_cache_snapshot(snap_path(), other, err);   // and a matching non-default size is accepted
+    ergo::CacheSnapshot wide;
+    expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3, 2 * ergo::kCacheBlockBytes}, wide, err) &&
+               wide.block_bytes == 2 * ergo::kCacheBlockBytes && same_blocks(wide.blocks, other.blocks, false),
+           "a snapshot read with its own non-default block size is accepted: " + err);
+}
+
 /// Each damaged or foreign snapshot is refused with its reason and leaves the caller's snapshot untouched.
 void test_refusals() {
     const ergo::CacheSnapshot good = take(warmed());
@@ -138,10 +168,7 @@ void test_refusals() {
     expect(!ergo::read_cache_snapshot(snap_path(), {kPack + 1, 3}, out, err) && err.find("another pack") != std::string::npos &&
                out.clock == 4242,
            "a snapshot of another pack is refused");
-    ergo::CacheSnapshot other = good;
-    other.block_bytes = 2 * ergo::kCacheBlockBytes;
-    ergo::write_cache_snapshot(snap_path(), other, err);
-    refused("block size", "a snapshot with another block size is refused");
+    ergo::write_cache_snapshot(snap_path(), good, err);   // the block-size cases are test_block_size_match
     std::vector<uint8_t> b = bytes;
     b[b.size() / 2] ^= 0x40;
     put_bytes(snap_path(), b);
@@ -173,9 +200,9 @@ void test_refusals() {
         put_bytes(snap_path(), f);
     };
     const size_t rec = ergo::detail::kSnapHeaderBytes, rsz = ergo::detail::kSnapBlockBytes;
-    const uint32_t v2 = 2;
+    const uint32_t v2 = ergo::kSnapshotVersion + 1;   // a version this reader does not know
     forged(ergo::detail::kSnapVersionAt, &v2, sizeof v2);
-    refused("version 2", "another version is refused");
+    refused("version " + std::to_string(v2), "another version is refused");
     uint64_t key0 = 0;
     std::memcpy(&key0, bytes.data() + rec, 8);
     forged(rec + rsz, &key0, 8);
@@ -187,9 +214,10 @@ void test_refusals() {
     forged(rec + ergo::detail::kSnapLastAt, &at_clock, sizeof at_clock);
     expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err), "a block used at the snapshot's clock reads: " + err);
     out.clock = 4242;
-    uint64_t key1 = 0;   // keys out of order (record 0 given record 1's larger key)
-    std::memcpy(&key1, bytes.data() + rec + rsz, 8);
-    forged(rec, &key1, 8);
+    uint64_t key1 = 0;   // record 0 given a key above record 1's: descending, not a duplicate, never the sentinel
+    std::memcpy(&key1, bytes.data() + rec + rsz, sizeof key1);
+    const uint64_t above = key1 + 1;
+    forged(rec, &above, sizeof above);
     refused("bad block record", "descending keys are refused");
     const uint8_t tier3 = 3;
     forged(rec + ergo::detail::kSnapTierAt, &tier3, sizeof tier3);
@@ -218,14 +246,20 @@ void test_refusals() {
     refused("at most", "a snapshot past the size cap is refused before it is read");
 }
 
-/// A snapshot from a bigger cache restored into a smaller one is clamped to the smaller one's slots, hottest kept.
-void test_import_clamps() {
+/// A {4,4,3} cache with 10 blocks of rising heat (block 9 hottest), rebalanced: 4 Full, 4 Low, 2 Disk.
+ergo::BlockLfu big_cache() {
     ergo::BlockLfu big({4, 4, 3});
     for (int s = 0; s < 3; ++s) {
         for (int b = 0; b < 10; ++b) big.hit(ergo::block_key(2, 3, b), 1.0 + b);
         big.step();
     }
     big.rebalance();
+    return big;
+}
+
+/// A snapshot from a bigger cache restored into a smaller one is clamped to the smaller one's slots, hottest kept.
+void test_import_clamps() {
+    const ergo::BlockLfu big = big_cache();
     ergo::BlockLfu small({1, 2, 3});
     small.import_state(big.export_state(), big.clock());
     int full = 0, low = 0;
@@ -273,7 +307,8 @@ void test_shared_ranking() {
     std::vector<uint64_t> kept;
     for (const ergo::BlockState& b : c.export_state())
         if (b.tier == ergo::Tier::Full) kept.push_back(b.key);
-    std::vector<uint64_t> top = ergo::preload_order(s);
+    std::vector<uint64_t> top = ergo::preload_order(c);
+    expect(top.size() == 2, "the reload list holds only what the clamp kept");
     top.resize(2);
     std::sort(top.begin(), top.end());
     const std::vector<uint64_t> want = {ergo::block_key(5, 0, 1), ergo::block_key(5, 0, 2)};
@@ -282,11 +317,89 @@ void test_shared_ranking() {
 
 /// The reload order: Full blocks first, by count then recency, then Low the same way; Disk blocks not at all.
 void test_preload_order() {
-    ergo::CacheSnapshot s;
-    s.blocks = {{1, 5.0, 9, Tier::Low, false},  {2, 9.0, 1, Tier::Full, false}, {3, 7.0, 4, Tier::Full, false},
-                {4, 50.0, 9, Tier::Disk, false}, {5, 7.0, 6, Tier::Full, false}, {6, 6.0, 2, Tier::Low, false}};
+    const std::vector<ergo::BlockState> blocks = {
+        {1, 5.0, 9, Tier::Low, false},  {2, 9.0, 1, Tier::Full, false}, {3, 7.0, 4, Tier::Full, false},
+        {4, 50.0, 9, Tier::Disk, false}, {5, 7.0, 6, Tier::Full, false}, {6, 6.0, 2, Tier::Low, false}};
+    ergo::BlockLfu c({10, 10, 3});   // room for all: no clamp
+    c.import_state(blocks, 10);
     const std::vector<uint64_t> want = {2, 5, 3, 6, 1};
-    expect(ergo::preload_order(s) == want, "preload order: Full by count then recency, then Low, no Disk");
+    expect(ergo::preload_order(c) == want, "preload order: Full by count then recency, then Low, no Disk");
+}
+
+/// The reload list comes from the cache after the restore: a {4,4} snapshot restored into a {1,2} cache lists
+/// exactly the 3 blocks the cache kept (hottest first), none of those the clamp moved to disk.
+void test_preload_after_clamp() {
+    const ergo::BlockLfu big = big_cache();
+    ergo::BlockLfu small({1, 2, 3});
+    small.import_state(big.export_state(), big.clock());
+    const std::vector<uint64_t> got = ergo::preload_order(small);
+    const std::vector<uint64_t> want = {ergo::block_key(2, 3, 9), ergo::block_key(2, 3, 8), ergo::block_key(2, 3, 7)};
+    expect(got == want, "the reload list is the restored cache's 3 resident blocks, hottest first (got " +
+                            std::to_string(got.size()) + ")");
+}
+
+/// A code-pinned block is on the reload list, first, beside the unpinned resident one, and the pin survives the
+/// import (nothing resident is left off the list).
+void test_preload_lists_pinned() {
+    const uint64_t pinned = ergo::block_key(7, 0, 0), plain = ergo::block_key(7, 0, 1);
+    ergo::BlockLfu c({4, 4, 3});
+    c.pin(pinned);
+    c.import_state({{pinned, 5.0, 1, Tier::Full, false}, {plain, 1.0, 1, Tier::Full, false}}, 2);
+    const std::vector<ergo::BlockState> st = c.export_state();
+    const std::vector<uint64_t> want = {pinned, plain};
+    expect(st.size() == 2 && st[0].key == pinned && st[0].pinned && ergo::preload_order(c) == want,
+           "the reload list holds the code-pinned block first, then the unpinned one");
+}
+
+/// A duplicate key passed straight to import_state cannot pin a block: pins are checked against the set the cache
+/// held before the import, not the table the import is filling.
+void test_import_duplicate_no_pin() {
+    const uint64_t k = ergo::block_key(6, 2, 1);
+    ergo::BlockLfu c({2, 2, 3});
+    c.import_state({{k, 2.0, 1, Tier::Full, false}, {k, 3.0, 2, Tier::Full, false}}, 5);
+    const std::vector<ergo::BlockState> st = c.export_state();
+    expect(st.size() == 1 && !st[0].pinned, "a duplicate key in the import does not pin the block");
+}
+
+/// The snapshot write's failure paths: an output in a missing directory (the open fails) and an output that is a
+/// non-empty directory (the rename fails).  Each is false with its step named and leaves no temp file.
+void test_write_failures() {
+    const ergo::CacheSnapshot s = take(warmed());
+    std::string err;
+    const std::string missing = snap_path() + ".no-such-dir/x.snap";
+    expect(!ergo::write_cache_snapshot(missing, s, err) && err.find("open") != std::string::npos,
+           "a snapshot into a missing directory is refused naming the open (err '" + err + "')");
+    const std::string dir = snap_path() + ".dir";   // snap_path is unique per run, and the test must create it
+    const bool made = std::filesystem::create_directory(dir);
+    expect(made, "the test's own directory is new (nothing of another run's is touched)");
+    if (!made) return;
+    { std::ofstream keep(dir + "/keep", std::ios::binary); keep << "k"; }
+    expect(!ergo::write_cache_snapshot(dir, s, err) && err.find("rename") != std::string::npos &&
+               std::filesystem::exists(dir + "/keep"),
+           "a snapshot over a non-empty directory is refused naming the rename, the directory intact (err '" + err + "')");
+    bool left = false;
+    const std::string stem = std::filesystem::path(dir).filename().string() + ".";   // any name the writer derives
+    for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(dir).parent_path()))
+        left = left || e.path().filename().string().rfind(stem, 0) == 0;
+    expect(!left, "a failed rename leaves no temp file");
+    std::filesystem::remove_all(dir);
+}
+
+/// The encoded size agrees with the header constants: an empty snapshot is the header and the checksum, and each
+/// block adds one record.
+void test_encode_size() {
+    ergo::CacheSnapshot s;
+    const size_t empty = ergo::detail::encode(s).size();
+    s.blocks.push_back({ergo::block_key(1, 1, 1), 1.0, 0, Tier::Low, false});
+    const size_t one = ergo::detail::encode(s).size();
+    expect(empty == ergo::detail::kSnapHeaderBytes + ergo::detail::kSnapSumBytes &&
+               one == empty + ergo::detail::kSnapBlockBytes,
+           "encode's sizes match kSnapHeaderBytes, kSnapBlockBytes and kSnapSumBytes");
+    const std::vector<uint8_t> b = ergo::detail::encode(s);
+    uint32_t version = 0;
+    std::memcpy(&version, b.data() + ergo::detail::kSnapVersionAt, sizeof version);
+    expect(std::memcmp(b.data(), "ERGOSNP2", 8) == 0 && version == 2 && ergo::kSnapshotVersion == 2,
+           "the magic and the version field name the same format (ERGOSNP2, version 2)");
 }
 
 }  // namespace
@@ -294,10 +407,16 @@ void test_preload_order() {
 int main() {
     test_round_trip();
     test_refusals();
+    test_block_size_match();
     test_preload_order();
     test_import_clamps();
     test_snapshot_pins();
     test_shared_ranking();
+    test_preload_after_clamp();
+    test_import_duplicate_no_pin();
+    test_preload_lists_pinned();
+    test_write_failures();
+    test_encode_size();
     std::error_code ec;
     std::filesystem::remove(snap_path(), ec);
     if (g_fail) {
