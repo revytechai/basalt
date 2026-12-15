@@ -276,6 +276,7 @@ std::vector<std::string> expected_tensors(const HParams& hp) {
 }
 
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
+    p.cache_block_bytes = 0;   // first: a Pack opened again, even one refused early, keeps no previous block size
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
@@ -293,6 +294,15 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (std::string e = parse([&](const std::string& k) { return lookup(k); }, p.hp); !e.empty()) {
         err = path + ": " + e;
         return false;
+    }
+    if (const Json* cb = kv->get("ergo.cache_block_bytes")) {
+        uint64_t v = 0;
+        if (!as_u64(*cb, v) || v != kCacheBlockBytes) {
+            err = path + ": ergo.cache_block_bytes is not " + std::to_string(kCacheBlockBytes) +
+                  ", this build's fixed cache block size (re-pack the experts for it)";
+            return false;
+        }
+        p.cache_block_bytes = v;
     }
     const core::ModelFile::Section* gguf = p.file.find("gguf");
     if (!gguf || !p.file.find("experts")) {

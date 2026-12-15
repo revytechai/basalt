@@ -280,11 +280,38 @@ void test_refusals() {
     }, "overflows", "an experts span that overflows 64 bits");
 }
 
+/// The cache block size is a format constant: absent means a whole-expert pack, equal opens as cache-capable, and
+/// anything else (another size, 0, a string, a negative) is refused naming the key.
+void test_cache_block_key() {
+    ergo::Pack plain;
+    std::string err;
+    expect(open_spec(base_spec(), plain, err) && plain.cache_block_bytes == 0, "a pack without the key opens, whole experts only");
+    Spec s = base_spec();
+    s.kv["ergo.cache_block_bytes"] = std::to_string(ergo::kCacheBlockBytes);
+    ergo::Pack cached;
+    expect(open_spec(s, cached, err) && cached.cache_block_bytes == ergo::kCacheBlockBytes,
+           "a pack with this build's block size opens cache-capable (err '" + err + "')");
+    expect(open_spec(base_spec(), cached, err) && cached.cache_block_bytes == 0,
+           "the same Pack reopened on a pack without the key drops the old block size");
+    Spec early = base_spec();
+    early.kv.erase("ergo.expert_count");   // refused at the hyperparameters, before the key is read
+    expect(open_spec(s, cached, err) && !open_spec(early, cached, err) && cached.cache_block_bytes == 0,
+           "a reopen refused early drops the old block size too");
+    const std::string other[] = {std::to_string(2 * ergo::kCacheBlockBytes), std::to_string(ergo::kCacheBlockBytes / 17), "0",
+                                 std::string(1, '"') + std::to_string(ergo::kCacheBlockBytes) + '"',
+                                 "-" + std::to_string(ergo::kCacheBlockBytes), std::to_string(ergo::kCacheBlockBytes) + ".0"};
+    for (const std::string& v : other)
+        refused([&v](Spec& sp) { sp.kv["ergo.cache_block_bytes"] = v; }, "ergo.cache_block_bytes",
+                "cache_block_bytes " + v + " refused");
+}
+
 }  // namespace
+
 
 int main() {
     test_valid_pack();
     test_refusals();
+    test_cache_block_key();
     std::error_code ec;
     std::filesystem::remove(pack_path(), ec);
     if (g_fail) {

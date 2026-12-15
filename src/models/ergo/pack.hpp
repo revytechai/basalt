@@ -5,6 +5,7 @@
 #pragma once
 
 #include "basalt/core/model_file.hpp"
+#include "models/ergo/expert_cache.hpp"
 #include "models/ergo/hparams.hpp"
 
 #include <cstdint>
@@ -34,6 +35,9 @@ struct Pack {
     std::map<std::string, TensorRef> tensors;
     std::vector<ExpertLayer> experts;   ///< indexed by layer; present for the MoE layers only
     core::FileRange experts_range;
+    /// The cache block size the pack was written for (gguf_kv ergo.cache_block_bytes): kCacheBlockBytes, or 0 for a
+    /// pack written without the key, which the engine serves by whole experts only.
+    uint64_t cache_block_bytes = 0;
 
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);
@@ -49,7 +53,9 @@ struct Pack {
 /// The gguf tensor names an ergo pack must hold for hp, in the converter's naming (blk.N.* plus the globals).
 std::vector<std::string> expected_tensors(const HParams& hp);
 
-/// Opens and checks the pack; false with err naming what is wrong (the key, tensor or layer).
+/// Opens and checks the pack; false with err naming what is wrong (the key, tensor or layer).  A pack whose
+/// ergo.cache_block_bytes is not a positive integer equal to kCacheBlockBytes is refused: the block size is a format
+/// constant, never adapted to the pack or the machine.
 bool open_pack(const std::string& path, Pack& p, std::string& err);
 
 }  // namespace basalt::models::ergo
