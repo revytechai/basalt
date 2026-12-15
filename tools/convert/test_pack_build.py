@@ -199,13 +199,15 @@ class WriteExpertPayloadTest(unittest.TestCase):
         calls = []
 
         class _Job:
-            def chunks(self, name, chunks):
-                calls.append(name)
+            def chunks(self, name, chunks, size=None):
+                calls.append((name, size) if size is not None else name)
 
             def bytes(self, name, data):
                 calls.append(name)
 
         class _Experts:
+            total = 7
+
             def chunks(self, pool):
                 return iter(())
 
@@ -214,7 +216,7 @@ class WriteExpertPayloadTest(unittest.TestCase):
 
         job = _Job()
         P.write_expert_payload(job, _Experts(), None)
-        self.assertEqual(calls, ["experts", "experts.layout"])
+        self.assertEqual(calls, [("experts", 7), "experts.layout"])   # the size declared up front
         with self.assertRaises(AttributeError):
             P.write_expert_payload(job, None, None)
 
@@ -237,7 +239,7 @@ class PublishFailureTest(unittest.TestCase):
             out = Path(d) / "m.basalt"
             orig = S.publish_pack
 
-            def boom(partial, out_, force):
+            def boom(partial, out_, force, size_pass=None):
                 raise OSError("rename failed")
 
             S.publish_pack = boom

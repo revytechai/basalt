@@ -37,8 +37,31 @@ class ConvertError(Exception):
     """An input that cannot be converted; the message says why."""
 
 
-def stage_pack(out: pathlib.Path) -> tuple[pathlib.Path, ModelWriter]:
-    """Give each converter its own staging file on the output filesystem."""
+def sections_verb(size_pass=None) -> str:
+    """What a converter is doing with its sections: a size pass (a size_pass.SizePass) plans them, a build writes them."""
+    return "planning" if size_pass is not None else "writing"
+
+
+def announce_sections(size_pass=None) -> None:
+    """What a converter prints when it starts its sections: a size pass (a size_pass.SizePass) plans them, it writes
+    none."""
+    print(f"{sections_verb(size_pass)} sections:", flush=True)
+
+
+def done_line(job, out: pathlib.Path, secs: float, size_pass=None) -> str:
+    """What a converter prints when it is done: a size pass planned the sections and wrote no pack."""
+    if size_pass is not None:
+        return f"done: {len(job.rows)} sections planned (a size pass writes no pack)"
+    return f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {secs:.1f} s -> {out}"
+
+
+def stage_pack(out: pathlib.Path, size_pass=None) -> tuple[pathlib.Path, ModelWriter]:
+    """Give each converter its own staging file on the output filesystem. In a size pass (a size_pass.SizePass given)
+    there is no staging file: the writer records the sections' sizes and writes nothing."""
+    if size_pass is not None:
+        w = ModelWriter(sizes_only=True)
+        size_pass.record(w)
+        return out.with_name(f".{out.name}.{uuid4().hex}.plan"), w   # a name no file has: nothing to remove
     partial = out.with_name(f".{out.name}.{uuid4().hex}.partial")
     try:
         return partial, ModelWriter(str(partial), exclusive=True)
@@ -49,8 +72,11 @@ def stage_pack(out: pathlib.Path) -> tuple[pathlib.Path, ModelWriter]:
         raise
 
 
-def publish_pack(partial: pathlib.Path, out: pathlib.Path, force: bool) -> None:
-    """Publish a complete pack atomically and respect --force even when another writer finished first."""
+def publish_pack(partial: pathlib.Path, out: pathlib.Path, force: bool, size_pass=None) -> None:
+    """Publish a complete pack atomically and respect --force even when another writer finished first. A size pass
+    publishes nothing."""
+    if size_pass is not None:                   # a size pass writes no pack
+        return
     try:
         if force:
             os.replace(partial, out)

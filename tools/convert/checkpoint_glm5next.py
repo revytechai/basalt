@@ -89,7 +89,7 @@ def _layer_entries(
     return entries
 
 
-def build(a, Job, source_record) -> None:
+def build(a, Job, source_record, size_pass=None) -> None:
     """--sections-from BASE.basalt --checkpoint DIR, for a glm5next BASE.
 
     `source_record` is convert.py's own record maker (a file's name, size and fingerprint): every routed expert comes
@@ -143,11 +143,12 @@ def build(a, Job, source_record) -> None:
                 yield (chunk, len(chunk))
 
     workers = a.workers or min(os.cpu_count() or 4, 16)
-    partial, w = S.stage_pack(out)
+    partial, w = S.stage_pack(out, size_pass)
     job = Job(w)
     ok = False
     try:
-        print(f"writing sections ({workers} workers, NVFP4 experts {total_bytes / (1 << 30):.3f} GiB):", flush=True)
+        print(f"{S.sections_verb(size_pass)} sections ({workers} workers, NVFP4 experts "
+              f"{total_bytes / (1 << 30):.3f} GiB):", flush=True)
         for name in base.names():
             if name in ("experts", "experts.layout", "meta"):
                 continue
@@ -187,5 +188,12 @@ def build(a, Job, source_record) -> None:
             finally:
                 partial.unlink(missing_ok=True)
 
-    S.publish_pack(partial, out, a.force)
-    print(f"done: {len(w.entries)} sections, {out.stat().st_size / (1 << 30):.3f} GiB -> {out}", flush=True)
+    S.publish_pack(partial, out, a.force, size_pass)
+    print(_done_line(len(w.entries), out, size_pass), flush=True)
+
+
+def _done_line(n_sections: int, out: pathlib.Path, size_pass=None) -> str:
+    """The last line of a glm5next build: a size pass planned the sections and wrote no pack."""
+    if size_pass is not None:
+        return f"done: {n_sections} sections planned (a size pass writes no pack)"
+    return f"done: {n_sections} sections, {out.stat().st_size / (1 << 30):.3f} GiB -> {out}"

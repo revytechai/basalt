@@ -769,7 +769,7 @@ def mmproj(ck: C.Checkpoint, out: pathlib.Path, name: str) -> None:
 LICENSE = {"apache-2.0": "Apache License 2.0"}
 
 
-def build(a, Job, fingerprint, die) -> None:
+def build(a, Job, fingerprint, die, size_pass=None) -> None:
     out = pathlib.Path(a.out)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
@@ -788,7 +788,7 @@ def build(a, Job, fingerprint, die) -> None:
 
     def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
-            print("writing sections:", flush=True)
+            S.announce_sections(size_pass)
             P.write_tokenizer_sections(job, kv, pathlib.Path(tmp))
             P.write_expert_payload(job, experts, pool)
             t = time.time()
@@ -833,8 +833,8 @@ def build(a, Job, fingerprint, die) -> None:
             }
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
-    job = P.write_staged_pack(out, a.force, Job, die, body)
-    print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
+    job = P.write_staged_pack(out, a.force, Job, die, body, size_pass)
+    print(S.done_line(job, out, time.time() - job.t0, size_pass), flush=True)
 
 
 if __name__ == "__main__":

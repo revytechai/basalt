@@ -611,15 +611,16 @@ class SizePass(unittest.TestCase):
             self.assertIn("exists (use --force", proc.stderr)
             self.assertEqual(out.read_bytes(), b"keep")
 
-    def test_dry_run_is_refused_for_another_checkpoint_type(self):
-        """--dry-run with a --checkpoint is the ergo size pass only: another model type is refused."""
+    def test_dry_run_is_not_refused_for_another_checkpoint_type(self):
+        """--dry-run with a --checkpoint is the size pass of every family now, not the ergo's alone: another model
+        type is not refused for it."""
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td) / "ckpt"
             root.mkdir()
             (root / "config.json").write_text(json.dumps({"model_type": "qwen3_moe"}))
             proc = run_convert(root, pathlib.Path(td) / "x.basalt", "--dry-run")
-            self.assertEqual(proc.returncode, 2, proc.stderr)
-            self.assertIn("an ergo checkpoint also --dry-run", proc.stderr)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn("--dry-run", proc.stderr)
 
 
 class AddedNewlineTokenizer(unittest.TestCase):

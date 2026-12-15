@@ -41,6 +41,9 @@ sys.path.insert(0, str(HERE.parent))
 from model_file import TENSOR_ALIGN  # noqa: E402
 
 ARCH = "ernie55"
+CONFIG_JSON = "config.json"
+GEN_CONFIG_JSON = "generation_config.json"
+ROPE_SCALING_WHERE = "config.json.rope_scaling"
 MXFP4 = 39
 TYPE_ID = {"F32": 0, "Q8_0": 8, "BF16": 30, "MXFP4": 39}
 ROLES = ("w1", "w3", "w2")   # gate, up, down
@@ -218,7 +221,7 @@ class ErnieCheckpoint:
 
     def __init__(self, d):
         self.dir = pathlib.Path(d)
-        cfg = self.dir / "config.json"
+        cfg = self.dir / CONFIG_JSON
         if not cfg.is_file():
             raise S.ConvertError(f"{cfg} not found")
         self.config = json.loads(cfg.read_text(encoding="utf-8"))
@@ -273,7 +276,7 @@ class ErnieCheckpoint:
         return self.t[name]
 
 
-def _req(d: dict, key: str, where: str = "config.json"):
+def _req(d: dict, key: str, where: str = CONFIG_JSON):
     if not isinstance(d, dict) or key not in d or d[key] is None:
         raise S.ConvertError(f"{where}: missing required key {key!r}")
     return d[key]
@@ -617,7 +620,7 @@ def tokenizer_kv(ck: ErnieCheckpoint) -> dict:
         v = v.get("content") if isinstance(v, dict) else v
         return ids.get(v) if v else None
 
-    gen = json.loads((d / "generation_config.json").read_text(encoding="utf-8")) if (d / "generation_config.json").is_file() else {}
+    gen = json.loads((d / GEN_CONFIG_JSON).read_text(encoding="utf-8")) if (d / GEN_CONFIG_JSON).is_file() else {}
     kv = {
         "tokenizer.ggml.model": "gpt2",
         "tokenizer.ggml.pre": ARCH,
@@ -646,7 +649,7 @@ def model_kv(ck: ErnieCheckpoint, name: str) -> dict:
     c = ck.config
     A = ARCH + "."
     d = ck.dir
-    gen = json.loads((d / "generation_config.json").read_text(encoding="utf-8")) if (d / "generation_config.json").is_file() else {}
+    gen = json.loads((d / GEN_CONFIG_JSON).read_text(encoding="utf-8")) if (d / GEN_CONFIG_JSON).is_file() else {}
     card = C.front_matter(d / "README.md")
     rs = _req(c, "rope_scaling")
     kv = {"general.architecture": ARCH, "general.type": "model", "general.name": name}
@@ -679,10 +682,10 @@ def model_kv(ck: ErnieCheckpoint, name: str) -> dict:
         A + "rope.dimension_count": int(_req(c, "qk_rope_head_dim")),
         A + "rope.freq_base": C.f32(_req(c, "rope_theta")),
         A + "attention.compress_rope_freq_base": C.f32(_req(c, "compress_rope_theta")),
-        A + "rope.scaling.factor": C.f32(_req(rs, "factor", "config.json.rope_scaling")),
-        A + "rope.scaling.original_context_length": int(_req(rs, "original_max_position_embeddings", "config.json.rope_scaling")),
-        A + "rope.scaling.beta_fast": C.f32(_req(rs, "beta_fast", "config.json.rope_scaling")),
-        A + "rope.scaling.beta_slow": C.f32(_req(rs, "beta_slow", "config.json.rope_scaling")),
+        A + "rope.scaling.factor": C.f32(_req(rs, "factor", ROPE_SCALING_WHERE)),
+        A + "rope.scaling.original_context_length": int(_req(rs, "original_max_position_embeddings", ROPE_SCALING_WHERE)),
+        A + "rope.scaling.beta_fast": C.f32(_req(rs, "beta_fast", ROPE_SCALING_WHERE)),
+        A + "rope.scaling.beta_slow": C.f32(_req(rs, "beta_slow", ROPE_SCALING_WHERE)),
         # MLA-DSA geometry
         A + "mla.head_count": int(_req(c, "hybrid_mla_num_attention_heads")),
         A + "mla.q_lora_rank": int(_req(c, "hybrid_mla_q_lora_rank")),
@@ -717,7 +720,7 @@ def model_kv(ck: ErnieCheckpoint, name: str) -> dict:
 LICENSE = {"apache-2.0": "Apache License 2.0"}
 
 
-def build(a, Job, fingerprint, die) -> None:
+def build(a, Job, fingerprint, die, size_pass=None) -> None:
     out = pathlib.Path(a.out)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
@@ -732,7 +735,7 @@ def build(a, Job, fingerprint, die) -> None:
 
     def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
-            print("writing sections:", flush=True)
+            S.announce_sections(size_pass)
             P.write_tokenizer_sections(job, kv, pathlib.Path(tmp))
             P.write_expert_payload(job, experts, pool)
             t = time.time()
@@ -754,7 +757,7 @@ def build(a, Job, fingerprint, die) -> None:
                 "hf_config": ck.config,
                 "checkpoint": {
                     "dir": pathlib.Path(a.checkpoint).name,
-                    "config_sha256": hashlib.sha256((ck.dir / "config.json").read_bytes()).hexdigest(),
+                    "config_sha256": hashlib.sha256((ck.dir / CONFIG_JSON).read_bytes()).hexdigest(),
                     "experts_mxfp4": "w1 / w3 / w2 E2M1 nibbles + UE8M0 scales repacked bit-exact to ggml MXFP4 (type 39)",
                     "fp8_projections": "128x128 blockwise E4M3 x FP32 scale_inv -> Q8_0 (ggml reference rounding)",
                     "has_flashindexer": ck.has_flashindexer,
@@ -763,5 +766,5 @@ def build(a, Job, fingerprint, die) -> None:
             }
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
-    job = P.write_staged_pack(out, a.force, Job, die, body)
-    print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
+    job = P.write_staged_pack(out, a.force, Job, die, body, size_pass)
+    print(S.done_line(job, out, time.time() - job.t0, size_pass), flush=True)

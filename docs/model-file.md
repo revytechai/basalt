@@ -106,8 +106,13 @@ python3 tools/convert/convert.py --checkpoint ERGO_DIR --out ERGO.basalt --dry-r
   of `--max-part-gb`. A section larger than one part is refused, and the message names the section, its size and the
   `--max-part-gb` value that would hold it. Every real Ergo conversion runs this pass first.
 - **`--dry-run`** plans without writing the output pack. With `--gguf` (except GGUF files of [Inkling 2](model-file/inkling2.md), a model family) it prints every section's offset
-  and size. With an Ergo `--checkpoint` it runs only the size pass. With any other `--checkpoint`, or with an Inkling 2 GGUF,
-  it is refused with an error and nothing is written.
+  and size. With an Ergo `--checkpoint` it runs only the size pass. With any other `--checkpoint` it runs that converter
+  in a size pass: the writer records each section's declared size, writes nothing, prints the large sections and refuses one
+  larger than a part. With an Inkling 2 GGUF it is refused with an error and nothing is written.
+- **Every family refuses an oversized section.** The pack writer checks each section's declared size against
+  `--max-part-gb` before it reads the first byte of that section, with the same message as the size pass; a section the
+  converter does not size up front is checked as it is written. The dry run lists such a section as not checked and gives
+  no fit verdict while one remains.
 - **`--max-part-gb N`** (default 480, in GB of 10^9 bytes) is the largest file a pack may have; see
   [packs in parts](#packs-in-parts). A section is never split across parts. The size pass checks each section, not the pack total, so a local pack stays in one file only when the limit is also
   larger than the whole pack; the format's offsets are 64-bit. A pack for Hugging Face needs every file under 500 GB.
