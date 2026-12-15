@@ -1,0 +1,157 @@
+// src/models/ergo/ref_ops.hpp - Amazon Ergo (2823) CPU reference ops: the BF16 rounding, the RMS norm, relu^2, the
+// residual gate, the sigmoid top-k router, MXFP4 row dequantization and one routed expert, in the arithmetic of
+// tools/convert/ergo_reference.py so the kernels can be checked against them.  Header-only, no CUDA.
+#pragma once
+
+#include "models/ergo/hparams.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+namespace basalt::models::ergo::ref {
+
+constexpr int kBlock = (int) kMxfp4Block;            // values per MXFP4 block
+constexpr int kBlockBytes = (int) kMxfp4BlockBytes;  // one E8M0 scale byte and 16 bytes of E2M1 nibble pairs
+
+/// The E2M1 code table of an MXFP4 nibble (the checkpoint's MXFP4_VALUES); ggml keeps it doubled against a halved
+/// scale and reaches the same products.
+inline constexpr float kE2M1[16] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
+                                    0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
+
+namespace detail {
+
+/// np.round on the 256-scaled significand: a tie goes to the even neighbour.
+inline double round_half_even(double v) {
+    const double f = std::floor(v);
+    const double d = v - f;
+    if (d > 0.5) return f + 1.0;
+    if (d < 0.5) return f;
+    return std::fmod(f, 2.0) == 0.0 ? f : f + 1.0;
+}
+
+}  // namespace detail
+
+/// A double rounded to BF16 (nearest, ties to even), as a float.  The two steps of ergo_reference.bf16 are kept
+/// apart on purpose: the significand is rounded to 8 bits in double, held in a float32 and its low 16 bits are
+/// dropped.  A value too large for float32 is an infinity, and one that lands in the float32 subnormals is
+/// rounded twice.
+inline float bf16_round(double x) {
+    int e = 0;
+    const double m = std::frexp(x, &e);
+    const double y = std::ldexp(detail::round_half_even(m * 256.0), e - 8);
+    float f;
+    if (std::isnan(y)) {
+        f = std::numeric_limits<float>::quiet_NaN();
+    } else if (std::fabs(y) > (double) std::numeric_limits<float>::max()) {
+        f = y > 0.0 ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity();
+    } else {
+        f = (float) y;
+    }
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof u);
+    u &= 0xFFFF0000u;
+    std::memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+/// F.rms_norm: x / sqrt(mean(x^2) + eps) * w, the squares accumulated in double.
+inline void rms_norm(const float* x, const float* w, int n, double eps, float* out) {
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i) sum += (double) x[i] * (double) x[i];
+    const double s = std::sqrt(sum / (double) n + eps);
+    for (int i = 0; i < n; ++i) out[i] = (float) ((double) x[i] / s * (double) w[i]);
+}
+
+/// The reference's relu^2 activation, rounded as the BF16 tensor it runs on.  A NaN survives, as np.maximum does.
+inline float relu2(double x) {
+    const double v = (std::isnan(x) || x > 0.0) ? x : 0.0;
+    return bf16_round(v * v);
+}
+
+/// ErgoResidualGate: branch * sigmoid(w) + residual * sqrt(1 + sigmoid(w)) * exp(-softplus(w) / 2), the softplus
+/// taken as log1p(exp(-|w|)) + max(w, 0) so that neither tail overflows.
+inline float residual_gate(double branch, double residual, double w) {
+    const double g = 1.0 / (1.0 + std::exp(-w));
+    const double sp = std::log1p(std::exp(-std::fabs(w))) + (w > 0.0 ? w : 0.0);
+    return (float) (g * branch + std::sqrt(1.0 + g) * std::exp(-0.5 * sp) * residual);
+}
+
+/// The sigmoid top-k router: the scores are sigmoid(logits), the pick is the top_k by (score + bias) with a tie
+/// going to the lower index, and the weights are the picked scores normalized, scaled and rounded to BF16, in
+/// pick order.  A top_k larger than n_expert picks every expert.
+inline void route(const float* logits, const float* bias, int n_expert, int top_k, double scaling, int* idx,
+                  float* weight) {
+    const int picks = top_k < n_expert ? top_k : n_expert;
+    std::vector<double> score((size_t) n_expert);
+    std::vector<char> taken((size_t) n_expert, 0);
+    for (int i = 0; i < n_expert; ++i) score[(size_t) i] = 1.0 / (1.0 + std::exp(-(double) logits[i]));
+    double total = 0.0;
+    for (int k = 0; k < picks; ++k) {
+        int best = -1;
+        double best_v = 0.0;
+        for (int i = 0; i < n_expert; ++i) {
+            const double v = score[(size_t) i] + (double) bias[i];
+            if (!taken[(size_t) i] && (best < 0 || v > best_v)) {
+                best = i;
+                best_v = v;
+            }
+        }
+        taken[(size_t) best] = 1;
+        idx[k] = best;
+        total += score[(size_t) best];
+    }
+    for (int k = 0; k < picks; ++k)
+        weight[k] = bf16_round(score[(size_t) idx[k]] / (total + 1e-20) * scaling);
+}
+
+/// One MXFP4 row (ggml type 39) as floats: 17 bytes per 32 values, the first byte an E8M0 scale of 2^(e - 127)
+/// and the next 16 bytes 32 E2M1 codes, byte j holding value j in its low nibble and value j + 16 in its high
+/// one.  `cols` is a whole number of blocks, and the product is taken in float as the checkpoint's dequantizer
+/// takes it.
+inline void mxfp4_dequant_row(const uint8_t* blocks, int cols, float* out) {
+    for (int b = 0; b < cols / kBlock; ++b) {
+        const uint8_t* blk = blocks + (size_t) b * (size_t) kBlockBytes;
+        const float d = std::ldexp(1.0f, (int) blk[0] - 127);
+        float* o = out + (size_t) b * (size_t) kBlock;
+        for (int j = 0; j < kBlock / 2; ++j) {
+            const uint8_t q = blk[1 + j];
+            o[j] = kE2M1[q & 0x0F] * d;
+            o[j + kBlock / 2] = kE2M1[q >> 4] * d;
+        }
+    }
+}
+
+/// One routed expert as ErgoReference.moe runs it: the blob is up [ff x hidden] then down [hidden x ff], both
+/// MXFP4 rows; y = relu^2(bf16(up @ x)) per up row, z = bf16(down @ y) per down row and
+/// out = bf16(rms_norm(z, out_norm)).  The dot products accumulate in double.
+inline void expert_forward(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
+                           double eps, float* out) {
+    const int up_row = hidden / kBlock * kBlockBytes;
+    const int dn_row = ff / kBlock * kBlockBytes;
+    const uint8_t* down = blob + (size_t) ff * (size_t) up_row;
+    std::vector<float> row((size_t) (hidden > ff ? hidden : ff));
+    std::vector<float> y((size_t) ff), z((size_t) hidden);
+    for (int i = 0; i < ff; ++i) {
+        mxfp4_dequant_row(blob + (size_t) i * (size_t) up_row, hidden, row.data());
+        double acc = 0.0;
+        for (int c = 0; c < hidden; ++c) acc += (double) row[(size_t) c] * (double) x[c];
+        y[(size_t) i] = relu2(bf16_round(acc));
+    }
+    for (int j = 0; j < hidden; ++j) {
+        mxfp4_dequant_row(down + (size_t) j * (size_t) dn_row, ff, row.data());
+        double acc = 0.0;
+        for (int i = 0; i < ff; ++i) acc += (double) row[(size_t) i] * (double) y[(size_t) i];
+        z[(size_t) j] = bf16_round(acc);
+    }
+    // the norm stays in double up to the one BF16 rounding, as the reference rounds it (no float step between)
+    double sum = 0.0;
+    for (int j = 0; j < hidden; ++j) sum += (double) z[(size_t) j] * (double) z[(size_t) j];
+    const double s = std::sqrt(sum / (double) hidden + eps);
+    for (int j = 0; j < hidden; ++j) out[j] = bf16_round((double) z[(size_t) j] / s * (double) out_norm[j]);
+}
+
+}  // namespace basalt::models::ergo::ref
