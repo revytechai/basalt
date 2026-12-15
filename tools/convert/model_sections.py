@@ -50,9 +50,15 @@ def announce_sections(size_pass=None) -> None:
 
 def done_line(job, out: pathlib.Path, secs: float, size_pass=None) -> str:
     """What a converter prints when it is done: a size pass planned the sections and wrote no pack."""
+    return sections_done_line(len(job.rows), out, size_pass, secs)
+
+
+def sections_done_line(n_sections: int, out: pathlib.Path, size_pass=None, secs: float | None = None) -> str:
+    """done_line for a converter that counts its own sections; the time is left out when it was not measured."""
     if size_pass is not None:
-        return f"done: {len(job.rows)} sections planned (a size pass writes no pack)"
-    return f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {secs:.1f} s -> {out}"
+        return f"done: {n_sections} sections planned (a size pass writes no pack)"
+    took = "" if secs is None else f", {secs:.1f} s"
+    return f"done: {n_sections} sections, {out.stat().st_size / (1 << 30):.3f} GiB{took} -> {out}"
 
 
 def stage_pack(out: pathlib.Path, size_pass=None) -> tuple[pathlib.Path, ModelWriter]:

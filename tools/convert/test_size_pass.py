@@ -170,6 +170,60 @@ class SizeOnlyWriter(unittest.TestCase):
         self.assertEqual(w.unknown, ["experts"])
 
 
+class EmptyPlan(unittest.TestCase):
+    def test_a_pass_that_records_no_section_is_refused_not_fit(self):
+        sp = size_pass.SizePass(10 ** 12)
+        self.assertIn("no sections recorded", sp.refusal() or "")
+        self.assertIn("--checkpoint", sp.refusal() or "")
+        sp.record(ModelWriter(sizes_only=True))
+        self.assertIn("no sections recorded", sp.refusal() or "")
+
+    def test_a_pass_with_only_unknown_sizes_is_not_refused_as_empty(self):
+        sp = size_pass.SizePass(10 ** 12)
+        w = ModelWriter(sizes_only=True)
+        sp.record(w)
+        w.add_chunks("dense", iter([]))
+        self.assertEqual((list(sp.sizes), list(sp.unknown)), ([], ["dense"]))
+        self.assertFalse(sp.empty())
+        self.assertIsNone(sp.refusal())
+
+
+class DoneLine(unittest.TestCase):
+    def test_a_converter_that_counts_its_own_sections_shares_the_done_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = pathlib.Path(td) / "x.basalt"
+            out.write_bytes(b"\0" * 1024)
+            self.assertEqual(S.sections_done_line(3, out, object()), "done: 3 sections planned (a size pass writes no pack)")
+            self.assertEqual(S.sections_done_line(3, out), f"done: 3 sections, 0.000 GiB -> {out}")
+            self.assertEqual(S.sections_done_line(3, out, None, 2.0), f"done: 3 sections, 0.000 GiB, 2.0 s -> {out}")
+
+
+@needs_regex
+class RealConversionRefusal(unittest.TestCase):
+    def test_an_oversized_section_is_a_normal_error_not_a_traceback(self):
+        import numpy as np
+        import test_checkpoint_ernie55
+        import test_checkpoint_qwen35
+        families = {"qwen35": test_checkpoint_qwen35.Fixture,
+                    "ernie55": lambda ck: test_checkpoint_ernie55.make_mini_checkpoint(ck, np.random.default_rng(0))}
+        for family, make in families.items():
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                ck = root / "ck"
+                ck.mkdir()
+                make(ck)
+                out = root / "x.basalt"
+                proc = subprocess.run([sys.executable, str(HERE / "convert.py"), "--checkpoint", str(ck), "--out",
+                                       str(out), "--workers", "2", "--max-part-gb", "0.001"],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertTrue(proc.stderr.startswith("convert: section "), proc.stderr)
+                self.assertIn("more than one part of --max-part-gb 0.001 may hold", proc.stderr)
+                self.assertFalse(out.exists())
+                self.assertEqual([f.name for f in root.iterdir() if f.name.endswith(".partial")], [])
+
+
 @needs_regex
 class DryRunCheckpoint(unittest.TestCase):
     """--dry-run with a --checkpoint: the plan is printed, nothing is written, and a section that does not fit a
@@ -243,6 +297,16 @@ class PlanReport(unittest.TestCase):
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
             convert.plan_only(build, sp_args, lambda m: (_ for _ in ()).throw(SystemExit(m)))
         self.assertIn("size plan incomplete: bad config", str(e.exception.code))
+        self.assertNotIn(" fit ", out.getvalue())
+
+    def test_a_clean_pass_that_records_nothing_is_refused(self):
+        import convert
+        sp_args = types.SimpleNamespace(out=str(pathlib.Path(tempfile.gettempdir()) / "never.basalt"),
+                                        part_limit_bytes=10 ** 12, force=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
+            convert.plan_only(lambda sp: None, sp_args, lambda m: (_ for _ in ()).throw(SystemExit(m)))
+        self.assertIn("no sections recorded", str(e.exception.code))
         self.assertNotIn(" fit ", out.getvalue())
 
     def test_no_fit_verdict_while_a_size_is_unknown(self):

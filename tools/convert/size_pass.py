@@ -43,8 +43,17 @@ class SizePass:
         """The sections whose size a size pass cannot know without reading the checkpoint."""
         return self.writer.unknown if self.writer is not None else []
 
+    def empty(self) -> bool:
+        """True when the pass recorded no section, of known size or not."""
+        return not self.sizes and not self.unknown
+
     def refusal(self) -> str | None:
-        """The refusal for the first section a part of `limit` bytes cannot hold; None when they all fit."""
+        """The refusal for the first section a part of `limit` bytes cannot hold; None when they all fit. A pass that
+        recorded no section at all is refused too: it checked nothing, so it must not read as a fit."""
+        if self.empty():
+            return ("size plan: no sections recorded, so nothing was checked and this is not a fit; check that --checkpoint "
+                    "is the model directory and that its config.json names the model family you expect; if both are right, "
+                    "report it as a converter bug, with the config.json model_type")
         return check_part_limit(self.sizes, self.limit)
 
 
