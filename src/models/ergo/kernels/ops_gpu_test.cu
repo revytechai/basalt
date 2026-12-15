@@ -984,8 +984,9 @@ void check_layer_refusals(const SeededLayer& l0, const SeededLayer& l1, LayerCac
     refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, -1, ws, picks, nullptr), "layer_step_launch(pos -1)");
     refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, kLSteps, ws, picks, nullptr), "layer_step_launch(pos n_pos)");
     refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {}, nullptr), "layer_step_launch(MoE without picks)");
-    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {picks.idx, nullptr}, nullptr), "layer_step_launch(MoE, null pick weights)");
-    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {nullptr, picks.weight}, nullptr), "layer_step_launch(MoE, null pick indices)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {picks.idx, nullptr, picks.capacity}, nullptr), "layer_step_launch(MoE, null pick weights)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {nullptr, picks.weight, picks.capacity}, nullptr), "layer_step_launch(MoE, null pick indices)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {picks.idx, picks.weight, kLTopK - 1}, nullptr), "layer_step_launch(MoE, picks one short)");
     const auto broken = [&](const SeededLayer& l, LayerCaches& c, const ergo::MoePicks& p, void (*edit)(ergo::LayerDevice&),
                             const char* what) {
         ergo::LayerDevice bad = l.dl;
@@ -1040,9 +1041,9 @@ void test_layer_step() {
         worst0 = std::fmax(worst0, max_ulps(got, want, tag + " layer 0"));
         d_h.put(want.data(), want.size());
         c0.sync_row(pos);
-        check(ergo::layer_step_launch(l1.dl, d_h.p, c1.dk.p, c1.dv.p, pos, wsp, {gi.data(), gw.data()}, nullptr),
+        check(ergo::layer_step_launch(l1.dl, d_h.p, c1.dk.p, c1.dv.p, pos, wsp, {gi.data(), gw.data(), kLTopK}, nullptr),
               "layer_step_launch 1");
-        check(ergo::layer_step_launch(l1.dl, d_e.p, e1.dk.p, e1.dv.p, pos, wsp, {ei.data(), ew.data()}, nullptr),
+        check(ergo::layer_step_launch(l1.dl, d_e.p, e1.dk.p, e1.dv.p, pos, wsp, {ei.data(), ew.data(), kLTopK}, nullptr),
               "layer_step_launch e1");
         ref::layer_step(l1.hl, want.data(), c1.k.data(), c1.v.data(), pos, wi.data(), ww.data());
         d_h.get(got.data(), got.size());
@@ -1055,7 +1056,7 @@ void test_layer_step() {
     }
     std::printf("layer_step: dense layer 0 worst %s ulps, MoE layer 1 worst %s, end to end worst %s over %d steps\n",
                 num(worst0).c_str(), num(worst1).c_str(), num(worst_chain).c_str(), kLSteps);
-    check_layer_refusals(l0, l1, c0, c1, d_h.p, wsp, {gi.data(), gw.data()});
+    check_layer_refusals(l0, l1, c0, c1, d_h.p, wsp, {gi.data(), gw.data(), kLTopK});
 }
 
 
@@ -1197,6 +1198,137 @@ void test_kv_cache() {
     expect(ergo::kv_layer_offset(huge, 1) == -1 && !ergo::kv_layer_v(huge, 1), "a cache past int64");
 }
 
+
+/// Every input decode_step_launch checks, each broken alone; nothing may be launched, so the sentinel logits and
+/// pick, the KV caches and the workspace must all come back untouched.
+void check_decode_refusals(const ergo::ModelDevice& m, const ergo::DeviceSpan& ws, const ergo::MoePicks& picks,
+                           float* logits, int32_t* pick) {
+    const std::vector<float> sentinel((size_t) m.vocab, 7.5f);
+    check(cudaMemcpy(logits, sentinel.data(), sizeof(float) * sentinel.size(), cudaMemcpyHostToDevice), "sentinel");
+    const int32_t pick0 = -3;
+    check(cudaMemcpy(pick, &pick0, sizeof pick0, cudaMemcpyHostToDevice), "sentinel pick");
+    const size_t kv_floats = (size_t) m.kv.n_layers * (size_t) m.kv.n_pos * (size_t) m.kv.row_floats;
+    const auto snapshot = [&]() {
+        std::vector<float> s(2 * kv_floats + (size_t) ws.floats);
+        check(cudaMemcpy(s.data(), m.kv.k, sizeof(float) * kv_floats, cudaMemcpyDeviceToHost), "snapshot k");
+        check(cudaMemcpy(s.data() + kv_floats, m.kv.v, sizeof(float) * kv_floats, cudaMemcpyDeviceToHost), "snapshot v");
+        check(cudaMemcpy(s.data() + 2 * kv_floats, ws.p, sizeof(float) * (size_t) ws.floats, cudaMemcpyDeviceToHost),
+              "snapshot ws");
+        return s;
+    };
+    const std::vector<float> state0 = snapshot();
+    const auto refused = [&](const ergo::ModelDevice& mm, int token, int pos, const ergo::DeviceSpan& w, const char* what) {
+        expect_refused(ergo::decode_step_launch(mm, token, pos, w, picks, logits, pick, nullptr), what);
+    };
+    refused(m, -1, 0, ws, "decode_step_launch(token -1)");
+    refused(m, m.vocab, 0, ws, "decode_step_launch(token vocab)");
+    refused(m, 0, -1, ws, "decode_step_launch(pos -1)");
+    refused(m, 0, m.kv.n_pos, ws, "decode_step_launch(pos n_pos)");
+    refused(m, 0, 0, {ws.p, ws.floats - 1}, "decode_step_launch(workspace one short)");
+    refused(m, 0, 0, {nullptr, ws.floats}, "decode_step_launch(null workspace)");
+    expect_refused(ergo::decode_step_launch(m, 0, 0, ws, picks, nullptr, pick, nullptr), "decode_step_launch(null logits)");
+    expect_refused(ergo::decode_step_launch(m, 0, 0, ws, picks, logits, nullptr, nullptr), "decode_step_launch(null pick)");
+    const auto broken = [&](void (*edit)(ergo::ModelDevice&), const char* what) {
+        ergo::ModelDevice bad = m;
+        edit(bad);
+        refused(bad, 0, 0, ws, what);
+    };
+    broken([](ergo::ModelDevice& d) { d.kv.n_layers = d.n_layers - 1; }, "decode_step_launch(kv layers mismatch)");
+    broken([](ergo::ModelDevice& d) { d.kv.row_floats += 1; }, "decode_step_launch(kv rows mismatch)");
+    broken([](ergo::ModelDevice& d) { d.kv.k = nullptr; }, "decode_step_launch(null kv k)");
+    broken([](ergo::ModelDevice& d) { d.head.vocab -= 1; }, "decode_step_launch(head vocab mismatch)");
+    broken([](ergo::ModelDevice& d) { d.layers = nullptr; }, "decode_step_launch(null layers)");
+    broken([](ergo::ModelDevice& d) { d.embd = nullptr; }, "decode_step_launch(null embd)");
+    broken([](ergo::ModelDevice& d) { d.kv.v = nullptr; }, "decode_step_launch(null kv v)");
+    broken([](ergo::ModelDevice& d) { d.head.hidden -= 1; }, "decode_step_launch(head hidden mismatch)");
+    broken([](ergo::ModelDevice& d) { d.n_layers = 0; d.kv.n_layers = 0; }, "decode_step_launch(0 layers)");
+    broken([](ergo::ModelDevice& d) { d.kv.n_pos = INT_MAX; d.kv.row_floats = INT_MAX; }, "decode_step_launch(kv past int64)");
+    expect_refused(ergo::decode_step_launch(m, 0, 0, ws, {picks.idx, picks.weight, picks.capacity - 1}, logits, pick, nullptr),
+                   "decode_step_launch(picks one short)");
+    // the last layer alone disagreeing with the model: a check that stops at the first layer misses these
+    std::vector<ergo::LayerDevice> copy(m.layers, m.layers + m.n_layers);
+    const auto last_broken = [&](void (*edit)(ergo::LayerDevice&), const char* what) {
+        std::vector<ergo::LayerDevice> c = copy;
+        edit(c.back());
+        ergo::ModelDevice bad = m;
+        bad.layers = c.data();
+        refused(bad, 0, 0, ws, what);
+    };
+    last_broken([](ergo::LayerDevice& L) { L.hidden -= 1; }, "decode_step_launch(last layer hidden)");
+    last_broken([](ergo::LayerDevice& L) { L.attn.n_pos -= 1; }, "decode_step_launch(last layer n_pos)");
+    last_broken([](ergo::LayerDevice& L) { L.attn.n_kv *= 2; }, "decode_step_launch(last layer n_kv)");
+    last_broken([](ergo::LayerDevice& L) { L.moe.hidden -= 1; }, "decode_step_launch(last layer moe hidden)");
+    last_broken([](ergo::LayerDevice& L) { L.ffn_gate = nullptr; }, "decode_step_launch(last layer null ffn gate)");
+    expect_refused(ergo::decode_step_launch(m, 0, 0, ws, {picks.idx, nullptr, picks.capacity}, logits, pick, nullptr),
+                   "decode_step_launch(null pick weights)");
+    check(cudaDeviceSynchronize(), "refusals sync");
+    expect(snapshot() == state0, "decode_step refusals left the KV caches and the workspace untouched");
+    std::vector<float> after((size_t) m.vocab);
+    int32_t pick_after = 0;
+    check(cudaMemcpy(after.data(), logits, sizeof(float) * after.size(), cudaMemcpyDeviceToHost), "after");
+    check(cudaMemcpy(&pick_after, pick, sizeof pick_after, cudaMemcpyDeviceToHost), "pick after");
+    expect(after == sentinel && pick_after == pick0, "decode_step refusals left logits and pick untouched");
+}
+
+/// decode_step_launch against ref::decode_step on a seeded 3-layer model (a dense global layer, an MoE local layer
+/// with RoPE, an MoE global layer; hidden 64, vocab 4099) over kLSteps greedy steps.  Each side keeps its own KV
+/// caches for the whole run (no resync), and the next token is the device's pick fed to both: every logit within
+/// kUlpTol BF16 ulps and the same pick at every step.
+void test_decode_step() {
+    constexpr int kLayers = 3;
+    std::mt19937 gen(kSeed + 701u);
+    DevPool pool;
+    SeededLayer layers[kLayers];
+    seed_layer(layers[0], gen, pool, true, 0);
+    seed_layer(layers[1], gen, pool, false, 3);
+    seed_layer(layers[2], gen, pool, false, 0);
+    const std::vector<uint16_t> embd = seeded_bf16(gen, (size_t) kHVocab * kHidden, 1.0f);
+    const std::vector<uint16_t> out_w = seeded_bf16(gen, (size_t) kHVocab * kHidden, 0.2f);
+    const std::vector<float> out_norm = seeded_floats(gen, kHidden, 1.0f, 0.5f);
+    std::vector<ref::LayerWeights> hl;
+    std::vector<ergo::LayerDevice> dl;
+    for (const SeededLayer& s : layers) {
+        hl.push_back(s.hl);
+        dl.push_back(s.dl);
+    }
+    const ref::ModelWeights hm{kHidden, kHVocab, kEps, embd.data(), hl.data(), kLayers, out_w.data(), out_norm.data()};
+    constexpr int kRow = kLNkv * kLHd;
+    const int64_t kvn = ergo::kv_cache_floats(kLayers, kLSteps, kRow);
+    Dev<float> d_k((size_t) kvn), d_v((size_t) kvn);
+    ergo::ModelDevice dm;
+    dm.hidden = kHidden; dm.vocab = kHVocab; dm.embd = pool.put(embd); dm.layers = dl.data(); dm.n_layers = kLayers;
+    dm.head = ergo::HeadDevice{kHidden, kHVocab, kEps, pool.put(out_w), pool.put(out_norm)};
+    dm.kv = ergo::KvCache{d_k.p, d_v.p, kLayers, kLSteps, kRow};
+    std::vector<std::vector<float>> hk((size_t) kLayers, std::vector<float>((size_t) kLSteps * kRow)), hv = hk;
+    std::vector<float*> kp, vp;
+    for (int l = 0; l < kLayers; ++l) {
+        kp.push_back(hk[(size_t) l].data());
+        vp.push_back(hv[(size_t) l].data());
+    }
+    const int64_t ws_floats = ergo::decode_workspace_floats(dm);
+    Dev<float> d_ws((size_t) ws_floats), d_logits((size_t) kHVocab);
+    const ergo::DeviceSpan wsp{d_ws.p, ws_floats};
+    Dev<int32_t> d_pick(1);
+    std::vector<int32_t> gi((size_t) kLTopK);
+    std::vector<float> gw((size_t) kLTopK), got((size_t) kHVocab), want((size_t) kHVocab);
+    int token = 17;
+    std::string seq;
+    for (int pos = 0; pos < kLSteps; ++pos) {
+        const std::string tag = "decode_step pos " + std::to_string(pos);
+        check(ergo::decode_step_launch(dm, token, pos, wsp, {gi.data(), gw.data(), kLTopK}, d_logits.p, d_pick.p, nullptr), tag.c_str());
+        int32_t pick = -7;
+        d_logits.get(got.data(), got.size());
+        d_pick.get(&pick, 1);
+        const int want_pick = ref::decode_step(hm, token, pos, kp.data(), vp.data(), want.data());
+        expect_ulps(got, want, tag);
+        expect(pick == want_pick, tag + ": pick " + std::to_string(pick) + ", reference " + std::to_string(want_pick));
+        token = pick;
+        seq += " " + std::to_string(pick);
+    }
+    std::printf("decode_step: %d layers, %d greedy steps, picks%s\n", kLayers, kLSteps, seq.c_str());
+    check_decode_refusals(dm, wsp, {gi.data(), gw.data(), kLTopK}, d_logits.p, d_pick.p);
+}
+
 }  // namespace
 
 int main() {
@@ -1225,6 +1357,7 @@ int main() {
     test_argmax();
     test_lm_head();
     test_kv_cache();
+    test_decode_step();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

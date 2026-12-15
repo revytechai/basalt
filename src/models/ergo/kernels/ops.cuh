@@ -181,10 +181,12 @@ struct LayerDevice {
     MoeDevice moe;
 };
 
-/// Where an MoE layer's picks go (host, [top_k] each); a dense layer takes none.
+/// Where an MoE layer's picks go (host): idx and weight each hold capacity entries, at least the layer's top_k; a
+/// dense layer takes none.
 struct MoePicks {
     int32_t* idx = nullptr;
     float* weight = nullptr;
+    int capacity = 0;
 };
 
 /// A device scratch buffer and its length in floats, so a launcher can refuse one that is too short.
@@ -279,4 +281,35 @@ inline float* kv_layer_v(const KvCache& c, int layer) {
     const int64_t at = kv_layer_offset(c, layer);
     return c.v && at >= 0 ? c.v + at : nullptr;
 }
+
+/// A whole model on the device: the embedding, n_layers layers (a host array of LayerDevice), the head and every
+/// layer's KV cache.  kv.n_layers must equal n_layers, and each layer's attention must match kv's rows and positions.
+struct ModelDevice {
+    int hidden = 0, vocab = 0;
+    const uint16_t* embd = nullptr;          // [vocab x hidden] BF16, device
+    const LayerDevice* layers = nullptr;     // host array [n_layers]
+    int n_layers = 0;
+    HeadDevice head;
+    KvCache kv;
+};
+
+/// The floats decode_step_launch needs as device scratch: the residual stream [hidden], then the larger of every
+/// layer's and the head's scratch.
+inline int64_t decode_workspace_floats(const ModelDevice& m) {
+    int64_t most = head_workspace_floats(m.head);
+    for (int l = 0; m.layers && l < m.n_layers; ++l) {
+        const int64_t w = layer_workspace_floats(m.layers[l]);
+        if (w > most) most = w;
+    }
+    return (int64_t) m.hidden + most;
+}
+
+/// ref::decode_step on the stream: embed_launch, layer_step_launch per layer on its kv_layer_k / kv_layer_v slice,
+/// lm_head_launch into logits [vocab] and argmax_launch into *pick (device).  picks is the host scratch every MoE
+/// layer writes its picks into (capacity at least the widest MoE layer's top_k, checked).  The model's wiring (layers, head and KV cache
+/// geometry agreeing, hidden and vocab), token and pos, and the workspace length are checked before the first launch
+/// and refused with cudaErrorInvalidValue; after any other failure synchronize the stream and treat the caches and
+/// outputs as undefined.
+cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceSpan workspace, MoePicks picks,
+                               float* logits, int32_t* pick, cudaStream_t stream);
 }  // namespace basalt::models::ergo

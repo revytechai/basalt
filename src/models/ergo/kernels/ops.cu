@@ -528,7 +528,7 @@ bool layer_valid(const LayerDevice& L, const float* h, const float* k_cache, con
     if (workspace.floats < layer_workspace_floats(L)) return false;
     if (pos < 0 || pos >= L.attn.n_pos) return false;
     if (L.dense_ff > 0) return L.up && L.down;
-    return L.moe.hidden == L.hidden && picks.idx && picks.weight;
+    return L.moe.hidden == L.hidden && picks.idx && picks.weight && picks.capacity >= L.moe.top_k;
 }
 
 /// x = bf16(rms_norm(h, w)) for one [n] row.
@@ -627,5 +627,49 @@ cudaError_t argmax_launch(const float* v, int n, int32_t* out, cudaStream_t stre
     if (!v || !out || n <= 0 || n > INT_MAX - kArgmaxThreads) return cudaErrorInvalidValue;
     argmax_kernel<<<1, kArgmaxThreads, 0, stream>>>(v, n, out);
     return cudaGetLastError();
+}
+
+namespace {
+
+/// Whether layer l agrees with the model and its KV cache: hidden, the cache's rows (n_kv * head_dim) and positions.
+bool layer_fits(const ModelDevice& m, const LayerDevice& L) {
+    return L.hidden == m.hidden && (int64_t) L.attn.n_kv * L.attn.head_dim == m.kv.row_floats &&
+           L.attn.n_pos == m.kv.n_pos;
+}
+
+/// Everything decode_step_launch needs, checked before the first launch so a refusal leaves the caches and the
+/// workspace untouched: each layer is checked here exactly as layer_step_launch will check it.
+bool model_valid(const ModelDevice& m, int token, int pos, const DeviceSpan& workspace, const MoePicks& picks,
+                 const float* logits, const int32_t* pick) {
+    if (!m.embd || !m.layers || !logits || !pick || !workspace.p || m.hidden <= 0 || m.vocab <= 0) return false;
+    if (m.n_layers <= 0 || m.kv.n_layers != m.n_layers || !m.kv.k || !m.kv.v) return false;
+    if (kv_layer_offset(m.kv, m.n_layers - 1) < 0) return false;   // every layer's slice exists (counts, no overflow)
+    if (m.head.hidden != m.hidden || m.head.vocab != m.vocab) return false;
+    if (token < 0 || token >= m.vocab || pos < 0 || pos >= m.kv.n_pos) return false;
+    if (workspace.floats < decode_workspace_floats(m)) return false;
+    const DeviceSpan rest{workspace.p + m.hidden, workspace.floats - m.hidden};
+    for (int l = 0; l < m.n_layers; ++l) {
+        const LayerDevice& L = m.layers[l];
+        if (!layer_fits(m, L) || !layer_valid(L, workspace.p, kv_layer_k(m.kv, l), kv_layer_v(m.kv, l), rest, pos, picks))
+            return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceSpan workspace, MoePicks picks,
+                               float* logits, int32_t* pick, cudaStream_t stream) {
+    if (!model_valid(m, token, pos, workspace, picks, logits, pick)) return cudaErrorInvalidValue;
+    float* const h = workspace.p;
+    const DeviceSpan rest{workspace.p + m.hidden, workspace.floats - m.hidden};
+    if (cudaError_t r = embed_launch(m.embd, m.hidden, m.vocab, token, h, stream); r != cudaSuccess) return r;
+    for (int l = 0; l < m.n_layers; ++l) {
+        cudaError_t r = layer_step_launch(m.layers[l], h, kv_layer_k(m.kv, l), kv_layer_v(m.kv, l), pos, rest, picks,
+                                          stream);
+        if (r != cudaSuccess) return r;
+    }
+    if (cudaError_t r = lm_head_launch(m.head, h, logits, rest, stream); r != cudaSuccess) return r;
+    return argmax_launch(logits, m.vocab, pick, stream);
 }
 }  // namespace basalt::models::ergo
