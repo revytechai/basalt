@@ -82,12 +82,14 @@ public:
     /// A routing pick of expert on layer with weight: every block of the expert counts weight, or weight times
     /// block_mass[b] when block_mass is given (the share each block's rows fed).  All or nothing: false, with nothing
     /// counted, for n_blocks outside [0, kKeyBlocks], a layer or expert out of range, a block_mass shorter than
-    /// n_blocks, or a weight or block_mass entry that is negative, NaN or infinite.
+    /// n_blocks, or a weight, block_mass entry or their product that is negative, NaN or infinite.
     bool hit_expert(int layer, int expert, int n_blocks, double weight, std::span<const double> block_mass = {}) {
         const auto good = [](double v) { return std::isfinite(v) && v >= 0.0; };
         if (n_blocks < 0 || n_blocks > kKeyBlocks || block_key(layer, expert, 0) == kNoBlockKey || !good(weight)) return false;
         if (!block_mass.empty() && block_mass.size() < (size_t) n_blocks) return false;
-        if (!block_mass.empty() && !std::all_of(block_mass.begin(), block_mass.begin() + n_blocks, good)) return false;
+        if (!block_mass.empty() &&
+            !std::all_of(block_mass.begin(), block_mass.begin() + n_blocks, [&](double v) { return good(v) && good(weight * v); }))
+            return false;   // each product too: 1e300 x 1e300 is infinite, and hit would drop just that block
         for (int b = 0; b < n_blocks; ++b)
             hit(block_key(layer, expert, b), block_mass.empty() ? weight : weight * block_mass[(size_t) b]);
         return true;

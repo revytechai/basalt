@@ -1241,6 +1241,11 @@ void check_decode_refusals(const ergo::ModelDevice& m, const ergo::DeviceSpan& w
     broken([](ergo::ModelDevice& d) { d.embd = nullptr; }, "decode_step_launch(null embd)");
     broken([](ergo::ModelDevice& d) { d.kv.v = nullptr; }, "decode_step_launch(null kv v)");
     broken([](ergo::ModelDevice& d) { d.head.hidden -= 1; }, "decode_step_launch(head hidden mismatch)");
+    // the head is the last launch: a head lm_head_launch would refuse must be refused before the layers write
+    broken([](ergo::ModelDevice& d) { d.head.out_w = nullptr; }, "decode_step_launch(null head weight)");
+    broken([](ergo::ModelDevice& d) { d.head.norm_w = nullptr; }, "decode_step_launch(null head norm)");
+    // model and head agree, so only the matvec grid limit in head_valid can refuse this before the layers run
+    broken([](ergo::ModelDevice& d) { d.vocab = INT_MAX; d.head.vocab = INT_MAX; }, "decode_step_launch(head vocab past the matvec grid)");
     broken([](ergo::ModelDevice& d) { d.n_layers = 0; d.kv.n_layers = 0; }, "decode_step_launch(0 layers)");
     broken([](ergo::ModelDevice& d) { d.kv.n_pos = INT_MAX; d.kv.row_floats = INT_MAX; }, "decode_step_launch(kv past int64)");
     expect_refused(ergo::decode_step_launch(m, 0, 0, ws, {picks.idx, picks.weight, picks.capacity - 1}, logits, pick, nullptr),

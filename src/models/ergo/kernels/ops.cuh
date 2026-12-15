@@ -306,8 +306,8 @@ inline int64_t decode_workspace_floats(const ModelDevice& m) {
 
 /// ref::decode_step on the stream: embed_launch, layer_step_launch per layer on its kv_layer_k / kv_layer_v slice,
 /// lm_head_launch into logits [vocab] and argmax_launch into *pick (device).  picks is the host scratch every MoE
-/// layer writes its picks into (capacity at least the widest MoE layer's top_k, checked).  The model's wiring (layers, head and KV cache
-/// geometry agreeing, hidden and vocab), token and pos, and the workspace length are checked before the first launch
+/// layer writes its picks into (capacity at least the widest MoE layer's top_k, checked).  The model's wiring (every
+/// layer and the head as their own launchers check them, the KV cache geometry agreeing, hidden and vocab), token and pos, and the workspace length are checked before the first launch
 /// and refused with cudaErrorInvalidValue; after any other failure synchronize the stream and treat the caches and
 /// outputs as undefined.
 cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceSpan workspace, MoePicks picks,
