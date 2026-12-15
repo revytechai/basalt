@@ -8,6 +8,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -816,6 +817,247 @@ void test_dense_ffn() {
     expect_refused(ergo::dense_ffn_launch(w.p, w.p, 8, 8, a.p, a.p, nullptr, nullptr), "dense_ffn_launch(null workspace)");
 }
 
+
+/// Device buffers for a seeded layer, freed together.
+struct DevPool {
+    std::vector<void*> ptrs;
+    DevPool() = default;
+    DevPool(const DevPool&) = delete;
+    DevPool& operator=(const DevPool&) = delete;
+    ~DevPool() {
+        for (void* p : ptrs) cudaFree(p);
+    }
+    template <class T>
+    T* put(const std::vector<T>& v) {
+        void* p = nullptr;
+        check(cudaMalloc(&p, sizeof(T) * v.size()), "cudaMalloc");
+        ptrs.push_back(p);
+        check(cudaMemcpy(p, v.data(), sizeof(T) * v.size(), cudaMemcpyHostToDevice), "cudaMemcpy host to device");
+        return static_cast<T*>(p);
+    }
+};
+
+/// The layer test's geometry: hidden 64 (the golden expert's), 4 query heads over 2 KV heads of 16.
+constexpr int kLNh = 4, kLNkv = 2, kLHd = 16, kLSteps = 6, kLDenseFf = 256, kLExperts = 16, kLTopK = 4,
+              kLSharedFf = 128;
+constexpr uint64_t kLStride = 8192;
+constexpr double kLTheta = 1e6;   // not the default, so a dropped theta fails
+const double kLScaling = std::sqrt(8.0);   // Ergo's routed scaling, the same on both sides
+enum LayerNormIdx { kAttnNorm, kAttnPostNorm, kAttnGate, kFfnNorm, kFfnPostNorm, kFfnGate, kNormCount };
+
+/// A seeded layer, host vectors with ref::LayerWeights and ergo::LayerDevice pointing at them and at their copies.
+struct SeededLayer {
+    std::vector<float> norm[kNormCount], qn, kn, bias, out_norm, shn;
+    std::vector<uint16_t> qkv, wo, up, down, gate, up_sh, down_sh;
+    std::vector<uint8_t> blobs;
+    ref::LayerWeights hl;
+    ergo::LayerDevice dl;
+};
+
+std::vector<uint16_t> seeded_bf16(std::mt19937& gen, size_t n, float scale) {
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::vector<uint16_t> v(n);
+    for (uint16_t& w : v) w = bf16_truncate(dist(gen) * scale);
+    return v;
+}
+
+std::vector<float> seeded_floats(std::mt19937& gen, size_t n, float centre, float spread) {
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::vector<float> v(n);
+    for (float& f : v) f = centre + dist(gen) * spread;
+    return v;
+}
+
+void seed_attention(SeededLayer& s, std::mt19937& gen, DevPool& pool, int window) {
+    const int nq = kLNh * kLHd, nk = kLNkv * kLHd;
+    s.qkv = seeded_bf16(gen, (size_t) (nq + 2 * nk) * kHidden, 0.25f);
+    s.wo = seeded_bf16(gen, (size_t) kHidden * nq, 0.25f);
+    s.qn = seeded_floats(gen, kLHd, 1.0f, 0.5f);
+    s.kn = seeded_floats(gen, kLHd, 1.0f, 0.5f);
+    ref::AttnWeights& ha = s.hl.attn;
+    ha.hidden = kHidden; ha.n_heads = kLNh; ha.n_kv = kLNkv; ha.head_dim = kLHd; ha.window = window;
+    ha.rope = window > 0; ha.eps = kEps; ha.theta = kLTheta;
+    ha.qkv = s.qkv.data(); ha.wo = s.wo.data(); ha.q_norm = s.qn.data(); ha.k_norm = s.kn.data();
+    ergo::AttnDevice& da = s.dl.attn;
+    da.hidden = kHidden; da.n_heads = kLNh; da.n_kv = kLNkv; da.head_dim = kLHd; da.window = window;
+    da.rope = window > 0; da.n_pos = kLSteps; da.eps = kEps; da.theta = kLTheta;
+    da.qkv = pool.put(s.qkv); da.wo = pool.put(s.wo); da.q_norm = pool.put(s.qn); da.k_norm = pool.put(s.kn);
+}
+
+void seed_moe(SeededLayer& s, std::mt19937& gen, DevPool& pool) {
+    std::uniform_int_distribution<int> byte(0, 255), scale(118, 124);
+    s.blobs.assign((size_t) (kLStride * kLExperts), 0);
+    for (int e = 0; e < kLExperts; ++e)
+        for (int b = 0; b < kBlobBytes / ref::kBlockBytes; ++b) {
+            uint8_t* blk = s.blobs.data() + (size_t) e * kLStride + (size_t) b * ref::kBlockBytes;
+            blk[0] = (uint8_t) scale(gen);
+            for (int j = 1; j < ref::kBlockBytes; ++j) blk[j] = (uint8_t) byte(gen);
+        }
+    s.gate = seeded_bf16(gen, (size_t) kLExperts * kHidden, 0.3f);
+    s.up_sh = seeded_bf16(gen, (size_t) kLSharedFf * kHidden, 0.2f);
+    s.down_sh = seeded_bf16(gen, (size_t) kHidden * kLSharedFf, 0.2f);
+    s.bias = seeded_floats(gen, kLExperts, 0.0f, 0.01f);
+    s.out_norm = seeded_floats(gen, (size_t) kLExperts * kHidden, 1.0f, 0.5f);
+    s.shn = seeded_floats(gen, kHidden, 1.0f, 0.5f);
+    ref::MoeWeights& hm = s.hl.moe;
+    hm.hidden = kHidden; hm.ff = kFf; hm.shared_ff = kLSharedFf; hm.n_expert = kLExperts; hm.top_k = kLTopK;
+    hm.scaling = kLScaling; hm.eps = kEps;
+    hm.gate = s.gate.data(); hm.bias = s.bias.data(); hm.blobs = s.blobs.data(); hm.blob_stride = kLStride;
+    hm.out_norm = s.out_norm.data(); hm.up_sh = s.up_sh.data(); hm.down_sh = s.down_sh.data(); hm.sh_norm = s.shn.data();
+    ergo::MoeDevice& dm = s.dl.moe;
+    dm.hidden = kHidden; dm.ff = kFf; dm.shared_ff = kLSharedFf; dm.n_expert = kLExperts; dm.top_k = kLTopK;
+    dm.scaling = (float) kLScaling; dm.eps = kEps;
+    dm.gate = pool.put(s.gate); dm.bias = pool.put(s.bias); dm.blobs = pool.put(s.blobs); dm.blob_stride = kLStride;
+    dm.out_norm = pool.put(s.out_norm); dm.up_sh = pool.put(s.up_sh); dm.down_sh = pool.put(s.down_sh);
+    dm.sh_norm = pool.put(s.shn);
+}
+
+/// A seeded layer: a dense one (FFN of kLDenseFf) or an MoE one, with the attention of window (RoPE when local).
+void seed_layer(SeededLayer& s, std::mt19937& gen, DevPool& pool, bool dense, int window) {
+    for (std::vector<float>& v : s.norm) v = seeded_floats(gen, kHidden, 1.0f, 0.5f);
+    for (int g : {kAttnGate, kFfnGate}) s.norm[g] = seeded_floats(gen, kHidden, 0.0f, 2.0f);   // the gates' logits
+    s.hl.hidden = kHidden; s.hl.eps = kEps;
+    s.hl.norms = {s.norm[kAttnNorm].data(), s.norm[kAttnPostNorm].data(), s.norm[kAttnGate].data(),
+                  s.norm[kFfnNorm].data(), s.norm[kFfnPostNorm].data(), s.norm[kFfnGate].data()};
+    s.dl.hidden = kHidden; s.dl.eps = kEps;
+    s.dl.attn_norm = pool.put(s.norm[kAttnNorm]); s.dl.attn_post_norm = pool.put(s.norm[kAttnPostNorm]);
+    s.dl.attn_gate = pool.put(s.norm[kAttnGate]); s.dl.ffn_norm = pool.put(s.norm[kFfnNorm]);
+    s.dl.ffn_post_norm = pool.put(s.norm[kFfnPostNorm]); s.dl.ffn_gate = pool.put(s.norm[kFfnGate]);
+    seed_attention(s, gen, pool, window);
+    if (dense) {
+        s.up = seeded_bf16(gen, (size_t) kLDenseFf * kHidden, 0.1f);
+        s.down = seeded_bf16(gen, (size_t) kHidden * kLDenseFf, 0.1f);
+        s.hl.dense_ff = s.dl.dense_ff = kLDenseFf;
+        s.hl.up = s.up.data(); s.hl.down = s.down.data();
+        s.dl.up = pool.put(s.up); s.dl.down = pool.put(s.down);
+    } else {
+        seed_moe(s, gen, pool);
+    }
+}
+
+/// One layer's caches on both sides; after each step the reference's new rows are copied to the device so the next
+/// step starts equal.
+struct LayerCaches {
+    std::vector<float> k, v;
+    Dev<float> dk, dv;
+    LayerCaches() : k((size_t) kLSteps * kLNkv * kLHd), v(k.size()), dk(k.size()), dv(k.size()) {}
+    void sync_row(int pos) {
+        const size_t nk = (size_t) kLNkv * kLHd, at = (size_t) pos * nk;
+        check(cudaMemcpy(dk.p + at, k.data() + at, sizeof(float) * nk, cudaMemcpyHostToDevice), "k sync");
+        check(cudaMemcpy(dv.p + at, v.data() + at, sizeof(float) * nk, cudaMemcpyHostToDevice), "v sync");
+    }
+};
+
+/// The largest distance, in BF16 ulps, between got and want, after expect_ulps holds each within kUlpTol.
+double max_ulps(const std::vector<float>& got, const std::vector<float>& want, const std::string& tag) {
+    expect_ulps(got, want, tag);
+    double m = 0.0;
+    for (size_t i = 0; i < got.size(); ++i) m = std::fmax(m, ulps(got[i], want[i], kBf16MantBits));
+    return m;
+}
+
+/// One refused layer_step_launch: cudaErrorInvalidValue, and h on the device still bit-identical to what it was.
+struct LayerRefusal {
+    float* h;
+    const std::vector<float>& h0;
+    void operator()(cudaError_t e, const char* what) const {
+        expect_refused(e, what);
+        std::vector<float> after(h0.size());
+        check(cudaMemcpy(after.data(), h, sizeof(float) * after.size(), cudaMemcpyDeviceToHost), "h after refusal");
+        expect(std::memcmp(after.data(), h0.data(), sizeof(float) * after.size()) == 0, std::string(what) + ": h changed");
+    }
+};
+
+/// Every input layer_valid checks, each broken alone, on a known h that must come back untouched.
+void check_layer_refusals(const SeededLayer& l0, const SeededLayer& l1, LayerCaches& c0, LayerCaches& c1, float* h,
+                          const ergo::DeviceSpan& ws, const ergo::MoePicks& picks) {
+    std::vector<float> h0((size_t) kHidden);
+    for (int i = 0; i < kHidden; ++i) h0[(size_t) i] = 0.25f * (float) (i % 7) - 0.5f;
+    check(cudaMemcpy(h, h0.data(), sizeof(float) * h0.size(), cudaMemcpyHostToDevice), "h0");
+    const LayerRefusal refused{h, h0};
+    const ergo::DeviceSpan short_ws{ws.p, ergo::layer_workspace_floats(l1.dl) - 1};
+    expect_refused(ergo::layer_step_launch(l1.dl, nullptr, c1.dk.p, c1.dv.p, 0, ws, picks, nullptr), "layer_step_launch(null h)");
+    refused(ergo::layer_step_launch(l1.dl, h, nullptr, c1.dv.p, 0, ws, picks, nullptr), "layer_step_launch(null k_cache)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, nullptr, 0, ws, picks, nullptr), "layer_step_launch(null v_cache)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, {nullptr, ws.floats}, picks, nullptr), "layer_step_launch(null workspace)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, short_ws, picks, nullptr), "layer_step_launch(workspace one short)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, -1, ws, picks, nullptr), "layer_step_launch(pos -1)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, kLSteps, ws, picks, nullptr), "layer_step_launch(pos n_pos)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {}, nullptr), "layer_step_launch(MoE without picks)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {picks.idx, nullptr}, nullptr), "layer_step_launch(MoE, null pick weights)");
+    refused(ergo::layer_step_launch(l1.dl, h, c1.dk.p, c1.dv.p, 0, ws, {nullptr, picks.weight}, nullptr), "layer_step_launch(MoE, null pick indices)");
+    const auto broken = [&](const SeededLayer& l, LayerCaches& c, const ergo::MoePicks& p, void (*edit)(ergo::LayerDevice&),
+                            const char* what) {
+        ergo::LayerDevice bad = l.dl;
+        edit(bad);
+        refused(ergo::layer_step_launch(bad, h, c.dk.p, c.dv.p, 0, ws, p, nullptr), what);
+    };
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.hidden = 0; }, "layer_step_launch(hidden 0)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.attn.hidden = kHidden / 2; }, "layer_step_launch(attention hidden mismatch)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.dense_ff = -1; }, "layer_step_launch(dense_ff -1)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.up = nullptr; }, "layer_step_launch(dense, null up)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.down = nullptr; }, "layer_step_launch(dense, null down)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.attn_norm = nullptr; }, "layer_step_launch(null attn_norm)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.attn_post_norm = nullptr; }, "layer_step_launch(null attn_post_norm)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.attn_gate = nullptr; }, "layer_step_launch(null attn_gate)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.ffn_norm = nullptr; }, "layer_step_launch(null ffn_norm)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.ffn_post_norm = nullptr; }, "layer_step_launch(null ffn_post_norm)");
+    broken(l0, c0, {}, [](ergo::LayerDevice& d) { d.ffn_gate = nullptr; }, "layer_step_launch(null ffn_gate)");
+    broken(l1, c1, picks, [](ergo::LayerDevice& d) { d.moe.hidden = kHidden / 2; }, "layer_step_launch(MoE hidden mismatch)");
+}
+
+/// layer_step_launch against ref::layer_step over kLSteps decode steps of a dense, global layer 0 and an MoE, local
+/// layer 1 (window 3, RoPE), on a fresh residual stream each step.  Each layer is checked on equal inputs (layer 1
+/// gets the reference's layer 0 output), and the same step also runs end to end on the device (layer 0 into layer 1,
+/// its own caches, no resync) against the reference's chain.  The residual stream is float on both sides (the device
+/// norms and gates in float, the reference's in double), so it is held to kUlpTol BF16 ulps, not to exactness.
+void test_layer_step() {
+    std::mt19937 gen(kSeed + 501u);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    DevPool pool;
+    SeededLayer l0, l1;
+    seed_layer(l0, gen, pool, true, 0);
+    seed_layer(l1, gen, pool, false, 3);
+    LayerCaches c0, c1, e0, e1;   // e0, e1: the device's own caches for the end-to-end chain
+    const int64_t ws = std::max(ergo::layer_workspace_floats(l0.dl), ergo::layer_workspace_floats(l1.dl));
+    Dev<float> d_h((size_t) kHidden), d_e((size_t) kHidden), d_ws((size_t) ws);
+    const ergo::DeviceSpan wsp{d_ws.p, ws};
+    std::vector<float> h((size_t) kHidden), want(h.size()), got(h.size()), chain(h.size());
+    std::vector<int> wi((size_t) kLTopK);
+    std::vector<float> ww((size_t) kLTopK), gw((size_t) kLTopK), ew((size_t) kLTopK);
+    std::vector<int32_t> gi((size_t) kLTopK, -7), ei((size_t) kLTopK, -7);
+    double worst0 = 0.0, worst1 = 0.0, worst_chain = 0.0;
+    for (int pos = 0; pos < kLSteps; ++pos) {
+        for (float& v : h) v = dist(gen) * 2.0f;
+        const std::string tag = "layer_step pos " + std::to_string(pos);
+        want = h;
+        d_h.put(h.data(), h.size());
+        d_e.put(h.data(), h.size());
+        check(ergo::layer_step_launch(l0.dl, d_h.p, c0.dk.p, c0.dv.p, pos, wsp, {}, nullptr), "layer_step_launch 0");
+        check(ergo::layer_step_launch(l0.dl, d_e.p, e0.dk.p, e0.dv.p, pos, wsp, {}, nullptr), "layer_step_launch e0");
+        ref::layer_step(l0.hl, want.data(), c0.k.data(), c0.v.data(), pos, nullptr, nullptr);
+        d_h.get(got.data(), got.size());
+        worst0 = std::fmax(worst0, max_ulps(got, want, tag + " layer 0"));
+        d_h.put(want.data(), want.size());
+        c0.sync_row(pos);
+        check(ergo::layer_step_launch(l1.dl, d_h.p, c1.dk.p, c1.dv.p, pos, wsp, {gi.data(), gw.data()}, nullptr),
+              "layer_step_launch 1");
+        check(ergo::layer_step_launch(l1.dl, d_e.p, e1.dk.p, e1.dv.p, pos, wsp, {ei.data(), ew.data()}, nullptr),
+              "layer_step_launch e1");
+        ref::layer_step(l1.hl, want.data(), c1.k.data(), c1.v.data(), pos, wi.data(), ww.data());
+        d_h.get(got.data(), got.size());
+        d_e.get(chain.data(), chain.size());
+        for (int k = 0; k < kLTopK; ++k)
+            expect(gi[(size_t) k] == wi[(size_t) k] && ei[(size_t) k] == wi[(size_t) k], where((tag + " layer 1 pick").c_str(), k));
+        worst1 = std::fmax(worst1, max_ulps(got, want, tag + " layer 1"));
+        worst_chain = std::fmax(worst_chain, max_ulps(chain, want, tag + " end to end"));
+        c1.sync_row(pos);
+    }
+    std::printf("layer_step: dense layer 0 worst %s ulps, MoE layer 1 worst %s, end to end worst %s over %d steps\n",
+                num(worst0).c_str(), num(worst1).c_str(), num(worst_chain).c_str(), kLSteps);
+    check_layer_refusals(l0, l1, c0, c1, d_h.p, wsp, {gi.data(), gw.data()});
+}
+
 }  // namespace
 
 int main() {
@@ -839,6 +1081,7 @@ int main() {
     test_rope();
     test_attention_branch();
     test_dense_ffn();
+    test_layer_step();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

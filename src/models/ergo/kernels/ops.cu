@@ -517,4 +517,56 @@ cudaError_t dense_ffn_launch(const uint16_t* up, const uint16_t* down, int hidde
     return bf16_matvec_launch(down, hidden, dense_ff, workspace, true, out, stream);
 }
 
+
+namespace {
+
+bool layer_valid(const LayerDevice& L, const float* h, const float* k_cache, const float* v_cache,
+                 const DeviceSpan& workspace, int pos, const MoePicks& picks) {
+    const bool norms = L.attn_norm && L.attn_post_norm && L.attn_gate && L.ffn_norm && L.ffn_post_norm && L.ffn_gate;
+    if (!h || !k_cache || !v_cache || !workspace.p || !norms) return false;
+    if (L.hidden <= 0 || L.dense_ff < 0 || L.attn.hidden != L.hidden) return false;
+    if (workspace.floats < layer_workspace_floats(L)) return false;
+    if (pos < 0 || pos >= L.attn.n_pos) return false;
+    if (L.dense_ff > 0) return L.up && L.down;
+    return L.moe.hidden == L.hidden && picks.idx && picks.weight;
+}
+
+/// x = bf16(rms_norm(h, w)) for one [n] row.
+cudaError_t norm_round(const float* h, const float* w, int n, float eps, float* x, cudaStream_t stream) {
+    if (cudaError_t r = rms_norm_launch(h, w, 1, n, eps, x, stream); r != cudaSuccess) return r;
+    return bf16_round_launch(x, n, stream);
+}
+
+/// h = residual_gate(rms_norm(branch, norm_w), h, gate_w); scratch holds 2 n floats.  The gate's output is copied
+/// back because residual_gate_kernel takes residual and out as __restrict__, so they must not alias.
+cudaError_t gated_residual(const float* branch, const float* norm_w, const float* gate_w, int n, float eps, float* h,
+                           float* scratch, cudaStream_t stream) {
+    float* const t = scratch;
+    float* const o = scratch + n;
+    if (cudaError_t r = rms_norm_launch(branch, norm_w, 1, n, eps, t, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = residual_gate_launch(t, h, gate_w, n, o, stream); r != cudaSuccess) return r;
+    return cudaMemcpyAsync(h, o, sizeof(float) * (size_t) n, cudaMemcpyDeviceToDevice, stream);
+}
+
+}  // namespace
+
+cudaError_t layer_step_launch(const LayerDevice& L, float* h, float* k_cache, float* v_cache, int pos,
+                              DeviceSpan workspace, MoePicks picks, cudaStream_t stream) {
+    if (!layer_valid(L, h, k_cache, v_cache, workspace, pos, picks)) return cudaErrorInvalidValue;
+    const int n = L.hidden;
+    float* const x = workspace.p;                    // [n], the normed input of a branch
+    float* const b = x + n;                         // [n], a branch's output
+    float* const sc = b + n;                        // [2n], the gated residual's scratch
+    float* const bw = x + (size_t) kLayerFixedVectors * n;   // the branch's own scratch, after the fixed vectors
+    if (cudaError_t r = norm_round(h, L.attn_norm, n, L.eps, x, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = attention_branch_launch(L.attn, x, k_cache, v_cache, pos, b, bw, stream); r != cudaSuccess)
+        return r;
+    if (cudaError_t r = gated_residual(b, L.attn_post_norm, L.attn_gate, n, L.eps, h, sc, stream); r != cudaSuccess)
+        return r;
+    if (cudaError_t r = norm_round(h, L.ffn_norm, n, L.eps, x, stream); r != cudaSuccess) return r;
+    const cudaError_t f = L.dense_ff > 0 ? dense_ffn_launch(L.up, L.down, n, L.dense_ff, x, b, bw, stream)
+                                         : moe_branch_launch(L.moe, x, b, bw, picks.idx, picks.weight, stream);
+    if (f != cudaSuccess) return f;
+    return gated_residual(b, L.ffn_post_norm, L.ffn_gate, n, L.eps, h, sc, stream);
+}
 }  // namespace basalt::models::ergo

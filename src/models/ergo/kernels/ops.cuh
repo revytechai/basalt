@@ -161,4 +161,56 @@ cudaError_t attention_branch_launch(const AttnDevice& a, const float* x, float* 
 cudaError_t dense_ffn_launch(const uint16_t* up, const uint16_t* down, int hidden, int dense_ff, const float* x,
                              float* out, float* workspace, cudaStream_t stream);
 
+
+/// The device pointers of one layer: the same fields and shapes as ref::LayerWeights (device memory), with the six
+/// norm and gate vectors of ref::LayerNorms flattened into the struct, each [hidden] floats.
+struct LayerDevice {
+    int hidden = 0;
+    float eps = 1e-6f;
+    const float* attn_norm = nullptr;
+    const float* attn_post_norm = nullptr;
+    const float* attn_gate = nullptr;
+    const float* ffn_norm = nullptr;
+    const float* ffn_post_norm = nullptr;
+    const float* ffn_gate = nullptr;
+    AttnDevice attn;    // attn.hidden must equal hidden; attn.n_pos is the layer's cache rows
+    int dense_ff = 0;   // > 0: a dense layer (up, down); 0: an MoE layer (moe, whose hidden must equal hidden)
+    const uint16_t* up = nullptr;
+    const uint16_t* down = nullptr;
+    MoeDevice moe;
+};
+
+/// Where an MoE layer's picks go (host, [top_k] each); a dense layer takes none.
+struct MoePicks {
+    int32_t* idx = nullptr;
+    float* weight = nullptr;
+};
+
+/// A device scratch buffer and its length in floats, so a launcher can refuse one that is too short.
+struct DeviceSpan {
+    float* p = nullptr;
+    int64_t floats = 0;
+};
+
+/// The [hidden] vectors at the front of layer_step_launch's scratch: x, the branch output, and the gated
+/// residual's two (its output is copied back into h, because residual_gate_launch must not alias residual and out).
+inline constexpr int kLayerFixedVectors = 4;
+
+/// The floats layer_step_launch needs as device scratch: kLayerFixedVectors [hidden] vectors and the larger
+/// branch's scratch.
+inline int64_t layer_workspace_floats(const LayerDevice& L) {
+    const int64_t attn = attention_branch_workspace_floats(L.attn);
+    const int64_t ffn = L.dense_ff > 0 ? (int64_t) L.dense_ff : moe_workspace_floats(L.moe);
+    return kLayerFixedVectors * (int64_t) L.hidden + (attn > ffn ? attn : ffn);
+}
+
+/// ref::layer_step on the given stream: rms_norm_launch and BF16 rounding, attention_branch_launch, the gated
+/// residual (rms_norm_launch, residual_gate_launch, h overwritten), rms_norm_launch and BF16 rounding,
+/// dense_ffn_launch or moe_branch_launch (which synchronizes the stream for its picks), the gated residual.  h
+/// [hidden] is updated in place.  The layer's own inputs (h, both caches, the norm pointers, hidden matching the
+/// branches', pos inside the cache, a workspace of at least layer_workspace_floats(L), up and down on a dense layer,
+/// picks on an MoE layer) are checked before the first launch and refused with cudaErrorInvalidValue, h untouched.  After any other failure (a branch launcher's own refusal or a
+/// launch error) earlier launches may be queued: synchronize the stream and treat h and the caches as undefined.
+cudaError_t layer_step_launch(const LayerDevice& L, float* h, float* k_cache, float* v_cache, int pos,
+                              DeviceSpan workspace, MoePicks picks, cudaStream_t stream);
 }  // namespace basalt::models::ergo
