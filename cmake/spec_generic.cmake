@@ -1,0 +1,16 @@
+# cmake/spec_generic.cmake - generic speculative decoding (2823): drafter selection, acceptance, the expert union of a
+# verify window, KV rollback, result columns and the DSpark config reader.  Host-only.
+if(BUILD_TESTING)
+  add_library(generic_spec STATIC src/spec/generic_spec.cpp)
+  target_include_directories(generic_spec PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(generic_spec PRIVATE warnings)
+  add_executable(generic_spec_test src/spec/generic_spec_test.cpp)
+  target_link_libraries(generic_spec_test PRIVATE generic_spec warnings)
+  basalt_cpu_test(NAME generic_spec_test COMMAND generic_spec_test)
+  set_tests_properties(generic_spec_test PROPERTIES TIMEOUT 30)
+  add_executable(verify_rows_test src/spec/verify_rows_test.cpp)
+  target_include_directories(verify_rows_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(verify_rows_test PRIVATE warnings)
+  basalt_cpu_test(NAME verify_rows_test COMMAND verify_rows_test)
+  set_tests_properties(verify_rows_test PROPERTIES TIMEOUT 30)
+endif()
