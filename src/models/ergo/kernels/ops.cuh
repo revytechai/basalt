@@ -65,4 +65,14 @@ inline int expert_workspace_floats(int hidden, int ff) { return hidden + ff; }
 cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
                                   float eps, float* out, float* workspace, cudaStream_t stream);
 
+/// ref::bf16_matvec on the device, one warp per output row: out[r] = W_r . x for a BF16 weight W of n_out rows of
+/// n_in values, the dot product accumulated in float over the warp (the reference takes it in double).  With
+/// round_bf16 set it equals ref::bf16_matvec followed by ref::bf16_round (the projections the reference rounds);
+/// without, ref::bf16_matvec alone, in float (the router's logits).
+/// x is read from global memory, so n_in has no shared-memory bound (the dense ffn_down takes 32768).
+/// A null pointer, a non-positive count or an n_in past INT_MAX - 32 launches nothing and returns
+/// cudaErrorInvalidValue.
+cudaError_t bf16_matvec_launch(const uint16_t* w, int n_out, int n_in, const float* x, bool round_bf16, float* out,
+                               cudaStream_t stream);
+
 }  // namespace basalt::models::ergo

@@ -8,11 +8,13 @@
 
 #include <cuda_runtime.h>
 
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <random>
@@ -431,6 +433,84 @@ void test_bound_refusals() {
                    "expert_forward ff 8224");
 }
 
+/// bf16_matvec_launch at one geometry against ref::bf16_matvec on seeded BF16 weights and inputs.  Left in float, a
+/// row must land within kRelTol of the reference relative to the sum of |w * x| (a float sum of n_in terms against a
+/// double one: the bound scales with the terms, not with a result that may cancel to near zero); rounded, within one
+/// BF16 ulp of the reference rounded, or within that same term-scaled bound plus one BF16 ulp (a row that cancels to
+/// near zero has a BF16 ulp below the float accumulation error).
+void check_bf16_matvec(int n_out, int n_in, bool round_bf16) {
+    std::mt19937 gen(kSeed + (unsigned) n_out * 7u + (unsigned) n_in);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::vector<uint16_t> w((size_t) n_out * (size_t) n_in);
+    std::vector<float> x((size_t) n_in);
+    for (uint16_t& v : w) {
+        const float f = dist(gen) * 0.05f;
+        uint32_t u;
+        std::memcpy(&u, &f, sizeof u);
+        v = (uint16_t) (u >> 16);
+    }
+    for (float& v : x) v = dist(gen);
+    Dev<uint16_t> d_w(w.size());
+    Dev<float> d_x(x.size()), d_out((size_t) n_out);
+    d_w.put(w.data(), w.size());
+    d_x.put(x.data(), x.size());
+    check(ergo::bf16_matvec_launch(d_w.p, n_out, n_in, d_x.p, round_bf16, d_out.p, nullptr), "bf16_matvec_launch");
+    check(cudaDeviceSynchronize(), "bf16_matvec sync");
+    std::vector<float> got((size_t) n_out);
+    std::vector<double> want((size_t) n_out);
+    d_out.get(got.data(), got.size());
+    ref::bf16_matvec(w.data(), n_out, n_in, x.data(), want.data());
+    int exact = 0, unrounded = 0;
+    const std::string tag = "bf16_matvec " + std::to_string(n_out) + "x" + std::to_string(n_in) + (round_bf16 ? " bf16" : " f32");
+    for (int r = 0; r < n_out; ++r) {
+        const double g = got[(size_t) r];
+        double mag = 0.0;   // the sum of |w * x| over the row: the scale of the float accumulation error
+        for (int c = 0; c < n_in; ++c)
+            mag += std::fabs((double) ref::bf16_to_float(w[(size_t) r * (size_t) n_in + (size_t) c]) * (double) x[(size_t) c]);
+        const double d = std::fabs(g - want[(size_t) r]);
+        uint32_t bits;
+        std::memcpy(&bits, &got[(size_t) r], sizeof bits);
+        if (bits & 0xFFFFu) ++unrounded;
+        if (round_bf16) {
+            const double wr = ref::bf16_round(want[(size_t) r]);
+            const double u = ulps(g, wr, kBf16MantBits);
+            if (u == 0.0) ++exact;
+            // a row that cancels to near zero has a BF16 ulp below the float error: there the term-scaled bound plus
+            // one BF16 ulp of the result (none for a result of exactly zero) is the test
+            const double one_ulp = wr == 0.0 ? 0.0 : std::ldexp(1.0, std::ilogb(std::fabs(wr)) - (kBf16MantBits - 1));
+            expect(u <= kUlpTol || d <= kRelTol * mag + kAbsTol + one_ulp,
+                   where(tag.c_str(), r) + " is " + num(u) + " BF16 ulps out");
+            expect((bits & 0xFFFFu) == 0, where(tag.c_str(), r) + " is not a BF16 value: round_bf16 was not applied");
+        } else {
+            if (d == 0.0) ++exact;
+            expect(d <= kRelTol * mag + kAbsTol, where(tag.c_str(), r) + " is off by " + num(d) + " (terms " + num(mag) + ")");
+        }
+    }
+    // left in float, most rows of a seeded sum have low bits set: a kernel that rounds anyway is caught here
+    if (!round_bf16) expect(2 * unrounded > n_out, tag + ": only " + std::to_string(unrounded) + " rows unrounded");
+    std::printf("%s: %d of %d rows exact\n", tag.c_str(), exact, n_out);
+}
+
+/// The geometries the layer uses, scaled down where the full one is slow on the host: the router (256 of 8192, in
+/// float), a qkv-like block, a short row that is not a multiple of 32, and the dense ffn_down's 32768-wide rows.
+void test_bf16_matvec() {
+    check_bf16_matvec(256, 8192, false);
+    check_bf16_matvec(320, 8192, true);
+    check_bf16_matvec(7, 50, true);
+    check_bf16_matvec(7, 50, false);
+    check_bf16_matvec(64, 32768, true);
+    check_bf16_matvec(64, 32768, false);
+    check_bf16_matvec(9, 64, true);   // one row past a whole block of warps
+    Dev<uint16_t> w(64);
+    Dev<float> x(64), out(64);
+    expect_refused(ergo::bf16_matvec_launch(nullptr, 8, 8, x.p, true, out.p, nullptr), "bf16_matvec_launch(null w)");
+    expect_refused(ergo::bf16_matvec_launch(w.p, 8, 8, nullptr, true, out.p, nullptr), "bf16_matvec_launch(null x)");
+    expect_refused(ergo::bf16_matvec_launch(w.p, 8, 8, x.p, true, nullptr, nullptr), "bf16_matvec_launch(null out)");
+    expect_refused(ergo::bf16_matvec_launch(w.p, 0, 8, x.p, true, out.p, nullptr), "bf16_matvec_launch(0 rows)");
+    expect_refused(ergo::bf16_matvec_launch(w.p, 8, 0, x.p, true, out.p, nullptr), "bf16_matvec_launch(0 columns)");
+    expect_refused(ergo::bf16_matvec_launch(w.p, 1, INT_MAX, x.p, true, out.p, nullptr), "bf16_matvec_launch(INT_MAX columns)");
+}
+
 }  // namespace
 
 int main() {
@@ -448,6 +528,7 @@ int main() {
     test_null_refusals();
     test_geometry_refusals();
     test_bound_refusals();
+    test_bf16_matvec();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

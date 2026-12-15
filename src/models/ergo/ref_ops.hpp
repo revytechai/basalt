@@ -157,4 +157,23 @@ inline void expert_forward(const uint8_t* blob, int hidden, int ff, const float*
     for (int j = 0; j < hidden; ++j) out[j] = bf16_round((double) z[(size_t) j] / s * (double) out_norm[j]);
 }
 
+/// One BF16 value (the high 16 bits of a float) as a float.
+inline float bf16_to_float(uint16_t v) {
+    const uint32_t u = (uint32_t) v << 16;
+    float f;
+    std::memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+/// x @ W.T for a BF16 weight W of n_out rows of n_in values (the GGUF shape [n_in, n_out], innermost first), as
+/// the reference takes it: each dot product in double, no rounding (the caller rounds where the reference does).
+inline void bf16_matvec(const uint16_t* w, int n_out, int n_in, const float* x, double* out) {
+    for (int r = 0; r < n_out; ++r) {
+        const uint16_t* row = w + (size_t) r * (size_t) n_in;
+        double acc = 0.0;
+        for (int c = 0; c < n_in; ++c) acc += (double) bf16_to_float(row[c]) * (double) x[c];
+        out[r] = acc;
+    }
+}
+
 }  // namespace basalt::models::ergo::ref
