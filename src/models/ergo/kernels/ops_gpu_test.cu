@@ -509,6 +509,9 @@ void test_bf16_matvec() {
     expect_refused(ergo::bf16_matvec_launch(w.p, 0, 8, x.p, true, out.p, nullptr), "bf16_matvec_launch(0 rows)");
     expect_refused(ergo::bf16_matvec_launch(w.p, 8, 0, x.p, true, out.p, nullptr), "bf16_matvec_launch(0 columns)");
     expect_refused(ergo::bf16_matvec_launch(w.p, 1, INT_MAX, x.p, true, out.p, nullptr), "bf16_matvec_launch(INT_MAX columns)");
+    expect_refused(ergo::bf16_matvec_launch(w.p, INT_MAX, 8, x.p, true, out.p, nullptr), "bf16_matvec_launch(INT_MAX rows)");
+    // the first row count whose grid sum overflows with 8 warps a block (ops.cu's kWarps): INT_MAX - 6 + 7 > INT_MAX
+    expect_refused(ergo::bf16_matvec_launch(w.p, INT_MAX - 6, 8, x.p, true, out.p, nullptr), "bf16_matvec_launch(INT_MAX - 6 rows)");
 }
 
 }  // namespace

@@ -224,7 +224,7 @@ __global__ void bf16_round_kernel(float* __restrict__ v, int64_t n) {
 /// ref::bf16_matvec: out[r] = W_r . x, a warp per row, lane c taking values c, c + kWarpSize, ... as a product and
 /// a sum in float (the reference takes them in double), reduced over the warp; then ref::bf16_round when round_bf16
 /// is set.
-constexpr int kWarpSize = 32;   // the lanes of a warp: bf16_matvec_kernel's row stride
+constexpr int kWarpSize = 32;   // the lanes of a warp: bf16_matvec_kernel's lane stride along a row
 static_assert(kThreads == kWarps * kWarpSize, "a block is kWarps whole warps");
 
 __global__ void __launch_bounds__(kThreads) bf16_matvec_kernel(const uint16_t* __restrict__ w, int n_out, int n_in,
@@ -311,8 +311,10 @@ cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const
 
 cudaError_t bf16_matvec_launch(const uint16_t* w, int n_out, int n_in, const float* x, bool round_bf16, float* out,
                                cudaStream_t stream) {
-    // n_in past INT_MAX - kWarpSize would overflow the kernel's lane stride
-    if (!w || !x || !out || n_out <= 0 || n_in <= 0 || n_in > INT_MAX - kWarpSize) return cudaErrorInvalidValue;
+    // n_in past INT_MAX - kWarpSize would overflow the kernel's lane stride, n_out past INT_MAX - kWarps + 1 the grid
+    // sum n_out + kWarps - 1
+    if (!w || !x || !out || n_out <= 0 || n_in <= 0 || n_in > INT_MAX - kWarpSize || n_out > INT_MAX - kWarps + 1)
+        return cudaErrorInvalidValue;
     bf16_matvec_kernel<<<(unsigned) ((n_out + kWarps - 1) / kWarps), kThreads, 0, stream>>>(w, n_out, n_in, x,
                                                                                            round_bf16, out);
     return cudaGetLastError();
