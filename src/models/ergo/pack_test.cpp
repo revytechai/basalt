@@ -282,7 +282,9 @@ void test_refusals() {
 }
 
 /// The cache block size is a format constant: absent means a whole-expert pack, equal opens as cache-capable, and
-/// anything else (another size, 0, a string, a negative) is refused naming the key.
+/// anything else (another size, 0, a string, a negative) is refused naming the key.  The key is model-neutral
+/// (moe.cache_block_bytes); the Ergo-era name (ergo.cache_block_bytes) is still read, and both present with
+/// different values are refused.
 void test_cache_block_key() {
     ergo::Pack plain;
     std::string err;
@@ -292,6 +294,20 @@ void test_cache_block_key() {
     ergo::Pack cached;
     expect(open_spec(s, cached, err) && cached.cache_block_bytes == ergo::kCacheBlockBytes,
            "a pack with this build's block size opens cache-capable (err '" + err + "')");
+    Spec neu = base_spec();
+    neu.kv["moe.cache_block_bytes"] = std::to_string(ergo::kCacheBlockBytes);
+    expect(open_spec(neu, cached, err) && cached.cache_block_bytes == ergo::kCacheBlockBytes,
+           "the model-neutral key opens cache-capable too (err '" + err + "')");
+    Spec both = neu;
+    both.kv["ergo.cache_block_bytes"] = std::to_string(ergo::kCacheBlockBytes);
+    expect(open_spec(both, cached, err) && cached.cache_block_bytes == ergo::kCacheBlockBytes,
+           "both keys with the same value open cache-capable (err '" + err + "')");
+    Spec conflict = neu;
+    conflict.kv["ergo.cache_block_bytes"] = std::to_string(2 * ergo::kCacheBlockBytes);
+    expect(!open_spec(conflict, cached, err) && err.find("moe.cache_block_bytes") != std::string::npos &&
+               err.find("ergo.cache_block_bytes") != std::string::npos && err.find("re-pack") != std::string::npos &&
+               cached.cache_block_bytes == 0,
+           "both keys with different values are refused (err '" + err + "')");
     expect(open_spec(base_spec(), cached, err) && cached.cache_block_bytes == 0,
            "the same Pack reopened on a pack without the key drops the old block size");
     Spec early = base_spec();
@@ -315,6 +331,9 @@ void test_cache_block_key() {
     for (const std::string& v : other)
         refused([&v](Spec& sp) { sp.kv["ergo.cache_block_bytes"] = v; }, "ergo.cache_block_bytes",
                 "cache_block_bytes " + v + " refused");
+    for (const std::string& v : other)
+        refused([&v](Spec& sp) { sp.kv["moe.cache_block_bytes"] = v; }, "moe.cache_block_bytes",
+                "cache_block_bytes " + v + " refused under the model-neutral key");
 }
 
 std::vector<uint8_t> file_of(const std::string& path) {

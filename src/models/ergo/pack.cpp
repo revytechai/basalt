@@ -275,6 +275,40 @@ std::vector<std::string> expected_tensors(const HParams& hp) {
     return out;
 }
 
+// Reads the pack's expert cache block size into out (0 when the pack states none).  The block size key is
+// model-neutral (moe.cache_block_bytes); the ergo-era name is still read for packs written before the rename.
+static bool read_cache_block_bytes(const Json& kv, const std::string& path, uint64_t& out, std::string& err) {
+    out = 0;
+    // Both present must agree: a pack states one block size.
+    const Json* cb = kv.get(kCacheBlockBytesKey);
+    const Json* legacy = kv.get(kLegacyCacheBlockBytesKey);
+    uint64_t cb_bytes = 0, legacy_bytes = 0;
+    if (cb && legacy) {
+        if (!as_u64(*cb, cb_bytes) || !as_u64(*legacy, legacy_bytes)) {
+            err = path + ": " + kCacheBlockBytesKey + " and " + kLegacyCacheBlockBytesKey +
+                  " must both be positive integers (re-pack the experts with this build's converter)";
+            return false;
+        }
+        if (cb_bytes != legacy_bytes) {
+            err = path + ": " + kCacheBlockBytesKey + " (" + std::to_string(cb_bytes) + ") and " +
+                  kLegacyCacheBlockBytesKey + " (" + std::to_string(legacy_bytes) + ") disagree (this build uses " + std::to_string(kCacheBlockBytes) + "; re-pack the experts with this build's converter)";
+            return false;
+        }
+    }
+    const Json* key = cb ? cb : legacy;
+    if (key) {
+        const char* name = cb ? kCacheBlockBytesKey : kLegacyCacheBlockBytesKey;
+        uint64_t v = 0;
+        if (!as_u64(*key, v) || v != kCacheBlockBytes) {
+            err = path + ": " + std::string(name) + " is not " + std::to_string(kCacheBlockBytes) +
+                  ", this build's fixed cache block size (re-pack the experts for it)";
+            return false;
+        }
+        out = v;
+    }
+    return true;
+}
+
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
     p.cache_block_bytes = 0;   // first: a Pack opened again and refused anywhere keeps no previous block size
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
@@ -296,15 +330,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     uint64_t cache_block_bytes = 0;   // recorded only once the whole pack has opened
-    if (const Json* cb = kv->get("ergo.cache_block_bytes")) {
-        uint64_t v = 0;
-        if (!as_u64(*cb, v) || v != kCacheBlockBytes) {
-            err = path + ": ergo.cache_block_bytes is not " + std::to_string(kCacheBlockBytes) +
-                  ", this build's fixed cache block size (re-pack the experts for it)";
-            return false;
-        }
-        cache_block_bytes = v;
-    }
+    if (!read_cache_block_bytes(*kv, path, cache_block_bytes, err)) return false;
     const core::ModelFile::Section* gguf = p.file.find("gguf");
     if (!gguf || !p.file.find("experts")) {
         err = path + ": pack misses gguf / experts";

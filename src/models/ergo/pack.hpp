@@ -15,6 +15,12 @@
 
 namespace basalt::models::ergo {
 
+/// The block size key as the packs written before the model-neutral name used it.
+inline constexpr char kLegacyCacheBlockBytesKey[] = "ergo.cache_block_bytes";
+
+/// The pack key that states the cache block size (model-neutral; see src/moe/block_cache.hpp).
+using basalt::moe::kCacheBlockBytesKey;
+
 struct TensorRef {
     std::string name;
     int type = 0;                  ///< ggml type id: 0 F32, 8 Q8_0, 30 BF16
@@ -35,8 +41,9 @@ struct Pack {
     std::map<std::string, TensorRef> tensors;
     std::vector<ExpertLayer> experts;   ///< indexed by layer; present for the MoE layers only
     core::FileRange experts_range;
-    /// The cache block size the pack was written for (gguf_kv ergo.cache_block_bytes): kCacheBlockBytes, or 0 for a
-    /// pack written without the key, which the engine serves by whole experts only.
+    /// The cache block size the pack was written for (gguf_kv moe.cache_block_bytes, or the ergo-era name): this
+    /// model's kCacheBlockBytes, or 0 for a pack written without the key, which the engine serves by whole experts
+    /// only.
     uint64_t cache_block_bytes = 0;
 
     const TensorRef* find(const std::string& n) const {
@@ -54,8 +61,9 @@ struct Pack {
 std::vector<std::string> expected_tensors(const HParams& hp);
 
 /// Opens and checks the pack; false with err naming what is wrong (the key, tensor or layer).  A pack whose
-/// ergo.cache_block_bytes is not a positive integer equal to kCacheBlockBytes is refused: the block size is a format
-/// constant, never adapted to the pack or the machine.
+/// moe.cache_block_bytes (or the ergo-era ergo.cache_block_bytes) is not a positive integer equal to
+/// kCacheBlockBytes is refused: the block size is a format constant, never adapted to the pack or the machine.  Both
+/// keys present with different values are refused too: a pack states one block size.
 bool open_pack(const std::string& path, Pack& p, std::string& err);
 
 }  // namespace basalt::models::ergo
