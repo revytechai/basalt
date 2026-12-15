@@ -666,6 +666,156 @@ void test_attention_decode() {
     expect_refused(ergo::attention_decode_launch({8, 2, 128, 0, 0, 1.0f}, a.p, a.p, a.p, a.p, ws.p, nullptr), "attention_decode_launch(0 positions)");
 }
 
+uint16_t bf16_truncate(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof u);
+    return (uint16_t) (u >> 16);
+}
+
+/// The share of outputs that must match the reference exactly (not just within an ulp), in percent; every run so
+/// far is 100%, so a rounding regression that leaves everything one ulp off fails here.
+constexpr int kMinExactPct = 90;
+
+void expect_mostly_exact(int exact, size_t total, const std::string& tag) {
+    std::printf("%s: %d of %zu exact\n", tag.c_str(), exact, total);
+    expect((size_t) exact * 100 >= total * kMinExactPct, tag + ": under " + std::to_string(kMinExactPct) + "% exact");
+}
+
+/// Every value within one BF16 ulp of the reference, counting the exact ones.
+int expect_ulps(const std::vector<float>& got, const std::vector<float>& want, const std::string& tag) {
+    int exact = 0;
+    for (size_t i = 0; i < got.size(); ++i) {
+        const double u = ulps(got[i], want[i], kBf16MantBits);
+        if (u == 0.0) ++exact;
+        expect(u <= kUlpTol, where(tag.c_str(), (int) i) + " is " + num(u) + " BF16 ulps out");
+    }
+    return exact;
+}
+
+/// rope_launch against ref::rope on seeded BF16 rows, at positions from 0 to past 2^16 and two bases.
+void test_rope() {
+    constexpr int kRows = 6, kHd = 128;
+    std::mt19937 gen(kSeed + 5u);
+    std::uniform_real_distribution<float> dist(-4.0f, 4.0f);
+    for (const double theta : {10000.0, 1000000.0})
+        for (const int pos : {0, 1, 7, 1000, 100000}) {
+            std::vector<float> v((size_t) kRows * kHd), want, got(v.size());
+            for (float& x : v) x = ref::bf16_round(dist(gen));
+            want = v;
+            ref::rope(want.data(), kRows, kHd, pos, theta);
+            Dev<float> d(v.size());
+            d.put(v.data(), v.size());
+            check(ergo::rope_launch(d.p, kRows, kHd, pos, theta, nullptr), "rope_launch");
+            d.get(got.data(), got.size());
+            const std::string tag = "rope pos " + std::to_string(pos) + " theta " + num(theta);
+            const int exact = expect_ulps(got, want, tag);
+            expect_mostly_exact(exact, got.size(), tag);   // pos 100000: a float-angle regression shows first
+        }
+    Dev<float> d(16);
+    expect_refused(ergo::rope_launch(nullptr, 1, 16, 0, 1e4, nullptr), "rope_launch(null v)");
+    expect_refused(ergo::rope_launch(d.p, 1, 15, 0, 1e4, nullptr), "rope_launch(odd head_dim)");
+    expect_refused(ergo::rope_launch(d.p, 0, 16, 0, 1e4, nullptr), "rope_launch(0 rows)");
+    expect_refused(ergo::rope_launch(d.p, INT_MAX, 1 << 20, 0, 1e4, nullptr), "rope_launch(grid past INT_MAX blocks)");
+}
+
+/// attention_branch_launch against ref::attention_branch over decode steps 0..7 of a seeded branch (hidden 64, 4 query
+/// heads over 2 KV heads of 16), a global and a local (window 3) layer.  Each step compares the output and the new
+/// cache rows, then copies the reference's cache rows into the device caches, so every step starts from the same state.
+void check_attention_branch(int window, bool rope) {
+    constexpr int kH = 64, kNh = 4, kNkv = 2, kHd = 16, kSteps = 8;
+    constexpr double kTheta = 1e6;   // not the default, so a dropped theta fails
+    constexpr int kNq = kNh * kHd, kNk = kNkv * kHd;
+    std::mt19937 gen(kSeed + 11u + (unsigned) window + (rope ? 100u : 0u));
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::vector<uint16_t> qkv((size_t) (kNq + 2 * kNk) * kH), wo((size_t) kH * kNq);
+    for (uint16_t& w : qkv) w = bf16_truncate(dist(gen) * 0.25f);
+    for (uint16_t& w : wo) w = bf16_truncate(dist(gen) * 0.25f);
+    std::vector<float> qn((size_t) kHd), kn((size_t) kHd);
+    for (float& w : qn) w = 1.0f + dist(gen) * 0.5f;
+    for (float& w : kn) w = 1.0f + dist(gen) * 0.5f;
+    ref::AttnWeights ha;
+    ha.hidden = kH; ha.n_heads = kNh; ha.n_kv = kNkv; ha.head_dim = kHd; ha.window = window; ha.rope = rope; ha.eps = kEps; ha.theta = kTheta;
+    ha.qkv = qkv.data(); ha.q_norm = qn.data(); ha.k_norm = kn.data(); ha.wo = wo.data();
+    Dev<uint16_t> d_qkv(qkv.size()), d_wo(wo.size());
+    Dev<float> d_qn(qn.size()), d_kn(kn.size()), d_x((size_t) kH), d_out((size_t) kH);
+    Dev<float> d_kc((size_t) kSteps * kNk), d_vc((size_t) kSteps * kNk);
+    d_qkv.put(qkv.data(), qkv.size()); d_wo.put(wo.data(), wo.size());
+    d_qn.put(qn.data(), qn.size()); d_kn.put(kn.data(), kn.size());
+    ergo::AttnDevice da;
+    da.hidden = kH; da.n_heads = kNh; da.n_kv = kNkv; da.head_dim = kHd; da.window = window; da.rope = rope; da.n_pos = kSteps; da.eps = kEps; da.theta = kTheta;
+    da.qkv = d_qkv.p; da.q_norm = d_qn.p; da.k_norm = d_kn.p; da.wo = d_wo.p;
+    Dev<float> d_ws((size_t) ergo::attention_branch_workspace_floats(da));
+    std::vector<float> kc((size_t) kSteps * kNk), vc(kc.size()), x((size_t) kH), want((size_t) kH), got((size_t) kH);
+    std::vector<float> gk((size_t) kNk), gv((size_t) kNk);
+    int exact = 0;
+    for (int pos = 0; pos < kSteps; ++pos) {
+        for (float& v : x) v = ref::bf16_round(dist(gen) * 2.0f);
+        d_x.put(x.data(), x.size());
+        check(ergo::attention_branch_launch(da, d_x.p, d_kc.p, d_vc.p, pos, d_out.p, d_ws.p, nullptr), "attention_branch_launch");
+        d_out.get(got.data(), got.size());
+        check(cudaMemcpy(gk.data(), d_kc.p + (size_t) pos * kNk, sizeof(float) * kNk, cudaMemcpyDeviceToHost), "k row");
+        check(cudaMemcpy(gv.data(), d_vc.p + (size_t) pos * kNk, sizeof(float) * kNk, cudaMemcpyDeviceToHost), "v row");
+        ref::attention_branch(ha, x.data(), kc.data(), vc.data(), pos, want.data());
+        const std::string tag = "attention_branch window " + std::to_string(window) + (rope ? " rope" : "") + " pos " + std::to_string(pos);
+        exact += expect_ulps(got, want, tag);
+        expect_ulps(gk, std::vector<float>(kc.begin() + (ptrdiff_t) pos * kNk, kc.begin() + (ptrdiff_t) (pos + 1) * kNk), tag + " k row");
+        expect_ulps(gv, std::vector<float>(vc.begin() + (ptrdiff_t) pos * kNk, vc.begin() + (ptrdiff_t) (pos + 1) * kNk), tag + " v row");
+        check(cudaMemcpy(d_kc.p + (size_t) pos * kNk, kc.data() + (size_t) pos * kNk, sizeof(float) * kNk, cudaMemcpyHostToDevice), "k sync");
+        check(cudaMemcpy(d_vc.p + (size_t) pos * kNk, vc.data() + (size_t) pos * kNk, sizeof(float) * kNk, cudaMemcpyHostToDevice), "v sync");
+    }
+    expect_mostly_exact(exact, (size_t) kH * kSteps,
+                        "attention_branch window " + std::to_string(window) + " rope " + std::to_string((int) rope));
+    expect_refused(ergo::attention_branch_launch(da, nullptr, d_kc.p, d_vc.p, 0, d_out.p, d_ws.p, nullptr), "attention_branch_launch(null x)");
+    expect_refused(ergo::attention_branch_launch(da, d_x.p, d_kc.p, d_vc.p, -1, d_out.p, d_ws.p, nullptr), "attention_branch_launch(pos -1)");
+    expect_refused(ergo::attention_branch_launch(da, d_x.p, d_kc.p, d_vc.p, kSteps, d_out.p, d_ws.p, nullptr), "attention_branch_launch(pos n_pos)");
+    expect_refused(ergo::attention_branch_launch(da, d_x.p, d_kc.p, d_vc.p, INT_MAX, d_out.p, d_ws.p, nullptr), "attention_branch_launch(pos INT_MAX)");
+    ergo::AttnDevice bad = da;
+    bad.n_kv = 3;
+    expect_refused(ergo::attention_branch_launch(bad, d_x.p, d_kc.p, d_vc.p, 0, d_out.p, d_ws.p, nullptr), "attention_branch_launch(3 kv heads of 4)");
+    bad = da;
+    bad.head_dim = 15;
+    expect_refused(ergo::attention_branch_launch(bad, d_x.p, d_kc.p, d_vc.p, 0, d_out.p, d_ws.p, nullptr), "attention_branch_launch(odd head_dim)");
+    bad = da;
+    bad.n_heads = 65536; bad.n_kv = 1; bad.head_dim = 65536;
+    expect_refused(ergo::attention_branch_launch(bad, d_x.p, d_kc.p, d_vc.p, 0, d_out.p, d_ws.p, nullptr), "attention_branch_launch(qkv width past INT_MAX)");
+}
+
+void test_attention_branch() {
+    check_attention_branch(0, false);   // Ergo global layer
+    check_attention_branch(3, true);    // Ergo local layer
+    check_attention_branch(0, true);    // rope and window are independent
+    check_attention_branch(3, false);
+}
+
+/// dense_ffn_launch against ref::dense_ffn on seeded BF16 weights: the tiny geometry and a wider one.
+void check_dense_ffn(int hidden, int dense_ff) {
+    std::mt19937 gen(kSeed + 3u * (unsigned) dense_ff);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::vector<uint16_t> up((size_t) dense_ff * hidden), down((size_t) hidden * dense_ff);
+    for (uint16_t& w : up) w = bf16_truncate(dist(gen) * 0.1f);
+    for (uint16_t& w : down) w = bf16_truncate(dist(gen) * 0.1f);
+    std::vector<float> x((size_t) hidden), want((size_t) hidden), got((size_t) hidden);
+    for (float& v : x) v = ref::bf16_round(dist(gen) * 2.0f);
+    Dev<uint16_t> d_up(up.size()), d_down(down.size());
+    Dev<float> d_x(x.size()), d_out(x.size()), d_ws((size_t) dense_ff);
+    d_up.put(up.data(), up.size()); d_down.put(down.data(), down.size()); d_x.put(x.data(), x.size());
+    check(ergo::dense_ffn_launch(d_up.p, d_down.p, hidden, dense_ff, d_x.p, d_out.p, d_ws.p, nullptr), "dense_ffn_launch");
+    d_out.get(got.data(), got.size());
+    ref::dense_ffn(up.data(), down.data(), hidden, dense_ff, x.data(), want.data());
+    const std::string tag = "dense_ffn " + std::to_string(hidden) + "x" + std::to_string(dense_ff);
+    expect_mostly_exact(expect_ulps(got, want, tag), got.size(), tag);
+}
+
+void test_dense_ffn() {
+    check_dense_ffn(64, 256);
+    check_dense_ffn(512, 4096);
+    Dev<uint16_t> w(64);
+    Dev<float> a(64);
+    expect_refused(ergo::dense_ffn_launch(nullptr, w.p, 8, 8, a.p, a.p, a.p, nullptr), "dense_ffn_launch(null up)");
+    expect_refused(ergo::dense_ffn_launch(w.p, w.p, 8, 0, a.p, a.p, a.p, nullptr), "dense_ffn_launch(0 dense_ff)");
+    expect_refused(ergo::dense_ffn_launch(w.p, w.p, 8, 8, a.p, a.p, nullptr, nullptr), "dense_ffn_launch(null workspace)");
+}
+
 }  // namespace
 
 int main() {
@@ -686,6 +836,9 @@ int main() {
     test_bf16_matvec();
     test_moe_branch();
     test_attention_decode();
+    test_rope();
+    test_attention_branch();
+    test_dense_ffn();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

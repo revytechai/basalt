@@ -122,4 +122,43 @@ struct AttnDecodeShape {
 cudaError_t attention_decode_launch(const AttnDecodeShape& a, const float* q, const float* k, const float* v,
                                     float* out, float* workspace, cudaStream_t stream);
 
+/// ref::rope on the device, in place over n_rows rows of head_dim values at position pos: a thread per (row, pair),
+/// the angle, cos and sin in double rounded to float, the rotation in double rounded to BF16, as the reference's.
+/// A null pointer, a non-positive count or an odd head_dim launches nothing and returns cudaErrorInvalidValue.
+cudaError_t rope_launch(float* v, int n_rows, int head_dim, int pos, double theta, cudaStream_t stream);
+
+/// The device weights and geometry of one attention branch, laid out as ref::AttnWeights describes.
+struct AttnDevice {
+    int hidden = 0, n_heads = 0, n_kv = 0, head_dim = 0, window = 0;   // window <= 0: global attention
+    int n_pos = 0;       // rows in k_cache and v_cache, and the workspace capacity; pos must be below it
+    bool rope = false;   // RoPE on q and the new k row, independent of window (Ergo: both on the local layers)
+    float eps = 1e-6f;
+    double theta = 10000.0;
+    const uint16_t* qkv = nullptr;
+    const float* q_norm = nullptr;
+    const float* k_norm = nullptr;
+    const uint16_t* wo = nullptr;
+};
+
+/// The floats attention_branch_launch needs as device scratch for a cache of a.n_pos rows.
+inline int64_t attention_branch_workspace_floats(const AttnDevice& a) {
+    const int64_t n_pos = a.n_pos;
+    const int64_t nq = (int64_t) a.n_heads * a.head_dim, nk = (int64_t) a.n_kv * a.head_dim;
+    return (nq + 2 * nk) + 2 * nq + (int64_t) a.n_heads * n_pos;
+}
+
+/// ref::attention_branch on `stream` at position pos: bf16_matvec_launch for qkv (rounded), rms_norm_launch per head
+/// and BF16 rounding for q and k (k and v land in row pos of the device caches), rope_launch when a.rope,
+/// attention_decode_launch over rows 0..pos and bf16_matvec_launch for the output (rounded).  Every pointer and
+/// geometry is checked before the first launch; a null pointer, a non-positive count, a pos outside 0..n_pos-1, a qkv width past INT_MAX, n_kv
+/// not dividing n_heads or an odd head_dim launches nothing and returns cudaErrorInvalidValue.
+cudaError_t attention_branch_launch(const AttnDevice& a, const float* x, float* k_cache, float* v_cache, int pos,
+                                    float* out, float* workspace, cudaStream_t stream);
+
+/// ref::dense_ffn on `stream`: bf16_matvec_launch for up (rounded), relu^2 rounded to BF16, bf16_matvec_launch for
+/// down (rounded).  `workspace` holds dense_ff floats.  A null pointer or a non-positive count launches nothing and
+/// returns cudaErrorInvalidValue.
+cudaError_t dense_ffn_launch(const uint16_t* up, const uint16_t* down, int hidden, int dense_ff, const float* x,
+                             float* out, float* workspace, cudaStream_t stream);
+
 }  // namespace basalt::models::ergo

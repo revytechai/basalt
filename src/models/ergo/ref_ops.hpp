@@ -271,4 +271,83 @@ inline void attention_decode(const AttnShape& a, const float* q, const float* k,
     }
 }
 
+/// ErgoReference.attention's per-head norm: each of n_heads rows of head_dim values becomes
+/// bf16(rms_norm(row, w)), the squares and the division in double.
+inline void head_norm(float* v, int n_heads, int head_dim, const float* w, double eps) {
+    for (int h = 0; h < n_heads; ++h) {
+        float* row = v + (size_t) h * (size_t) head_dim;
+        double sum = 0.0;
+        for (int d = 0; d < head_dim; ++d) sum += (double) row[d] * (double) row[d];
+        const double s = std::sqrt(sum / (double) head_dim + eps);
+        for (int d = 0; d < head_dim; ++d) row[d] = bf16_round((double) row[d] / s * (double) w[d]);
+    }
+}
+
+/// ErgoReference.rope at one position, applied in place to n_heads rows of head_dim values: pair i (values 2i, 2i+1)
+/// turns by pos * theta^(-2i / head_dim), cos and sin taken in double and rounded to float as the reference's, the
+/// rotation in double and rounded to BF16: out[2i] = x[2i] cos - x[2i+1] sin, out[2i+1] = x[2i+1] cos + x[2i] sin.
+inline void rope(float* v, int n_heads, int head_dim, int pos, double theta) {
+    for (int i = 0; i < head_dim / 2; ++i) {
+        const double inv = 1.0 / std::pow(theta, (double) (2 * i) / (double) head_dim);
+        const double c = (double) (float) std::cos((double) pos * inv), s = (double) (float) std::sin((double) pos * inv);
+        for (int h = 0; h < n_heads; ++h) {
+            float* p = v + (size_t) h * (size_t) head_dim + (size_t) (2 * i);
+            const double a = p[0], b = p[1];
+            p[0] = bf16_round(a * c - b * s);
+            p[1] = bf16_round(b * c + a * s);
+        }
+    }
+}
+
+/// The weights and geometry of one attention branch (ErgoReference.attention), host memory: qkv
+/// [(n_heads + 2 n_kv) head_dim rows x hidden] and wo [hidden rows x n_heads head_dim] BF16, q_norm and k_norm
+/// [head_dim]. window > 0 is a sliding window, window <= 0 global attention; rope turns RoPE on, independently of
+/// window (Ergo sets both on its local layers and neither on its global ones).
+struct AttnWeights {
+    int hidden = 0, n_heads = 0, n_kv = 0, head_dim = 0, window = 0;
+    bool rope = false;   // RoPE on q and the new k row (Ergo: the local layers)
+    double eps = 1e-6, theta = 10000.0;
+    const uint16_t* qkv = nullptr;
+    const float* q_norm = nullptr;
+    const float* k_norm = nullptr;
+    const uint16_t* wo = nullptr;
+};
+
+/// One decode step of ErgoReference.attention at position pos: qkv = bf16(qkv @ x); q and k head-normed; RoPE when
+/// a.rope; k and v stored at row pos of the caches ([n_pos x n_kv x head_dim], rows 0..pos-1 already filled);
+/// attention_decode over rows 0..pos; out = bf16(wo @ attention).
+inline void attention_branch(const AttnWeights& a, const float* x, float* k_cache, float* v_cache, int pos,
+                             float* out) {
+    const int nq = a.n_heads * a.head_dim, nk = a.n_kv * a.head_dim;
+    std::vector<double> acc((size_t) (nq + 2 * nk > a.hidden ? nq + 2 * nk : a.hidden));
+    std::vector<float> q((size_t) nq), att((size_t) nq);
+    bf16_matvec(a.qkv, nq + 2 * nk, a.hidden, x, acc.data());
+    float* kr = k_cache + (size_t) pos * (size_t) nk;
+    float* vr = v_cache + (size_t) pos * (size_t) nk;
+    for (int i = 0; i < nq; ++i) q[(size_t) i] = bf16_round(acc[(size_t) i]);
+    for (int i = 0; i < nk; ++i) kr[i] = bf16_round(acc[(size_t) (nq + i)]);
+    for (int i = 0; i < nk; ++i) vr[i] = bf16_round(acc[(size_t) (nq + nk + i)]);
+    head_norm(q.data(), a.n_heads, a.head_dim, a.q_norm, a.eps);
+    head_norm(kr, a.n_kv, a.head_dim, a.k_norm, a.eps);
+    if (a.rope) {
+        rope(q.data(), a.n_heads, a.head_dim, pos, a.theta);
+        rope(kr, a.n_kv, a.head_dim, pos, a.theta);
+    }
+    attention_decode(AttnShape{a.n_heads, a.n_kv, a.head_dim, pos + 1, a.window, 1.0 / std::sqrt((double) a.head_dim)},
+                     q.data(), k_cache, v_cache, att.data());
+    bf16_matvec(a.wo, a.hidden, nq, att.data(), acc.data());
+    for (int j = 0; j < a.hidden; ++j) out[j] = bf16_round(acc[(size_t) j]);
+}
+
+/// ErgoReference.forward's dense feed-forward (layer 0): out = bf16(down @ relu^2(bf16(up @ x))), up
+/// [dense_ff rows x hidden] and down [hidden rows x dense_ff] BF16, the dot products in double.
+inline void dense_ffn(const uint16_t* up, const uint16_t* down, int hidden, int dense_ff, const float* x, float* out) {
+    std::vector<double> acc((size_t) (dense_ff > hidden ? dense_ff : hidden));
+    std::vector<float> y((size_t) dense_ff);
+    bf16_matvec(up, dense_ff, hidden, x, acc.data());
+    for (int i = 0; i < dense_ff; ++i) y[(size_t) i] = relu2(bf16_round(acc[(size_t) i]));
+    bf16_matvec(down, hidden, dense_ff, y.data(), acc.data());
+    for (int j = 0; j < hidden; ++j) out[j] = bf16_round(acc[(size_t) j]);
+}
+
 }  // namespace basalt::models::ergo::ref
