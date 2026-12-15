@@ -382,6 +382,42 @@ class TestCheckpointErgo(unittest.TestCase):
                                                    "ffn_down.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight")),
                                     f"{name} is Q8_0, which --core-q8 does not quantize")
 
+    @needs_regex
+    def test_warm_format_flag_records_the_key(self):
+        """--warm-format NAME records moe.warm_format NAME in the pack; with no flag the key is absent (no warm tier)."""
+        rng = np.random.default_rng(44)
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td) / "ckpt"
+            _, ref, _ = make_mini_checkpoint(root, rng)
+            out = pathlib.Path(td) / "mini-ergo-warm.basalt"
+            proc = run_convert(root, out, "--warm-format", "q3a-g32-fp8")
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            meta = self.check_pack(out, ref, core_q8=False)
+            self.assertEqual(meta["gguf_kv"].get("moe.warm_format"), "q3a-g32-fp8")
+            self.assertIn("runs without a warm tier until a warm copy is written", proc.stdout)
+            plain = pathlib.Path(td) / "mini-ergo-plain.basalt"
+            proc = run_convert(root, plain)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("warm_format", proc.stdout)
+            self.assertNotIn("moe.warm_format", json.loads(ModelFile(str(plain)).read("meta").decode("utf-8"))["gguf_kv"])
+            bad = run_convert(root, pathlib.Path(td) / "bad.basalt", "--warm-format", "q2")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("q2a-g32-fp8", bad.stderr)
+            nowarm = pathlib.Path(td) / "mini-ergo-none.basalt"
+            proc = run_convert(root, nowarm, "--warm-format", "none")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            nowarm_kv = json.loads(ModelFile(str(nowarm)).read("meta").decode("utf-8"))["gguf_kv"]
+            self.assertEqual(nowarm_kv.get("moe.warm_format"), "none")
+            plan = run_convert(root, pathlib.Path(td) / "plan.basalt", "--dry-run", "--warm-format", "q2a-g32-fp8")
+            self.assertEqual(plan.returncode, 0, plan.stderr)
+            self.assertFalse((pathlib.Path(td) / "plan.basalt").exists())
+            self.assertIn("would record moe.warm_format=q2a-g32-fp8", plan.stdout)
+            refused = run_convert(root, pathlib.Path(td) / "refused.basalt", "--warm-format", "q2a-g32-fp8",
+                                  "--max-part-gb", "0.000001")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn("recorded moe.warm_format", refused.stdout)
+            self.assertFalse([l for l in plan.stdout.splitlines() if l.startswith("recorded ")])   # a dry run records nothing
+
     def test_core_q8_only_with_ergo(self):
         """--core-q8 on any other checkpoint is a usage error; on ergo, or unset, it passes."""
         import argparse
