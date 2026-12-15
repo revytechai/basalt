@@ -1,0 +1,230 @@
+// src/models/ergo/pack_test.cpp - Amazon Ergo (2823): open_pack on a tiny synthetic ergo pack: the tensor table, the
+// expert layout and offsets, the expert blob read back through the pack against ref::expert_forward, and every refusal.
+#include "basalt/core/model_format.hpp"
+#include "basalt/platform/file.hpp"
+#include "models/ergo/pack.hpp"
+#include "models/ergo/ref_ops.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace ergo = basalt::models::ergo;
+
+namespace {
+
+int g_fail = 0;
+
+void expect(bool ok, const std::string& what) {
+    if (!ok) {
+        ++g_fail;
+        std::fprintf(stderr, "FAIL: %s\n", what.c_str());
+    }
+}
+
+void expect_refused(bool ok, const std::string& err, const std::string& needle, const std::string& what) {
+    expect(!ok && err.find(needle) != std::string::npos, what + " (err '" + err + "', wanted '" + needle + "')");
+}
+
+// The tiny geometry: 2 layers (1 dense, 1 MoE), 4 experts, hidden 64 and expert ff 96, the shape of the golden
+// expert blob in testdata/ref_ops_blob.bin, so expert 0 of layer 1 can carry it.
+constexpr int kHidden = 64, kFf = 96, kExperts = 4, kLayers = 2;
+constexpr uint64_t kBlob = 8192;               // 6528 bytes of [up | down] rounded up to 4096
+constexpr int kBlobBytes = 6528;               // testdata/ref_ops_blob.bin
+constexpr uint64_t kTensorBytes = 256;         // every synthetic core tensor: 64 F32 values
+constexpr float kNormEps = 1e-6f;
+
+struct Spec {
+    std::map<std::string, std::string> kv;      // gguf_kv entries as JSON literals
+    std::vector<std::string> tensors;           // the tensor names written
+    std::map<std::string, std::string> entry;   // per tensor, a replacement JSON entry
+    std::string layout;                         // experts.layout text
+    uint64_t gguf_bytes = 0, experts_bytes = 0;
+};
+
+Spec base_spec() {
+    Spec s;
+    s.kv = {{"general.architecture", "\"ergo\""}, {"ergo.block_count", "2"}, {"ergo.context_length", "4096"},
+            {"ergo.embedding_length", "64"}, {"ergo.vocab_size", "32"},
+            {"ergo.attention.layer_norm_rms_epsilon", "1e-06"}, {"ergo.attention.head_count", "4"},
+            {"ergo.attention.head_count_kv", "2"}, {"ergo.attention.key_length", "16"},
+            {"ergo.attention.value_length", "16"}, {"ergo.attention.sliding_window", "8"},
+            {"ergo.attention.global_every_n_layers", "2"}, {"ergo.rope.dimension_count", "16"},
+            {"ergo.rope.freq_base", "10000.0"}, {"ergo.first_dense_blocks", "1"}, {"ergo.feed_forward_length", "64"},
+            {"ergo.expert_count", "4"}, {"ergo.expert_used_count", "2"}, {"ergo.expert_shared_count", "1"},
+            {"ergo.expert_feed_forward_length", "96"}, {"ergo.expert_shared_feed_forward_length", "64"},
+            {"ergo.expert_routed_scaling_factor", "1.4142135623730951"}};
+    ergo::HParams hp;
+    hp.n_layers = kLayers;
+    hp.n_dense = 1;
+    s.tensors = ergo::expected_tensors(hp);
+    s.layout = "# experts v6: layer gu_type d_type offset blob_bytes\n1 39 39 0 8192\n";
+    s.gguf_bytes = kTensorBytes * s.tensors.size();
+    s.experts_bytes = kBlob * kExperts;
+    return s;
+}
+
+std::string meta_json(const Spec& s) {
+    std::string m = "{\"arch\":\"ergo\",\"gguf_kv\":{";
+    const char* sep = "";
+    for (const auto& [k, v] : s.kv) {
+        m += sep + std::string("\"") + k + "\":" + v;
+        sep = ",";
+    }
+    m += "},\"tensors\":{";
+    sep = "";
+    uint64_t off = 0;
+    for (const std::string& t : s.tensors) {
+        const auto it = s.entry.find(t);
+        const std::string e = it != s.entry.end() ? it->second
+                              : "{\"type_id\":0,\"shape\":[64],\"offset\":" + std::to_string(off) + ",\"bytes\":256}";
+        m += sep + std::string("\"") + t + "\":" + e;
+        sep = ",";
+        off += kTensorBytes;
+    }
+    return m + "}}";
+}
+
+/// The .basalt container (core/model_format.hpp): a header naming each section, each section on its own alignment.
+bool write_pack(const std::string& path, const Spec& s, const std::vector<uint8_t>& experts) {
+    using namespace basalt::core;
+    const std::string meta = meta_json(s);
+    const std::vector<std::pair<std::string, std::vector<uint8_t>>> body = {
+        {"meta", {meta.begin(), meta.end()}},
+        {"gguf", std::vector<uint8_t>((size_t) s.gguf_bytes, 0)},
+        {"experts", experts},
+        {"experts.layout", {s.layout.begin(), s.layout.end()}},
+    };
+    std::vector<uint8_t> file((size_t) kHeaderBytes, 0);
+    FileHeader fh{};
+    std::memcpy(fh.magic, kModelMagic, sizeof(kModelMagic));
+    fh.version = kModelVersion;
+    fh.n_sections = (uint32_t) body.size();
+    for (size_t i = 0; i < body.size(); ++i) {
+        const uint64_t at = (file.size() + kSectionAlign - 1) / kSectionAlign * kSectionAlign;
+        file.resize((size_t) at, 0);
+        SectionEntry se{};
+        std::strncpy(se.name, body[i].first.c_str(), sizeof(se.name) - 1);
+        se.offset = at;
+        se.bytes = body[i].second.size();
+        std::memcpy(file.data() + sizeof(FileHeader) + i * sizeof(SectionEntry), &se, sizeof(se));
+        file.insert(file.end(), body[i].second.begin(), body[i].second.end());
+    }
+    file.resize((size_t) ((file.size() + kSectionAlign - 1) / kSectionAlign * kSectionAlign), 0);
+    fh.file_bytes = file.size();
+    std::memcpy(file.data(), &fh, sizeof(fh));
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(file.data()), (std::streamsize) file.size());
+    return (bool) out;
+}
+
+std::vector<uint8_t> golden_blob() {
+    std::ifstream f(ERGO_TESTDATA_DIR "/ref_ops_blob.bin", std::ios::binary);
+    std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (b.size() != (size_t) kBlobBytes) b.clear();
+    return b;
+}
+
+std::string pack_path() { return (std::filesystem::path(basalt::platform::temp_dir()) / "ergo_pack_test.basalt").string(); }
+
+/// Writes s and opens it.
+bool open_spec(const Spec& s, ergo::Pack& p, std::string& err, const std::vector<uint8_t>* experts = nullptr) {
+    const std::vector<uint8_t> zero((size_t) s.experts_bytes, 0);
+    if (!write_pack(pack_path(), s, experts ? *experts : zero)) {
+        err = "could not write the synthetic pack";
+        return false;
+    }
+    return ergo::open_pack(pack_path(), p, err);
+}
+
+void test_valid_pack() {
+    const std::vector<uint8_t> blob = golden_blob();
+    expect(!blob.empty(), "testdata/ref_ops_blob.bin reads back at 6528 bytes");
+    if (blob.empty()) return;
+    const Spec s = base_spec();
+    std::vector<uint8_t> experts((size_t) s.experts_bytes, 0);
+    std::copy(blob.begin(), blob.end(), experts.begin());   // layer 1, expert 0
+    ergo::Pack p;
+    std::string err;
+    const bool opened = open_spec(s, p, err, &experts);
+    expect(opened, "the valid pack opens: " + err);
+    if (!opened) return;
+    expect(p.hp.n_layers == kLayers && p.hp.hidden == kHidden && p.hp.expert_ff == kFf && p.hp.n_expert == kExperts,
+           "hyperparameters from gguf_kv");
+    expect(p.tensors.size() == s.tensors.size() && p.find("blk.1.ffn_gate_inp.weight") != nullptr,
+           "every tensor is found");
+    expect(!p.experts[0].present && p.experts[1].present && p.experts[1].blob_bytes == kBlob, "the expert layout");
+    expect(p.expert_offset(1, 3) == p.experts_range.offset + 3 * kBlob, "expert 3's offset");
+    // expert 0 read back through the pack's offsets equals the golden blob, so ref::expert_forward on it does too
+    std::vector<uint8_t> got((size_t) kBlobBytes);
+    std::ifstream f(pack_path(), std::ios::binary);
+    f.seekg((std::streamoff) p.expert_offset(1, 0));
+    f.read(reinterpret_cast<char*>(got.data()), (std::streamsize) got.size());
+    expect(got == blob, "expert 0 reads back byte for byte");
+    std::vector<float> x((size_t) kHidden), norm((size_t) kHidden, 1.0f), a((size_t) kHidden), b((size_t) kHidden);
+    for (int i = 0; i < kHidden; ++i) x[(size_t) i] = 0.03125f * (float) (i - kHidden / 2);
+    ergo::ref::expert_forward(got.data(), kHidden, kFf, x.data(), norm.data(), kNormEps, a.data());
+    ergo::ref::expert_forward(blob.data(), kHidden, kFf, x.data(), norm.data(), kNormEps, b.data());
+    expect(a == b, "ref::expert_forward on the loaded expert");
+}
+
+/// One refused variant of the valid pack.
+void refused(const std::function<void(Spec&)>& edit, const std::string& needle, const std::string& what) {
+    Spec s = base_spec();
+    edit(s);
+    ergo::Pack p;
+    std::string err;
+    expect_refused(open_spec(s, p, err), err, needle, what);
+}
+
+void test_refusals() {
+    refused([](Spec& s) { s.kv["general.architecture"] = "\"qwen4\""; }, "'ergo'", "another architecture");
+    refused([](Spec& s) { s.kv.erase("ergo.expert_count"); }, "ergo.expert_count", "a missing hyperparameter");
+    refused([](Spec& s) { s.tensors.erase(s.tensors.begin() + 5); }, "missing tensor", "a missing tensor");
+    refused([](Spec& s) { s.tensors.push_back("blk.1.ffn_up.weight"); }, "blk.1.ffn_up.weight",
+            "a tensor of a dense layer in a MoE one");
+    // forged output.weight entries (type id, shape, offset, bytes), each refused naming the tensor or the clash
+    const struct { const char* entry; const char* needle; const char* what; } forged[] = {
+        {R"({"type_id":0,"shape":[64],"offset":0,"bytes":128})", "output.weight", "bytes that do not match the shape"},
+        {R"({"type_id":39,"shape":[64],"offset":0,"bytes":34})", "output.weight", "a type a core tensor never has"},
+        {R"({"type_id":0,"shape":[64],"offset":99999999,"bytes":256})", "past the gguf section", "a tensor past its section"},
+        {R"({"type_id":0,"shape":[4294967296,4294967296,16],"offset":0,"bytes":256})", "output.weight",
+         "a shape whose size overflows"},
+        {R"({"type_id":4294967296,"shape":[64],"offset":0,"bytes":256})", "output.weight", "a type id past 255"},
+        {R"({"type_id":0,"shape":[64],"offset":0,"bytes":256})", "overlaps", "two tensors on the same bytes"},
+    };
+    for (const auto& f : forged) refused([&f](Spec& s) { s.entry["output.weight"] = f.entry; }, f.needle, f.what);
+    // experts.layout variants
+    const struct { const char* layout; const char* needle; const char* what; } layouts[] = {
+        {"1 39 39 100 8192\n", "4096-aligned", "a misaligned expert offset"},
+        {"1 39 39 0 4096\n", "expert blob", "a blob size the hyperparameters do not give"},
+        {"1 30 39 0 8192\n", "MXFP4", "non-MXFP4 experts"},
+        {"# none\n", "misses MoE layer 1", "a MoE layer with no experts"},
+        {"0 39 39 0 8192\n1 39 39 0 8192\n", "no routed experts", "experts on the dense layer"},
+        {"1 39 39 0 8192\n1 39 39 0 8192\n", "twice", "a layer listed twice in the layout"},
+        {"1 39 39 0 8192 junk\n", "malformed", "trailing junk on a layout line"},
+    };
+    for (const auto& l : layouts) refused([&l](Spec& s) { s.layout = l.layout; }, l.needle, l.what);
+    refused([](Spec& s) { s.experts_bytes = kBlob * 2; }, "past the experts section", "a short experts section");
+}
+
+}  // namespace
+
+int main() {
+    test_valid_pack();
+    test_refusals();
+    std::error_code ec;
+    std::filesystem::remove(pack_path(), ec);
+    if (g_fail) {
+        std::printf("ergo_pack_test: %d failures\n", g_fail);
+        return 1;
+    }
+    std::printf("ergo_pack_test: all ok\n");
+    return 0;
+}
