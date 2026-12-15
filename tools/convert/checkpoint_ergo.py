@@ -51,6 +51,7 @@ import checkpoint_gemma4 as G4          # its SentencePiece-style tokenizer read
 import checkpoint_qwen35 as Q
 import model_sections as S
 import pack_build as P
+import warm_format as WF               # --warm-format: the moe.warm_format key
 from checkpoint_ernie55 import _pread_bytes, mxfp4_dequant  # noqa: F401
 from checkpoint_experts import mxfp4_rows  # noqa: E402
 from size_pass import check_part_limit, print_size_plan  # noqa: E402
@@ -577,6 +578,7 @@ def size_plan(plan, experts) -> list[tuple[str, int]]:
 
 def build(a, Job, fingerprint, die) -> None:
     out = pathlib.Path(a.out)
+    warm = getattr(a, "warm_format", None)              # --warm-format NAME, or None
     if out.exists() and not a.force and not a.dry_run:   # first, before the checkpoint scan (a dry run writes nothing)
         die(f"{out} exists (use --force to overwrite)")
     try:
@@ -585,6 +587,7 @@ def build(a, Job, fingerprint, die) -> None:
         experts = Experts(ck)
         name = a.name or "Amazon Ergo MXFP4"
         kv = model_kv(ck, name)
+        WF.apply_warm_format(kv, warm)   # the warm-tier choice, when one was asked for
     except S.ConvertError as e:
         die(str(e))
     sizes = size_plan(plan, experts)   # the size pass, before anything is written
@@ -594,6 +597,8 @@ def build(a, Job, fingerprint, die) -> None:
     if refusal:
         die(refusal)
     if a.dry_run:
+        if note := WF.recorded_note(warm, dry_run=True):
+            print(note, flush=True)
         return
 
     def body(job):
@@ -607,3 +612,5 @@ def build(a, Job, fingerprint, die) -> None:
 
     job = P.write_staged_pack(out, a.force, Job, die, body)
     print(S.done_line(job, out, time.time() - job.t0), flush=True)
+    if note := WF.recorded_note(warm):   # only once the pack is in place
+        print(note, flush=True)

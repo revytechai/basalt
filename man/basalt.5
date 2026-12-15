@@ -102,7 +102,10 @@ A pack without the key has no warm tier
 .Pq Cm none
 unless the warm copy pass is asked for a format: lower precision is never
 assumed for a pack written before the key existed.
-The converter does not write this key yet.
+The converter writes it only when asked, with
+.Fl -warm-format Ar NAME
+(see
+.Xr basalt-convert 1 ) .
 How to choose:
 .Cm q2a-g32-fp8
 is the smallest;

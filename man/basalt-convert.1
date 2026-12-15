@@ -12,6 +12,7 @@
 .Op Fl -dry-run
 .Op Fl -max-part-gb Ar GB
 .Op Fl -core-q8
+.Op Fl -warm-format Ar NAME
 .Op Fl -workers Ar N
 .Op Fl -force
 .Nm python3 tools/convert/convert.py
@@ -118,6 +119,33 @@ With an Ergo
 .Fl -checkpoint :
 store the attention, shared-expert and dense-layer projections as Q8_0 instead
 of BF16.
+.It Fl -warm-format Ar NAME
+With a
+.Fl -checkpoint
+of a model whose loader reads it (Ergo today): record
+.Ar NAME
+as the pack's
+.Li moe.warm_format ,
+the warm tier's format:
+.Cm q2a-g32-fp8
+(recommended),
+.Cm q2a-g32-fp8-o0.5 ,
+.Cm q3a-g32-fp8
+or
+.Cm none .
+Any other name is refused, and so is the flag with
+.Fl -sections-from
+or with a checkpoint of any other model.
+.Cm none
+records that the pack has no warm tier, and the copy pass then refuses to
+write one; without the flag the key is left out, the engine runs with no warm
+tier (lower precision is opt-in), and the copy pass may still be asked for a
+format.
+The flag only records the choice: there is no warm tier until the copy pass
+(the step that reads a finished pack and writes its warm copy beside it) has
+run, and there is no command for that step yet; see
+.Xr basalt 5 ,
+which also tells how to choose a format.
 .It Fl -verify Ar PACK.basalt
 Read
 .Ar PACK.basalt

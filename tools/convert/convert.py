@@ -17,7 +17,7 @@
     python3 tools/convert/convert.py --checkpoint QWEN35_DIR --out MODEL.basalt [--drafter DFLASH2_DIR] [--head nvfp4] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint INKLING2_DIR --out MODEL.basalt [--dflash2 DFLASH2_DIR] [--trunk bf16] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERNIE55_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
-    python3 tools/convert/convert.py --checkpoint ERGO_DIR --out MODEL.basalt [--core-q8] [--name NAME] [--workers N] [--force]
+    python3 tools/convert/convert.py --checkpoint ERGO_DIR --out MODEL.basalt [--core-q8] [--warm-format NAME] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --sections-from BASE.basalt --exl3 DIR --out MODEL.basalt [--dense-q8-0] [--ngram-from-base] \\
         [--name NAME] [--workers N] [--force]
 
@@ -112,6 +112,12 @@ From an Amazon Ergo checkpoint (no --sections-from; tools/convert/checkpoint_erg
                      tokenizer and metadata
   --core-q8          the attention, shared-expert and dense-layer projections as Q8_0 (ggml reference rounding) instead
                      of BF16
+  --warm-format NAME the routed experts' warm-tier format, recorded as moe.warm_format: q2a-g32-fp8 (recommended),
+                     q2a-g32-fp8-o0.5, q3a-g32-fp8 or none; without it the key is absent and the engine runs with no warm
+                     tier (lower precision is opt-in) and the copy pass may still be asked for a format; none records no
+                     warm tier, and the copy pass then refuses to write one. The flag only records the choice: there is
+                     no warm tier until the copy pass (the step that reads a finished pack and writes its warm copy
+                     beside it) has run, and there is no command for that step yet; basalt(5) also tells how to choose a format.
 
 From an EXL3 checkpoint (--sections-from with --exl3)
   --exl3 DIR         an ExLlamaV3 EXL3 checkpoint of the model (config.json and the model-NNNNN-of-NNNNN shards). The
@@ -192,6 +198,7 @@ import arch as A  # noqa: E402
 import model_sections as S  # noqa: E402
 import qwen4moe_spec as Q4  # noqa: E402
 import tiktoken_tokenizer as TT  # noqa: E402
+import warm_format as WF  # noqa: E402
 from model_file import TENSOR_ALIGN, ModelFile, ModelWriter, SectionTooLarge  # noqa: E402
 from convert_job import (DryWriter, Job, MTP_LAYER_SECTIONS, die, fingerprint, mtp_lost_matrices,  # noqa: E402
                          mtp_lost_note, source_record)
@@ -569,7 +576,10 @@ def checkpoint_model_type(d: Path) -> str | None:
     cfg = d / "config.json"
     if not cfg.is_file():
         return None
-    return json.loads(cfg.read_text(encoding="utf-8")).get("model_type")
+    c = json.loads(cfg.read_text(encoding="utf-8"))
+    if not isinstance(c, dict):
+        raise ValueError(f"{cfg}: not a JSON object")
+    return c.get("model_type")
 
 
 def plan_only(build, a, die) -> None:
@@ -710,6 +720,7 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
                          "with --requant-dense-q6k, the BF16 projections; alone, a whole qwen35, inkling2, ernie55 or ergo pack")
     ap.add_argument("--dense-q8-0", action="store_true",
                     help="with --sections-from and --checkpoint or --exl3: Q8_0 projections instead of Q6_K")
+    WF.add_warm_format_argument(ap, default=None)
     ap.add_argument("--core-q8", action="store_true",
                     help="with an ergo --checkpoint: the attention, shared-expert and dense-layer projections as Q8_0 "
                          "(ggml reference rounding) instead of BF16")
@@ -745,6 +756,9 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
                          "with an ergo --checkpoint: the size pass alone (the large sections against --max-part-gb), "
                          "in seconds, which every real ergo conversion also runs first")
     a = ap.parse_args()
+    if a.warm_format is not None:   # before any branch: only a checkpoint whose loader reads the key takes it
+        model_type, given = WF.warm_format_input(a.checkpoint, a.sections_from, checkpoint_model_type)
+        WF.check_warm_format_target(a, ap, model_type, given)
     if a.max_part_gb <= 0:
         ap.error("--max-part-gb must be above 0")
     global _PART_CUT
@@ -891,9 +905,9 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
         if a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or (a.dense_q8_0 and not qwen4) \
                 or a.stream_shards:
             ap.error("--checkpoint without --sections-from takes only --out, --name, --drafter, --dflash2, --head, "
-                     "--experts-mxfp8, --mlp-nvfp4, --core-q8, --workers, --dry-run and --force (an ergo checkpoint's "
+                     "--experts-mxfp8, --mlp-nvfp4, --core-q8 (ergo only), --warm-format (%s only), --workers, --dry-run and --force (an ergo checkpoint's "
                      "--dry-run is its own size pass; a Qwen4 checkpoint also "
-                     "--dense-q8-0, --ple-q, --head-i8, --expert-stats and the --dense-i8 options)")
+                     "--dense-q8-0, --ple-q, --head-i8, --expert-stats and the --dense-i8 options)" % ", ".join(WF.WARM_FORMAT_READERS))
         if a.head_i8 and not qwen4:
             ap.error("--head-i8 goes with a Qwen4 --checkpoint")
         if a.drafter and not Path(a.drafter).is_dir():
