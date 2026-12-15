@@ -80,18 +80,18 @@ __global__ void residual_gate_kernel(const float* __restrict__ branch, const flo
 /// ref::route's pick: the larger value, the lower expert among equals.  An incumbent that is no expert at all
 /// (0x7fffffff, the reference's `best < 0`) loses to any expert, so a thread's first untaken expert is a candidate
 /// whatever its value and a pick never comes back empty.
-// An empty candidate never beats an expert, even one whose value is -inf (below the -FLT_MAX it carries).
-__device__ __forceinline__ bool better(float a, int ia, float b, int ib) {
+// An empty candidate never beats an expert, even one whose value is -inf (below the -DBL_MAX it carries).
+__device__ __forceinline__ bool better(double a, int ia, double b, int ib) {
     if (ia == 0x7fffffff) return false;
     if (ib == 0x7fffffff) return true;
     return a > b || (a == b && ia < ib);
 }
 
 // The warp's best (value, expert), the same pair in every lane.
-__device__ __forceinline__ void warp_best(float& v, int& i) {
+__device__ __forceinline__ void warp_best(double& v, int& i) {
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
-        const float ov = __shfl_xor_sync(0xffffffffu, v, o);
+        const double ov = __shfl_xor_sync(0xffffffffu, v, o);
         const int oi = __shfl_xor_sync(0xffffffffu, i, o);
         if (better(ov, oi, v, i)) {
             v = ov;
@@ -108,20 +108,20 @@ __global__ void __launch_bounds__(kThreads) router_topk_kernel(const float* __re
                                                                float* __restrict__ weight) {
     const int t = blockIdx.x;
     const int tid = threadIdx.x;
-    extern __shared__ float smem[];
-    float* score = smem;                                                // [n_expert] sigmoid(logit), kept for the weights
-    float* sel = smem + n_expert;                                       // [n_expert] score + bias, what the pick ranks
-    unsigned char* taken = reinterpret_cast<unsigned char*>(sel + n_expert);   // [n_expert] picked already
-    __shared__ float red_v[kWarps];
+    extern __shared__ double smem_d[];
+    double* sel = smem_d;   // [n_expert] score + bias in double, what the pick ranks, as ref::route ranks it
+    float* score = reinterpret_cast<float*>(sel + n_expert);   // [n_expert] sigmoid(logit), kept for the weights
+    unsigned char* taken = reinterpret_cast<unsigned char*>(score + n_expert);   // [n_expert] picked already
+    __shared__ double red_v[kWarps];
     __shared__ int red_i[kWarps];
     __shared__ int picked[kMaxTopK];
     __shared__ float total;
 
     const float* row = logits + (size_t) t * (size_t) n_expert;
     for (int e = tid; e < n_expert; e += kThreads) {
-        const float s = 1.0f / (1.0f + expf(-row[e]));
-        score[e] = s;
-        sel[e] = s + bias[e];
+        const double s = 1.0 / (1.0 + exp(-(double) row[e]));   // the sigmoid and the sum in double, as ref::route
+        score[e] = (float) s;
+        sel[e] = s + (double) bias[e];
         taken[e] = 0;
     }
     if (tid == 0) total = 0.0f;
@@ -130,7 +130,7 @@ __global__ void __launch_bounds__(kThreads) router_topk_kernel(const float* __re
     // picks <= n_expert, so an untaken expert is left at every step: the scan of the reference, a pick at a time.
     const int picks = top_k < n_expert ? top_k : n_expert;
     for (int k = 0; k < picks; ++k) {
-        float bv = -FLT_MAX;
+        double bv = -DBL_MAX;
         int bi = 0x7fffffff;
         for (int e = tid; e < n_expert; e += kThreads)
             if (!taken[e] && better(sel[e], e, bv, bi)) {
@@ -144,7 +144,7 @@ __global__ void __launch_bounds__(kThreads) router_topk_kernel(const float* __re
         }
         __syncthreads();
         if (tid == 0) {
-            float v = -FLT_MAX;
+            double v = -DBL_MAX;
             int id = 0x7fffffff;
             for (int w = 0; w < kWarps; ++w)
                 if (better(red_v[w], red_i[w], v, id)) {
@@ -239,7 +239,7 @@ cudaError_t router_topk_launch(const float* logits, const float* bias, int n_tok
     if (!logits || !bias || !idx || !weight || n_tokens <= 0 || n_expert <= 0 || top_k <= 0 ||
         n_expert > kMaxExperts || top_k > kMaxTopK)
         return cudaErrorInvalidValue;
-    const size_t smem = (size_t) n_expert * (2 * sizeof(float) + sizeof(unsigned char));
+    const size_t smem = (size_t) n_expert * (sizeof(double) + sizeof(float) + sizeof(unsigned char));
     router_topk_kernel<<<(unsigned) n_tokens, kThreads, smem, stream>>>(logits, bias, n_expert, top_k, scaling, idx,
                                                                         weight);
     return cudaGetLastError();

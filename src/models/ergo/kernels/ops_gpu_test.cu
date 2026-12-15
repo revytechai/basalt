@@ -201,6 +201,33 @@ void test_route() {
     check_route(logits, b, kTokens, kExperts, kTop, std::sqrt(8.0f), "route");
 }
 
+/// A near-tie only double precision separates: equal logits (score 0.5) and biases 0.25 and the next float above it.
+/// In double the second sum is larger, so ref::route picks expert 1 first; a float sum rounds both to 0.75 and the
+/// tie rule would pick expert 0.  The kernel must rank as the reference does.
+void test_route_near_tie() {
+    constexpr int kExperts = 4, kTop = 2;
+    const std::vector<float> logits((size_t) kExperts, 0.0f);
+    const std::vector<float> bias = {0.25f, std::nextafter(0.25f, 1.0f), -1.0f, -1.0f};
+    check_route(logits, bias, 1, kExperts, kTop, std::sqrt(8.0f), "route near tie");
+}
+
+/// Random fine-grained logits (no grid) with pairs of experts whose biases make their pick values differ by only a few
+/// double ulps, at the largest geometry the launcher takes (1024 experts, top 32): the dynamic shared memory at its
+/// largest, and the double sigmoid's ranking against ref::route away from exactly representable scores.
+void test_route_fine() {
+    constexpr int kTokens = 3, kExperts = 1024, kTop = 32;
+    const float kNudge = std::ldexp(1.0f, -40);   // kept by a double sum near 1, lost by a float one
+    std::mt19937 gen(kSeed);
+    std::uniform_real_distribution<float> logit(-4.0f, 4.0f);
+    std::vector<float> logits((size_t) kTokens * kExperts), b((size_t) kExperts, 0.0f);
+    for (float& v : logits) v = logit(gen);
+    for (int e = 1; e < kExperts; e += 2) {   // each odd expert copies its even neighbour's logit, nudged by kNudge
+        for (int t = 0; t < kTokens; ++t) logits[(size_t) t * kExperts + e] = logits[(size_t) t * kExperts + e - 1];
+        b[(size_t) e] = kNudge;
+    }
+    check_route(logits, b, kTokens, kExperts, kTop, std::sqrt(8.0f), "route fine");
+}
+
 void test_route_ties() {
     // Three experts with the same logit and a zero bias: the pick goes to the lower index, in pick order, before the
     // next-highest score (index 6, logit 0.75).
@@ -352,6 +379,8 @@ int main() {
     test_route_ties();
     test_route_short();
     test_route_neg_inf();
+    test_route_near_tie();
+    test_route_fine();
     test_expert_forward();
     test_null_refusals();
     test_geometry_refusals();
