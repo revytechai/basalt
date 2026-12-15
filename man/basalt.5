@@ -137,16 +137,36 @@ whole blocks exactly (16 up-projection rows or 32 down-projection rows per block
 as Ergo's do); otherwise it prints a notice and writes no key.
 A pack without the key is served by whole experts only.
 .El
+.Sh SOURCE-PACK IDENTITY
+A warm copy or a warm-restart snapshot is only good for the exact model files it
+was made from: an updated model can keep every name and shape and change every
+weight.
+Both therefore carry the identity of the pack they were made from, a SHA-256
+over the text
+.Ql basalt-pack-identity v1
+and a newline, then each section sorted by name (a 32-bit name length, the
+name, and the section's SHA-256 as the section table records it), then the
+64-bit size of all the pack's files, the 64-bit cache block size, and the warm
+format's name (a 32-bit length and the name).
+Integers are little-endian.
+A pack name or id alone is not enough.
+The identity is only as true as the section table, which the converter writes
+from the bytes it writes; a pack edited in place without its table is not
+caught, so re-convert instead.
+A pack whose table records no SHA-256 for a section has no identity: no warm
+copy is written for it and no snapshot is restored on it.
 .Sh WARM RESTART SNAPSHOT
 On a clean shutdown the expert cache can save its state beside the pack, so the
 next start reloads the blocks that were in memory instead of starting empty.
 The file is little-endian:
 .Bl -tag -width Ds
-.It Header, 48 bytes
+.It Header, 72 bytes
 the 8-byte magic
-.Ql ERGOSNP2 ,
-a 32-bit version (2), the 64-bit pack id, the 64-bit block size, the 64-bit
-cache clock, the 32-bit decay setting, and the 64-bit number of records.
+.Ql ERGOSNP3 ,
+a 32-bit version (3), the 32-byte source-pack identity (see
+.Sx SOURCE-PACK IDENTITY ) ,
+the 64-bit block size, the 64-bit cache clock, the 32-bit decay setting, and
+the 64-bit number of records.
 .It Records, 25 bytes each
 one per tracked block: the 64-bit block key, the 64-bit use count (a double),
 the 64-bit last use, and a 1-byte tier.
@@ -164,8 +184,17 @@ A file larger than 256 MiB is refused.
 .Pp
 On start the snapshot is refused, and the cache starts cold, when it is
 missing, truncated or damaged, has another magic or version, fails its
-checksum, or was taken on another pack, with another decay setting or with
-another block size.
+checksum, carries no source-pack identity, was taken on another pack (another
+identity: other model files, even with the same names and shapes), with
+another decay setting or with another block size.
+An older
+.Ql ERGOSNP2
+snapshot has no identity and is always refused, and one written by a newer
+build is refused with that reason.
+The identity covers the warm format and block size too, so changing
+.Ql moe.warm_format
+makes the next start cold once.
+A snapshot is never written without an identity.
 The reader returns the reason as an error message, and the caller starts the
 cache cold.
 .Pp
@@ -185,10 +214,12 @@ A pack whose key is
 .Cm none
 has no warm copy.
 The file starts with a 4 KiB text header whose first line is
-.Ql basalt-warm v1 ,
+.Ql basalt-warm v2 ,
 followed by
 .Li format
 (the format name),
+.Li source_identity
+(the source-pack identity as 64 hex digits),
 .Li moe_layers ,
 .Li experts ,
 .Li source_bytes ,
@@ -219,6 +250,14 @@ naming the layer, expert and row.
 The copy is written through a
 .Pa .tmp
 file and renamed, so a failed run leaves no partial copy.
+.Pp
+When the engine loads one (it does not serve Ergo yet), a warm copy is used only when its header, source identity included,
+is the one this pack would get and its size is the header plus every slot.
+Otherwise the engine runs with no warm tier and logs why (missing, not a warm
+copy, an older copy without an identity, another format, built from other
+model files, another layout, truncated); where a rebuild can work it says the
+copy must be rebuilt from this pack, and for a pack with no identity it says
+to re-convert the pack first.
 .Pp
 The first 2-bit copy format
 .Pq Ql basalt-ergo-q2 v1 ,

@@ -31,7 +31,9 @@ void expect(bool ok, const std::string& what) {
     }
 }
 
-constexpr uint64_t kPack = 0x5eedf00dull;
+/// Two source-pack identities (any 32 non-zero bytes): the pack the snapshots are taken on, and other model files.
+const basalt::moe::PackIdentity kPack = basalt::moe::sha256(reinterpret_cast<const uint8_t*>("ergo pack"), 9);
+const basalt::moe::PackIdentity kOtherPack = basalt::moe::sha256(reinterpret_cast<const uint8_t*>("ergo other"), 10);
 
 /// A name of this run's own (two runs sharing a temp dir don't race on one file).
 std::string snap_path() {
@@ -87,7 +89,7 @@ void test_round_trip() {
     expect(!temp_left(), "no temp file left behind");
     ergo::CacheSnapshot r;
     expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3}, r, err), "snapshot reads back: " + err);
-    expect(r.pack_id == kPack && r.block_bytes == ergo::kCacheBlockBytes && r.clock == s.clock && r.decay_every == 3 &&
+    expect(r.identity == kPack && r.block_bytes == ergo::kCacheBlockBytes && r.clock == s.clock && r.decay_every == 3 &&
                same_blocks(r.blocks, s.blocks) && !r.blocks.empty(),
            "the snapshot round-trips every field");
     ergo::BlockLfu b({2, 2, 3});
@@ -123,7 +125,7 @@ void put_bytes(const std::string& p, const std::vector<uint8_t>& b) {
 /// Ergo's fixed block size, as the reader does for the wanted one.
 void test_default_block_size_round_trip() {
     ergo::CacheSnapshot s;
-    s.pack_id = kPack;
+    s.identity = kPack;
     s.decay_every = 3;
     std::string err;
     expect(ergo::write_cache_snapshot(snap_path(), s, err), "a hand-built snapshot writes: " + err);
@@ -185,7 +187,7 @@ void test_refusals() {
         const bool ok = ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err);
         expect(!ok && err.find(needle) != std::string::npos && out.clock == 4242, what + " (err '" + err + "')");
     };
-    expect(!ergo::read_cache_snapshot(snap_path(), {kPack + 1, 3}, out, err) && err.find("another pack") != std::string::npos &&
+    expect(!ergo::read_cache_snapshot(snap_path(), {kOtherPack, 3}, out, err) && err.find("another source identity") != std::string::npos &&
                out.clock == 4242,
            "a snapshot of another pack is refused");
     ergo::write_cache_snapshot(snap_path(), good, err);   // the block-size cases are test_block_size_match
@@ -479,8 +481,8 @@ void test_restore() {
     expect(ergo::write_cache_snapshot(snap_path(), ergo::take_snapshot(big, kPack), err), "snapshot writes: " + err);
     const std::vector<ergo::BlockState> before = warm.export_state();
     reload = {42};
-    expect(!ergo::restore_cache_snapshot(snap_path(), kPack + 1, warm, reload, err) && reload.empty() &&
-               same_blocks(warm.export_state(), before) && err.find("another pack") != std::string::npos,
+    expect(!ergo::restore_cache_snapshot(snap_path(), kOtherPack, warm, reload, err) && reload.empty() &&
+               same_blocks(warm.export_state(), before) && err.find("another source identity") != std::string::npos,
            "a refused snapshot leaves a warm, pinned cache untouched and the list empty (err '" + err + "')");
 }
 
@@ -544,13 +546,107 @@ void test_encode_size() {
     const std::vector<uint8_t> b = ergo::detail::encode(s);
     uint32_t version = 0;
     std::memcpy(&version, b.data() + ergo::detail::kSnapVersionAt, sizeof version);
-    expect(std::memcmp(b.data(), "ERGOSNP2", 8) == 0 && version == 2 && ergo::kSnapshotVersion == 2,
-           "the magic and the version field name the same format (ERGOSNP2, version 2)");
+    expect(std::memcmp(b.data(), "ERGOSNP3", 8) == 0 && version == 3 && ergo::kSnapshotVersion == 3,
+           "the magic and the version field name the same format (ERGOSNP3, version 3: with the source-pack identity)");
+}
+
+/// The source-pack identity: an old ERGOSNP2 snapshot (no identity), a snapshot whose identity is unset and a pack
+/// with no identity all start cold, as does a snapshot taken on other model files.
+void test_snapshot_identity() {
+    std::string err;
+    ergo::CacheSnapshot out;
+    out.clock = 77;
+    expect(ergo::write_cache_snapshot(snap_path(), take(warmed()), err), "identity: writes: " + err);
+    std::vector<uint8_t> b;
+    {
+        std::ifstream f(snap_path(), std::ios::binary);
+        b.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    std::vector<uint8_t> old = b;   // what an ERGOSNP2 file starts with
+    old[7] = '2';
+    {
+        std::ofstream o(snap_path(), std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(old.data()), (std::streamsize) old.size());
+    }
+    expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err) && err.find("older snapshot") != std::string::npos &&
+               out.clock == 77,
+           "identity: an old ERGOSNP2 snapshot is refused, starting cold (err '" + err + "')");
+    {
+        // a real ERGOSNP2 shape: its header (this one's without the 32-byte identity, 8-byte pack id instead), no records, checksum
+        std::vector<uint8_t> v2(basalt::moe::detail::kSnapHeaderBytes - sizeof(basalt::moe::PackIdentity) + sizeof(uint64_t) +
+                                    basalt::moe::detail::kSnapSumBytes,
+                                0);
+        std::memcpy(v2.data(), "ERGOSNP2", 8);
+        std::ofstream o(snap_path(), std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(v2.data()), (std::streamsize) v2.size());
+    }
+    expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err) && err.find("older snapshot") != std::string::npos,
+           "identity: a 56-byte ERGOSNP2 file is refused as an older snapshot, not as truncated (err '" + err + "')");
+    {
+        std::ofstream o(snap_path(), std::ios::binary | std::ios::trunc);
+        o << std::string(200, 'z');
+    }
+    expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err) && err.find("older") == std::string::npos &&
+               err.find("not this model's snapshot") != std::string::npos,
+           "identity: an unrelated file is not called an older snapshot (err '" + err + "')");
+    for (const char* v : {"ERGOSNP4", "ERGOSNP9"}) {
+        std::vector<uint8_t> nw = b;
+        std::memcpy(nw.data(), v, 8);
+        std::ofstream o(snap_path(), std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(nw.data()), (std::streamsize) nw.size());
+        o.close();
+        expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err) && err.find("newer build") != std::string::npos &&
+                   err.find("older") == std::string::npos,
+               std::string("identity: ") + v + " is called newer, not older (err '" + err + "')");
+    }
+    {
+        std::vector<uint8_t> v9 = b;   // the right magic, version field 9, checksum made good
+        const uint32_t nine = 9;
+        std::memcpy(v9.data() + basalt::moe::detail::kSnapVersionAt, &nine, sizeof nine);
+        const uint64_t sum = basalt::moe::detail::fnv1a64(v9.data(), v9.size() - basalt::moe::detail::kSnapSumBytes);
+        std::memcpy(v9.data() + v9.size() - basalt::moe::detail::kSnapSumBytes, &sum, sizeof sum);
+        std::ofstream o(snap_path(), std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(v9.data()), (std::streamsize) v9.size());
+    }
+    expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err) && err.find("newer build") != std::string::npos &&
+               err.find("starting cold") != std::string::npos,
+           "identity: a version field of 9 says newer build, starting cold (err '" + err + "')");
+    {
+        std::ofstream o(snap_path(), std::ios::binary | std::ios::trunc);
+        o << "ERG";
+    }
+    expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err) && err.find("truncated") != std::string::npos,
+           "identity: a 3-byte file is truncated (err '" + err + "')");
+    ergo::CacheSnapshot unset = take(warmed());
+    unset.identity.fill(0);
+    expect(!ergo::write_cache_snapshot(snap_path(), unset, err) && err.find("no recorded section digests") != std::string::npos &&
+               err.find("re-convert") != std::string::npos,
+           "identity: an unset-identity snapshot is never written (err '" + err + "')");
+    {
+        std::vector<uint8_t> z = b;   // a file with a zeroed identity (bytes 12..43), its checksum made good again
+        const size_t at = basalt::moe::detail::kSnapVersionAt + sizeof(uint32_t);
+        std::fill(z.begin() + (std::ptrdiff_t) at, z.begin() + (std::ptrdiff_t) (at + sizeof(basalt::moe::PackIdentity)), uint8_t(0));
+        const uint64_t sum = basalt::moe::detail::fnv1a64(z.data(), z.size() - 8);
+        std::memcpy(z.data() + z.size() - 8, &sum, 8);
+        std::ofstream o(snap_path(), std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(z.data()), (std::streamsize) z.size());
+    }
+    expect(!ergo::read_cache_snapshot(snap_path(), {kPack, 3}, out, err) && err.find("no source-pack identity") != std::string::npos,
+           "identity: a snapshot with no identity is refused (err '" + err + "')");
+    expect(ergo::write_cache_snapshot(snap_path(), take(warmed()), err), "identity: rewrites: " + err);
+    expect(!ergo::read_cache_snapshot(snap_path(), {basalt::moe::PackIdentity{}, 3}, out, err) &&
+               err.find("this pack has no source identity") != std::string::npos &&
+               err.find("re-convert") != std::string::npos,
+           "identity: a pack with no identity never restores a snapshot (err '" + err + "')");
+    expect(!ergo::read_cache_snapshot(snap_path(), {kOtherPack, 3}, out, err) && err.find("pack files, block size or warm format changed") != std::string::npos &&
+               err.find("next clean shutdown") != std::string::npos,
+           "identity: a snapshot from other model files starts cold (err '" + err + "')");
 }
 
 }  // namespace
 
 int main() {
+    test_snapshot_identity();
     test_default_block_size_round_trip();
     test_round_trip();
     test_refusals();

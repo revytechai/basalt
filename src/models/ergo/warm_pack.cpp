@@ -2,6 +2,7 @@
 #include "models/ergo/warm_pack.hpp"
 
 #include "basalt/platform/file.hpp"
+#include "moe/pack_identity_file.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -146,10 +147,15 @@ uint64_t warm_copy_offset(const Pack& p, moe::WarmFormat f, int64_t l, int64_t e
     return kWarmCopyHeaderBytes + ((uint64_t) moe_index(p, l) * (uint64_t) p.hp.n_expert + (uint64_t) e) * slot;
 }
 
-std::string warm_copy_header(const Pack& p, moe::WarmFormat f) {
+bool source_identity(const Pack& p, moe::WarmFormat f, moe::PackIdentity& out, std::string& err) {
+    return moe::pack_identity_of(p.file, kCacheBlockBytes, moe::warm_format_name(f), out, err);
+}
+
+std::string warm_copy_header(const Pack& p, moe::WarmFormat f, const moe::PackIdentity& id) {
     const WarmCopyLayout c = warm_copy_layout(p.hp, f);
-    if (c.slot_bytes == 0) return {};
-    std::string h = "basalt-warm v1\nformat " + std::string(moe::warm_format_name(f)) + "\nmoe_layers " +
+    if (c.slot_bytes == 0 || moe::is_unset(id)) return {};
+    std::string h = std::string(kWarmMagicPrefix) + std::to_string(kWarmVersion) + "\nformat " + std::string(moe::warm_format_name(f)) + "\nsource_identity " +
+                    moe::identity_hex(id) + "\nmoe_layers " +
                     std::to_string(moe_index(p, (int64_t) p.experts.size())) + "\nexperts " +
                     std::to_string(p.hp.n_expert) + "\nsource_bytes " + std::to_string(c.source_bytes) +
                     "\nwarm_bytes " + std::to_string(c.warm_bytes) + "\nup_row_bytes " + std::to_string(c.up_row_bytes) +
@@ -222,8 +228,13 @@ bool write_warm_copy(const Pack& p, const std::string& out_path, moe::WarmFormat
                   "converter that pads experts differently, re-convert it with this build's converter";
         return false;
     }
-    const std::string header = warm_copy_header(p, f);
-    if (header.empty()) {   // defensive: a magic line and nine short fields cannot reach 4 KiB today
+    moe::PackIdentity id{};
+    if (!source_identity(p, f, id, why)) {
+        err = "warm copy: " + why + "; a warm copy is only written for a pack whose identity is known";
+        return false;
+    }
+    const std::string header = warm_copy_header(p, f, id);
+    if (header.empty()) {   // defensive: a magic line and ten short fields cannot reach 4 KiB today
         err = "warm copy: the header does not fit in " + std::to_string(kWarmCopyHeaderBytes) + " bytes";
         return false;
     }
@@ -259,6 +270,111 @@ bool write_warm_copy(const Pack& p, const std::string& out_path, moe::WarmFormat
     std::error_code ec;
     if (!ok) std::filesystem::remove(tmp, ec);
     return ok;
+}
+
+namespace {
+/// The value of "key value" line key in header text, or empty.
+std::string header_value(const std::string& text, const std::string& key) {
+    const std::string k = "\n" + key + " ";
+    const size_t at = text.find(k);
+    if (at == std::string::npos) return {};
+    const size_t from = at + k.size(), to = text.find('\n', from);
+    return text.substr(from, to == std::string::npos ? std::string::npos : to - from);
+}
+
+/// The first kWarmCopyHeaderBytes of the file at path into got, and the size of that same open file (not a lookup of
+/// path again, which a replaced file could answer); false when it cannot be read.
+bool read_warm_header(const std::string& path, std::string& got, uint64_t& size) {
+    const int fd = platform::open_fd_utf8(path);
+    if (fd < 0) return false;
+    got.assign(kWarmCopyHeaderBytes, '\0');
+    const bool ok = platform::pread_all(fd, got.data(), got.size(), 0) && platform::fd_size(fd, size);
+    platform::close_fd(fd);
+    return ok;
+}
+
+/// The version on got's first line ("basalt-warm v<decimal>\n") into v; false when that line is not a warm copy magic.
+bool warm_version(const std::string& got, unsigned& v) {
+    constexpr size_t kMaxWarmVersionDigits = 6;   // keeps v far from unsigned overflow; a longer number is not a warm copy
+    const size_t n = sizeof kWarmMagicPrefix - 1;
+    if (got.compare(0, n, kWarmMagicPrefix) != 0) return false;
+    size_t i = n;
+    v = 0;
+    while (i < got.size() && i < n + kMaxWarmVersionDigits && got[i] >= '0' && got[i] <= '9') v = v * 10 + (unsigned) (got[i++] - '0');
+    return i > n && i < got.size() && got[i] == '\n';
+}
+
+/// Why the header got (of a file of size bytes) is not want, or empty when it is; checked in the order a user can
+/// act on: not a warm copy, another version, an incomplete header, another format, other model files, another
+/// layout, the size.
+std::string header_mismatch(const std::string& got, const std::string& want, moe::WarmFormat f, uint64_t size,
+                            uint64_t want_size, bool& newer) {
+    unsigned v = 0;   // parsed once: the reason and the advice (newer: do not rebuild from this build) agree
+    if (!warm_version(got, v)) return "not a basalt warm copy";
+    newer = v > kWarmVersion;
+    if (newer) return "written by a newer build (warm copy version " + std::to_string(v) + ")";
+    if (v < kWarmVersion) return "an older copy without a source identity";
+    const std::string have_fmt = header_value(got, "format"), have_id = header_value(got, "source_identity");
+    if (have_fmt.empty() || have_id.empty()) return "a basalt warm copy with an incomplete header (damaged)";
+    if (have_fmt != moe::warm_format_name(f))
+        return "written in format " + have_fmt + ", not this pack's " + moe::warm_format_name(f);
+    const std::string want_id = header_value(want, "source_identity");
+    if (have_id != want_id)
+        return "built from other model files (source identity " + have_id.substr(0, 16) + "..., this pack " +
+               want_id.substr(0, 16) + "...)";
+    if (got != want) return "another layout than this pack's";
+    if (size != want_size)
+        return std::to_string(size) + " bytes, not " + std::to_string(want_size) + " (truncated or damaged)";
+    return {};
+}
+}  // namespace
+
+bool warm_copy_matches(const Pack& p, const std::string& path, moe::WarmFormat f, std::string& why) {
+    why.clear();
+    const std::string rebuild = "; running with no warm tier; rebuild the warm copy from this pack (see WARM COPY in "
+                                "basalt(5))";
+    moe::PackIdentity id{};
+    std::string err;
+    if (!source_identity(p, f, id, err)) {
+        why = "warm copy " + path + ": " + err + "; running with no warm tier; re-convert the pack, then build the warm copy";
+        return false;
+    }
+    const std::string want = warm_copy_header(p, f, id);
+    if (want.empty()) {
+        why = "warm copy " + path + ": this pack has no warm layout; running with no warm tier";
+        return false;
+    }
+    std::string got;
+    uint64_t size = 0;
+    if (!read_warm_header(path, got, size)) {
+        std::error_code ec;
+        why = "warm copy " + path + ": " +
+              (std::filesystem::exists(path, ec) ? "unreadable or shorter than its header (damaged)" : "missing") + rebuild;
+        return false;
+    }
+    const uint64_t slots = (uint64_t) moe_index(p, (int64_t) p.experts.size()) * (uint64_t) p.hp.n_expert;
+    bool newer = false;   // a newer build's copy: rebuilding it from this older build would overwrite it
+    const std::string bad =
+        header_mismatch(got, want, f, size, kWarmCopyHeaderBytes + slots * warm_copy_layout(p.hp, f).slot_bytes, newer);
+    if (!bad.empty()) {
+        why = "warm copy " + path + ": " + bad +
+              (newer ? "; running with no warm tier; run the newer build, or remove the copy and rebuild it" : rebuild);
+        return false;
+    }
+    return true;
+}
+
+moe::WarmFormat open_warm_tier(const Pack& p, const std::string& path, const char* requested, std::string& log) {
+    log.clear();
+    moe::WarmFormat f = moe::WarmFormat::None;
+    std::string err;
+    if (!resolve_warm_format(p, requested, f, err)) {
+        log = err + "; running with no warm tier";
+        return moe::WarmFormat::None;
+    }
+    if (f == moe::WarmFormat::None) return f;
+    if (!warm_copy_matches(p, path, f, log)) return moe::WarmFormat::None;
+    return f;
 }
 
 }  // namespace basalt::models::ergo
