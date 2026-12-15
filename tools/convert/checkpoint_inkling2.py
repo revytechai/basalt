@@ -42,6 +42,26 @@ sys.path.insert(0, str(HERE.parent))
 from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import TENSOR_ALIGN, Stream  # noqa: E402
 
+# literals the module repeats (SonarQube S1192)
+ATTENTION_HEAD_COUNT = "attention.head_count"
+ATTENTION_HEAD_COUNT_KV = "attention.head_count_kv"
+ATTENTION_KEY_LENGTH = "attention.key_length"
+ATTENTION_LAYER_NORM_RMS_EPSILON = "attention.layer_norm_rms_epsilon"
+ATTN_K_WEIGHT = "attn_k.weight"
+ATTN_NORM_WEIGHT = "attn_norm.weight"
+ATTN_OUTPUT_WEIGHT = "attn_output.weight"
+ATTN_Q_WEIGHT = "attn_q.weight"
+ATTN_V_WEIGHT = "attn_v.weight"
+DSPARK = "dspark."
+FC_WEIGHT = "fc.weight"
+FFN_DOWN_WEIGHT = "ffn_down.weight"
+FFN_UP_WEIGHT = "ffn_up.weight"
+MTP_SAFETENSORS = "mtp.safetensors"
+NORM_WEIGHT = "norm.weight"
+SELF_ATTN_K_PROJ_WEIGHT = "self_attn.k_proj.weight"
+SELF_ATTN_Q_PROJ_WEIGHT = "self_attn.q_proj.weight"
+SELF_ATTN_V_PROJ_WEIGHT = "self_attn.v_proj.weight"
+
 ARCH = "inkling2"
 TYPE_ID = {"F32": 0, "Q8_0": 8, "BF16": 30, "NVFP4": 40, "MXFP8": 46}
 Q8_0 = 8
@@ -59,13 +79,13 @@ INKLING2_HF_SPLIT = (r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}
 #   transforms: id; conv ([C, 1, K] -> [C, K], tap K-1 the current token); flip (a [K, C] table whose row 0 weighs the
 #   current token -> [C, K] in the conv order)
 LAYER = {
-    "attn.wq_du.weight": ("attn_q.weight", "Q8", "id"),
-    "attn.wk_dv.weight": ("attn_k.weight", "Q8", "id"),
-    "attn.wv_dv.weight": ("attn_v.weight", "Q8", "id"),
+    "attn.wq_du.weight": (ATTN_Q_WEIGHT, "Q8", "id"),
+    "attn.wk_dv.weight": (ATTN_K_WEIGHT, "Q8", "id"),
+    "attn.wv_dv.weight": (ATTN_V_WEIGHT, "Q8", "id"),
     "attn.wr_du.weight": ("attn_rel.weight", "Q8", "id"),
     "attn.gate_attn.weight": ("attn_gate.weight", "Q8", "id"),
     "attn.attn_sink_proj.weight": ("attn_sink.weight", "Q8", "id"),
-    "attn.wo_ud.weight": ("attn_output.weight", "Q8", "id"),
+    "attn.wo_ud.weight": (ATTN_OUTPUT_WEIGHT, "Q8", "id"),
     "attn.q_l2_clip.scale": ("attn_q_clip.weight", "F32", "id"),
     "attn.rel_l2_clip.scale": ("attn_rel_clip.weight", "F32", "id"),
     "attn.rel_logits_proj.proj": ("attn_rel_bias.weight", "F32", "id"),
@@ -75,7 +95,7 @@ LAYER = {
     "attn.v_sconv.static_w": ("attn_v_conv.weight", "F32", "flip"),
     "attn.k_sconv.weight_proj": ("attn_k_conv_proj.weight", "Q8", "id"),
     "attn.v_sconv.weight_proj": ("attn_v_conv_proj.weight", "Q8", "id"),
-    "attn_norm.weight": ("attn_norm.weight", "F32", "id"),
+    ATTN_NORM_WEIGHT: (ATTN_NORM_WEIGHT, "F32", "id"),
     "q_input_norm.weight": ("attn_q_inp_norm.weight", "F32", "id"),
     "k_input_norm.weight": ("attn_k_inp_norm.weight", "F32", "id"),
     "v_input_norm.weight": ("attn_v_inp_norm.weight", "F32", "id"),
@@ -108,26 +128,26 @@ GLOBAL = {
     "model.llm.attn_res.output_query": ("output_res_query.weight", "F32", "id"),
 }
 DRAFTER_LAYER = {
-    "input_layernorm.weight": ("attn_norm.weight", "F32"),
+    "input_layernorm.weight": (ATTN_NORM_WEIGHT, "F32"),
     "post_attention_layernorm.weight": ("post_attention_norm.weight", "F32"),
     "dflare_norm.weight": ("dflare_norm.weight", "F32"),
-    "self_attn.q_proj.weight": ("attn_q.weight", "BF16"),
-    "self_attn.k_proj.weight": ("attn_k.weight", "BF16"),
-    "self_attn.v_proj.weight": ("attn_v.weight", "BF16"),
-    "self_attn.o_proj.weight": ("attn_output.weight", "BF16"),
+    SELF_ATTN_Q_PROJ_WEIGHT: (ATTN_Q_WEIGHT, "BF16"),
+    SELF_ATTN_K_PROJ_WEIGHT: (ATTN_K_WEIGHT, "BF16"),
+    SELF_ATTN_V_PROJ_WEIGHT: (ATTN_V_WEIGHT, "BF16"),
+    "self_attn.o_proj.weight": (ATTN_OUTPUT_WEIGHT, "BF16"),
     "self_attn.k_proj_ctx.weight": ("attn_k_ctx.weight", "BF16"),
     "self_attn.v_proj_ctx.weight": ("attn_v_ctx.weight", "BF16"),
     "self_attn.q_norm.weight": ("attn_q_norm.weight", "F32"),
     "self_attn.k_norm.weight": ("attn_k_norm.weight", "F32"),
     "self_attn.k_norm_ctx.weight": ("attn_k_ctx_norm.weight", "F32"),
     "mlp.gate_proj.weight": ("ffn_gate.weight", "BF16"),
-    "mlp.up_proj.weight": ("ffn_up.weight", "BF16"),
-    "mlp.down_proj.weight": ("ffn_down.weight", "BF16"),
+    "mlp.up_proj.weight": (FFN_UP_WEIGHT, "BF16"),
+    "mlp.down_proj.weight": (FFN_DOWN_WEIGHT, "BF16"),
 }
 DRAFTER_GLOBAL = {
     "fuse_weight": ("fuse_weight", "F32"),
     "mask_embed": ("mask_embed", "F32"),
-    "norm.weight": ("norm.weight", "F32"),
+    NORM_WEIGHT: (NORM_WEIGHT, "F32"),
     "markov_head.markov_w1.weight": ("markov.w1.weight", "BF16"),
     "markov_head.rnn_proj.weight": ("markov.rnn.weight", "BF16"),
     "markov_head.rnn_proj.bias": ("markov.rnn.bias", "F32"),
@@ -136,26 +156,26 @@ DRAFTER_GLOBAL = {
     "markov_head.dflare_norm.weight": ("markov.dflare_norm.weight", "F32"),
 }
 DFLASH2_LAYER = {
-    "input_layernorm.weight": ("attn_norm.weight", "F32"),
+    "input_layernorm.weight": (ATTN_NORM_WEIGHT, "F32"),
     "post_attention_layernorm.weight": ("post_attention_norm.weight", "F32"),
-    "self_attn.q_proj.weight": ("attn_q.weight", "Q8"),
-    "self_attn.k_proj.weight": ("attn_k.weight", "Q8"),
-    "self_attn.v_proj.weight": ("attn_v.weight", "Q8"),
-    "self_attn.o_proj.weight": ("attn_output.weight", "Q8"),
+    SELF_ATTN_Q_PROJ_WEIGHT: (ATTN_Q_WEIGHT, "Q8"),
+    SELF_ATTN_K_PROJ_WEIGHT: (ATTN_K_WEIGHT, "Q8"),
+    SELF_ATTN_V_PROJ_WEIGHT: (ATTN_V_WEIGHT, "Q8"),
+    "self_attn.o_proj.weight": (ATTN_OUTPUT_WEIGHT, "Q8"),
     "self_attn.q_norm.weight": ("attn_q_norm.weight", "F32"),
     "self_attn.k_norm.weight": ("attn_k_norm.weight", "F32"),
     "mlp.gate_proj.weight": ("ffn_gate.weight", "Q8"),
-    "mlp.up_proj.weight": ("ffn_up.weight", "Q8"),
-    "mlp.down_proj.weight": ("ffn_down.weight", "Q8"),
+    "mlp.up_proj.weight": (FFN_UP_WEIGHT, "Q8"),
+    "mlp.down_proj.weight": (FFN_DOWN_WEIGHT, "Q8"),
     "attention_conv.base_kernel": ("attn_conv.base", "F32"),
     "attention_conv.kernel_projection.weight": ("attn_conv.weight", "Q8"),
     "mlp_conv.base_kernel": ("ffn_conv.base", "F32"),
     "mlp_conv.kernel_projection.weight": ("ffn_conv.weight", "Q8"),
 }
 DFLASH2_GLOBAL = {
-    "fc.weight": ("fc.weight", "Q8"),
+    FC_WEIGHT: (FC_WEIGHT, "Q8"),
     "hidden_norm.weight": ("hidden_norm.weight", "F32"),
-    "norm.weight": ("norm.weight", "F32"),
+    NORM_WEIGHT: (NORM_WEIGHT, "F32"),
     "candidate_selector.hidden_projection.weight": ("selector.hidden.weight", "BF16"),
     "candidate_selector.predecessor_codebook": ("selector.pred", "BF16"),
     "candidate_selector.successor_codebook": ("selector.succ", "BF16"),
@@ -164,12 +184,12 @@ VISION_BLOCK = {
     "ln_1.weight": ("ln1.weight", "F32"), "ln_1.bias": ("ln1.bias", "F32"),
     "ln_2.weight": ("ln2.weight", "F32"), "ln_2.bias": ("ln2.bias", "F32"),
     "ls_1.gamma": ("ls1.weight", "F32"), "ls_2.gamma": ("ls2.weight", "F32"),
-    "self_attn.q_proj.weight": ("attn_q.weight", "BF16"), "self_attn.q_proj.bias": ("attn_q.bias", "F32"),
-    "self_attn.k_proj.weight": ("attn_k.weight", "BF16"), "self_attn.k_proj.bias": ("attn_k.bias", "F32"),
-    "self_attn.v_proj.weight": ("attn_v.weight", "BF16"), "self_attn.v_proj.bias": ("attn_v.bias", "F32"),
+    SELF_ATTN_Q_PROJ_WEIGHT: (ATTN_Q_WEIGHT, "BF16"), "self_attn.q_proj.bias": ("attn_q.bias", "F32"),
+    SELF_ATTN_K_PROJ_WEIGHT: (ATTN_K_WEIGHT, "BF16"), "self_attn.k_proj.bias": ("attn_k.bias", "F32"),
+    SELF_ATTN_V_PROJ_WEIGHT: (ATTN_V_WEIGHT, "BF16"), "self_attn.v_proj.bias": ("attn_v.bias", "F32"),
     "self_attn.out_proj.weight": ("attn_out.weight", "BF16"), "self_attn.out_proj.bias": ("attn_out.bias", "F32"),
-    "mlp.c_fc.weight": ("ffn_up.weight", "BF16"), "mlp.c_fc.bias": ("ffn_up.bias", "F32"),
-    "mlp.c_proj.weight": ("ffn_down.weight", "BF16"), "mlp.c_proj.bias": ("ffn_down.bias", "F32"),
+    "mlp.c_fc.weight": (FFN_UP_WEIGHT, "BF16"), "mlp.c_fc.bias": ("ffn_up.bias", "F32"),
+    "mlp.c_proj.weight": (FFN_DOWN_WEIGHT, "BF16"), "mlp.c_proj.bias": ("ffn_down.bias", "F32"),
 }
 VISION_GLOBAL = {
     "model.visual.backbone.embeddings.class_embedding": ("v.class_embd", "F32"),
@@ -393,7 +413,7 @@ class Plan:
                 rule = DRAFTER_LAYER.get(m.group(2)) if m else DRAFTER_GLOBAL.get(k[len("mtp."):])
                 if rule is None:
                     raise S.ConvertError(f"mtp.safetensors: {k[len('mtp.'):]} has no counterpart")
-                gname = "dspark." + (f"blk.{m.group(1)}.{rule[0]}" if m else rule[0])
+                gname = DSPARK + (f"blk.{m.group(1)}.{rule[0]}" if m else rule[0])
                 how = "vocab" if k == "mtp.markov_head.markov_w1.weight" else "id"
                 ne = [shape[1], self.n_vocab] if how == "vocab" else list(reversed(shape))
                 self._add(gname, rule[1], k, how, ne, dt)
@@ -416,7 +436,7 @@ class Plan:
             for key, rule in LAYER.items():
                 if key.startswith("controllers.") and not core:
                     continue
-                if key in ("attn_norm.weight", "attn.k_sconv.weight", "attn.v_sconv.weight") and full:
+                if key in (ATTN_NORM_WEIGHT, "attn.k_sconv.weight", "attn.v_sconv.weight") and full:
                     continue
                 if (key.startswith(("q_input_norm", "k_input_norm", "v_input_norm")) or key.endswith(("static_w", "weight_proj"))) \
                         and not full:
@@ -431,7 +451,7 @@ class Plan:
         mc = None if self.skip_dspark else (self.ck.config.get("mtp_config") or {})
         if mc:
             n = int(mc["num_hidden_layers"])
-            dneed = ["dspark." + r[0] for r in DRAFTER_GLOBAL.values()]
+            dneed = [DSPARK + r[0] for r in DRAFTER_GLOBAL.values()]
             dneed += [f"dspark.blk.{l}.{r[0]}" for l in range(n) for r in DRAFTER_LAYER.values()]
             dmissing = [x for x in dneed if x not in self.tensors]
             if dmissing:
@@ -541,7 +561,7 @@ class Dflash2:
                 raise S.ConvertError(f"{self.dir}: drafter tensor {k} has no counterpart")
             if dt != "BF16":
                 raise S.ConvertError(f"{k} is {dt}, expected BF16")
-            if k == "fc.weight" and shape != [H, H * len(targets)]:
+            if k == FC_WEIGHT and shape != [H, H * len(targets)]:
                 raise S.ConvertError(f"{self.dir}: fc.weight is {shape}, expected {[H, H * len(targets)]}")
             how = "vocab" if k in ("candidate_selector.predecessor_codebook", "candidate_selector.successor_codebook") else "id"
             if how == "vocab" and shape[0] < self.n_vocab:
@@ -575,12 +595,12 @@ class Dflash2:
             D + "selector_top_k": int(dc["selector_top_k"]),
             D + "logit_softcap": C.f32(0.0 if cap is None else cap),
             D + "sliding_window": int(c["sliding_window"]),
-            D + "attention.head_count": int(c["num_attention_heads"]),
-            D + "attention.head_count_kv": int(c["num_key_value_heads"]),
-            D + "attention.key_length": int(c["head_dim"]),
+            D + ATTENTION_HEAD_COUNT: int(c["num_attention_heads"]),
+            D + ATTENTION_HEAD_COUNT_KV: int(c["num_key_value_heads"]),
+            D + ATTENTION_KEY_LENGTH: int(c["head_dim"]),
             D + "feed_forward_length": int(c["intermediate_size"]),
             D + "rope.freq_base": C.f32(theta),
-            D + "attention.layer_norm_rms_epsilon": C.f32(c["rms_norm_eps"]),
+            D + ATTENTION_LAYER_NORM_RMS_EPSILON: C.f32(c["rms_norm_eps"]),
         }
 
     def values(self, name) -> np.ndarray:
@@ -646,10 +666,10 @@ def model_kv(ck: C.Checkpoint, name: str | None, dflash2: Dflash2 | None = None)
         A + "context_length": int(tc["model_max_length"]),
         A + "embedding_length": int(tc["hidden_size"]),
         A + "vocab_size": int(tc["vocab_size"]),
-        A + "attention.head_count": int(tc["num_attention_heads"]),
-        A + "attention.head_count_kv": int(tc["num_key_value_heads"]),
-        A + "attention.key_length": int(tc["head_dim"]),
-        A + "attention.layer_norm_rms_epsilon": C.f32(tc["rms_norm_eps"]),
+        A + ATTENTION_HEAD_COUNT: int(tc["num_attention_heads"]),
+        A + ATTENTION_HEAD_COUNT_KV: int(tc["num_key_value_heads"]),
+        A + ATTENTION_KEY_LENGTH: int(tc["head_dim"]),
+        A + ATTENTION_LAYER_NORM_RMS_EPSILON: C.f32(tc["rms_norm_eps"]),
         A + "attention.sliding_window": int(tc["sliding_window_size"]),
         A + "attention.sliding_window_pattern": [l in local for l in range(n_layers)],
         A + "attention.relative_length": int(tc["d_rel"]),
@@ -679,19 +699,19 @@ def model_kv(ck: C.Checkpoint, name: str | None, dflash2: Dflash2 | None = None)
     if dflash2 is not None:
         kv.update(dflash2.kv())
     elif mc:
-        D = A + "dspark."
+        D = A + DSPARK
         kv.update({
             D + "block_count": int(mc["num_hidden_layers"]),
             D + "block_size": int(mc["block_size"]),
             D + "target_layers": [int(x) for x in mc["target_layer_ids"]],
             D + "sliding_window_pattern": [l in set(mc["local_layer_ids"]) for l in range(int(mc["num_hidden_layers"]))],
             D + "sliding_window": int(mc["sliding_window_size"]),
-            D + "attention.head_count": int(mc["num_attention_heads"]),
-            D + "attention.head_count_kv": int(mc["num_key_value_heads"]),
-            D + "attention.key_length": int(mc["head_dim"]),
+            D + ATTENTION_HEAD_COUNT: int(mc["num_attention_heads"]),
+            D + ATTENTION_HEAD_COUNT_KV: int(mc["num_key_value_heads"]),
+            D + ATTENTION_KEY_LENGTH: int(mc["head_dim"]),
             D + "feed_forward_length": int(mc["intermediate_size"]),
             D + "rope.freq_base": C.f32(mc["rope_theta"]),
-            D + "attention.layer_norm_rms_epsilon": C.f32(mc["rms_norm_eps"]),
+            D + ATTENTION_LAYER_NORM_RMS_EPSILON: C.f32(mc["rms_norm_eps"]),
             D + "markov_rank": int(mc["markov_rank"]),
         })
         if mc.get("markov_head_type") != "rnn_hidden" or mc.get("q_bias") or mc.get("o_bias"):
@@ -757,7 +777,7 @@ def build(a, Job, fingerprint, die) -> None:
     trunk_bf16 = bool(getattr(a, "trunk_bf16", False))
     set_trunk_bf16(trunk_bf16)
     try:
-        ck = C.Checkpoint(a.checkpoint, side={"mtp.safetensors": "mtp."})
+        ck = C.Checkpoint(a.checkpoint, side={MTP_SAFETENSORS: "mtp."})
         dflash2 = Dflash2(dflash2_dir, ck) if dflash2_dir else None
         plan = Plan(ck, skip_dspark=dflash2 is not None)
         experts = Experts(ck)
@@ -785,7 +805,7 @@ def build(a, Job, fingerprint, die) -> None:
             tens = P.tensor_entries(every, names, offs)
             lic = kv.get("general.license", "")
             mx = [l for l, kind, _, _, _ in experts.layers if kind == "mxfp8"]
-            src_files = [p for p in ck.files if not (dflash2 and p.name == "mtp.safetensors")] + (dflash2.files if dflash2 else [])
+            src_files = [p for p in ck.files if not (dflash2 and p.name == MTP_SAFETENSORS)] + (dflash2.files if dflash2 else [])
             meta = {
                 "format": "basalt", "version": 2, "name": name, "arch": ARCH,
                 "converter": {"tool": "tools/convert/convert.py"},
@@ -795,7 +815,7 @@ def build(a, Job, fingerprint, die) -> None:
                 "license": {"name": LICENSE.get(lic, lic)},
                 "hf_config": ck.config,
                 "vision": {"projector": "inkling2v", "source": "the checkpoint's BF16 vision tower"},
-                "dspark": {"source": "mtp.safetensors", "form": "BF16 and F32 as stored"} if (not dflash2 and ck.config.get("mtp_config")) else None,
+                "dspark": {"source": MTP_SAFETENSORS, "form": "BF16 and F32 as stored"} if (not dflash2 and ck.config.get("mtp_config")) else None,
                 **({"dflash2": {"source": pathlib.Path(dflash2_dir).name, "files": P.source_records(dflash2.files, fingerprint),
                                 "form": "projections Q8_0 from BF16, norms and conv base kernels F32, selector BF16 (padded vocabulary rows dropped)"}}
                    if dflash2 else {}),

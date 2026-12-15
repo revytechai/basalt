@@ -50,6 +50,24 @@ sys.path.insert(0, str(HERE.parent))
 from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import TENSOR_ALIGN  # noqa: E402
 
+# literals the module repeats (SonarQube S1192)
+ATTN_Q_NORM_WEIGHT = "attn_q_norm.weight"
+ATTN_Q_WEIGHT = "attn_q.weight"
+EMBED_TOKENS_WEIGHT = "embed_tokens.weight"
+FFN_DOWN_WEIGHT = "ffn_down.weight"
+FFN_GATE_WEIGHT = "ffn_gate.weight"
+FFN_UP_WEIGHT = "ffn_up.weight"
+GENERATION_CONFIG_JSON = "generation_config.json"
+INPUT_LAYERNORM_WEIGHT = "input_layernorm.weight"
+MLP_DOWN_PROJ_WEIGHT = "mlp.down_proj.weight"
+MLP_GATE_PROJ_WEIGHT = "mlp.gate_proj.weight"
+MLP_UP_PROJ_WEIGHT = "mlp.up_proj.weight"
+PATCH_EMBEDDER_INPUT_PROJ_WEIGHT = "patch_embedder.input_proj.weight"
+POST_ATTENTION_LAYERNORM_WEIGHT = "post_attention_layernorm.weight"
+POST_FEEDFORWARD_LAYERNORM_WEIGHT = "post_feedforward_layernorm.weight"
+PRE_FEEDFORWARD_LAYERNORM_WEIGHT = "pre_feedforward_layernorm.weight"
+SELF_ATTN_Q_NORM_WEIGHT = "self_attn.q_norm.weight"
+
 ARCH = "gemma4"
 TYPE_ID = {"F32": 0, "BF16": 30, "NVFP4": 40, "F8_E4M3": 44, "NVFP4_PLANES": 45}
 NVFP4 = 40
@@ -113,10 +131,10 @@ class Plan:
         self.kev = bool(tc.get("attention_k_eq_v"))
         self.tensors: dict[str, Tensor] = {}
         P = TEXT
-        self._f32("token_embd.weight", P + "embed_tokens.weight", [self.h, self.n_vocab], form="BF16")
-        self.tensors["output.weight"] = Tensor("output.weight", "F8_E4M3", P + "embed_tokens.weight", "rows",
+        self._f32("token_embd.weight", P + EMBED_TOKENS_WEIGHT, [self.h, self.n_vocab], form="BF16")
+        self.tensors["output.weight"] = Tensor("output.weight", "F8_E4M3", P + EMBED_TOKENS_WEIGHT, "rows",
                                                [self.h, self.n_vocab])
-        self.tensors["output.scale"] = Tensor("output.scale", "F32", P + "embed_tokens.weight", "row_scales",
+        self.tensors["output.scale"] = Tensor("output.scale", "F32", P + EMBED_TOKENS_WEIGHT, "row_scales",
                                               [self.n_vocab])
         self._f32("output_norm.weight", P + "norm.weight", [self.h])
         for l in range(self.n_layers):
@@ -126,27 +144,27 @@ class Plan:
             nq = int(tc["num_attention_heads"])
             L = f"{P}layers.{l}."
             b = f"blk.{l}."
-            self._f32(b + "attn_norm.weight", L + "input_layernorm.weight", [self.h])
-            self._f8(b + "attn_q.weight", L + "self_attn.q_proj.weight", [self.h, nq * hd])
+            self._f32(b + "attn_norm.weight", L + INPUT_LAYERNORM_WEIGHT, [self.h])
+            self._f8(b + ATTN_Q_WEIGHT, L + "self_attn.q_proj.weight", [self.h, nq * hd])
             self._f8(b + "attn_k.weight", L + "self_attn.k_proj.weight", [self.h, nkv * hd])
             if not (full and self.kev):
                 self._f8(b + "attn_v.weight", L + "self_attn.v_proj.weight", [self.h, nkv * hd])
             elif L + "self_attn.v_proj.weight" in ck.t:
                 raise S.ConvertError(f"layer {l}: attention_k_eq_v with a v_proj")
             self._f8(b + "attn_output.weight", L + "self_attn.o_proj.weight", [nq * hd, self.h])
-            self._f32(b + "attn_q_norm.weight", L + "self_attn.q_norm.weight", [hd])
+            self._f32(b + ATTN_Q_NORM_WEIGHT, L + SELF_ATTN_Q_NORM_WEIGHT, [hd])
             self._f32(b + "attn_k_norm.weight", L + "self_attn.k_norm.weight", [hd])
-            self._f32(b + "post_attention_norm.weight", L + "post_attention_layernorm.weight", [self.h])
-            self._f32(b + "ffn_norm.weight", L + "pre_feedforward_layernorm.weight", [self.h])
+            self._f32(b + "post_attention_norm.weight", L + POST_ATTENTION_LAYERNORM_WEIGHT, [self.h])
+            self._f32(b + "ffn_norm.weight", L + PRE_FEEDFORWARD_LAYERNORM_WEIGHT, [self.h])
             if mlp_nvfp4:
-                self._fp4(b + "ffn_gate.weight", L + "mlp.gate_proj.weight", [self.h, self.ff])
-                self._fp4(b + "ffn_up.weight", L + "mlp.up_proj.weight", [self.h, self.ff])
-                self._fp4(b + "ffn_down.weight", L + "mlp.down_proj.weight", [self.ff, self.h])
+                self._fp4(b + FFN_GATE_WEIGHT, L + MLP_GATE_PROJ_WEIGHT, [self.h, self.ff])
+                self._fp4(b + FFN_UP_WEIGHT, L + MLP_UP_PROJ_WEIGHT, [self.h, self.ff])
+                self._fp4(b + FFN_DOWN_WEIGHT, L + MLP_DOWN_PROJ_WEIGHT, [self.ff, self.h])
             else:
-                self._f8(b + "ffn_gate.weight", L + "mlp.gate_proj.weight", [self.h, self.ff_pad], pad_rows=self.ff)
-                self._f8(b + "ffn_up.weight", L + "mlp.up_proj.weight", [self.h, self.ff_pad], pad_rows=self.ff)
-                self._f8(b + "ffn_down.weight", L + "mlp.down_proj.weight", [self.ff_pad, self.h], pad_cols=self.ff)
-            self._f32(b + "post_ffw_norm.weight", L + "post_feedforward_layernorm.weight", [self.h])
+                self._f8(b + FFN_GATE_WEIGHT, L + MLP_GATE_PROJ_WEIGHT, [self.h, self.ff_pad], pad_rows=self.ff)
+                self._f8(b + FFN_UP_WEIGHT, L + MLP_UP_PROJ_WEIGHT, [self.h, self.ff_pad], pad_rows=self.ff)
+                self._f8(b + FFN_DOWN_WEIGHT, L + MLP_DOWN_PROJ_WEIGHT, [self.ff_pad, self.h], pad_cols=self.ff)
+            self._f32(b + "post_ffw_norm.weight", L + POST_FEEDFORWARD_LAYERNORM_WEIGHT, [self.h])
             self._f32(b + "layer_scalar", L + "layer_scalar", [1])
             if self.moe:
                 self._f32(b + "post_ffw_norm_1.weight", L + "post_feedforward_layernorm_1.weight", [self.h])
@@ -180,7 +198,7 @@ class Plan:
         self.d_h, self.d_ff, self.d_kinds = h, ff, list(tc["layer_types"])
         A = "assistant."
         self._f32(A + "output_norm.weight", ASSIST + "norm.weight", [h], ck=dr)
-        self._f8(A + "head.weight", "lm_head.weight" if "lm_head.weight" in dr.t else ASSIST + "embed_tokens.weight",
+        self._f8(A + "head.weight", "lm_head.weight" if "lm_head.weight" in dr.t else ASSIST + EMBED_TOKENS_WEIGHT,
                  [h, self.n_vocab], ck=dr, per_row=True)
         self._f8(A + "pre_proj.weight", "pre_projection.weight", [2 * self.h, h], ck=dr)
         self._f8(A + "post_proj.weight", "post_projection.weight", [h, self.h], ck=dr)
@@ -188,17 +206,17 @@ class Plan:
             hd = int(tc["global_head_dim"] if kind == "full_attention" else tc["head_dim"])
             L = f"{ASSIST}layers.{l}."
             b = f"{A}blk.{l}."
-            self._f32(b + "attn_norm.weight", L + "input_layernorm.weight", [h], ck=dr)
-            self._f8(b + "attn_q.weight", L + "self_attn.q_proj.weight", [h, nq * hd], ck=dr)
+            self._f32(b + "attn_norm.weight", L + INPUT_LAYERNORM_WEIGHT, [h], ck=dr)
+            self._f8(b + ATTN_Q_WEIGHT, L + "self_attn.q_proj.weight", [h, nq * hd], ck=dr)
             self._f8(b + "attn_output.weight", L + "self_attn.o_proj.weight", [nq * hd, h], ck=dr)
-            self._f32(b + "attn_q_norm.weight", L + "self_attn.q_norm.weight", [hd], ck=dr)
-            self._f32(b + "post_attention_norm.weight", L + "post_attention_layernorm.weight", [h], ck=dr)
-            self._f32(b + "ffn_norm.weight", L + "pre_feedforward_layernorm.weight", [h], ck=dr)
+            self._f32(b + ATTN_Q_NORM_WEIGHT, L + SELF_ATTN_Q_NORM_WEIGHT, [hd], ck=dr)
+            self._f32(b + "post_attention_norm.weight", L + POST_ATTENTION_LAYERNORM_WEIGHT, [h], ck=dr)
+            self._f32(b + "ffn_norm.weight", L + PRE_FEEDFORWARD_LAYERNORM_WEIGHT, [h], ck=dr)
             f = int(tc["intermediate_size"])
-            self._f8(b + "ffn_gate.weight", L + "mlp.gate_proj.weight", [h, ff], ck=dr, pad_rows=f)
-            self._f8(b + "ffn_up.weight", L + "mlp.up_proj.weight", [h, ff], ck=dr, pad_rows=f)
-            self._f8(b + "ffn_down.weight", L + "mlp.down_proj.weight", [ff, h], ck=dr, pad_cols=f)
-            self._f32(b + "post_ffw_norm.weight", L + "post_feedforward_layernorm.weight", [h], ck=dr)
+            self._f8(b + FFN_GATE_WEIGHT, L + MLP_GATE_PROJ_WEIGHT, [h, ff], ck=dr, pad_rows=f)
+            self._f8(b + FFN_UP_WEIGHT, L + MLP_UP_PROJ_WEIGHT, [h, ff], ck=dr, pad_rows=f)
+            self._f8(b + FFN_DOWN_WEIGHT, L + MLP_DOWN_PROJ_WEIGHT, [ff, h], ck=dr, pad_cols=f)
+            self._f32(b + "post_ffw_norm.weight", L + POST_FEEDFORWARD_LAYERNORM_WEIGHT, [h], ck=dr)
             self._f32(b + "layer_scalar", L + "layer_scalar", [1], ck=dr)
 
     def _src(self, ck, src, ne, dtypes=("BF16", "F32")):
@@ -535,7 +553,7 @@ def model_kv(ck: C.Checkpoint, drafter: C.Checkpoint | None, name: str | None) -
     c, tc = ck.config, ck.text
     A = ARCH + "."
     d = ck.dir
-    gen = json.loads((d / "generation_config.json").read_text(encoding="utf-8")) if (d / "generation_config.json").is_file() else {}
+    gen = json.loads((d / GENERATION_CONFIG_JSON).read_text(encoding="utf-8")) if (d / GENERATION_CONFIG_JSON).is_file() else {}
     card = C.front_matter(d / "README.md")
     rope = tc["rope_parameters"]
     full_r, swa_r = rope["full_attention"], rope["sliding_attention"]
@@ -588,7 +606,7 @@ def model_kv(ck: C.Checkpoint, drafter: C.Checkpoint | None, name: str | None) -
     if drafter is not None:
         dc, dt = drafter.config, drafter.text
         D = A + "assistant."
-        gen_d = drafter.dir / "generation_config.json"
+        gen_d = drafter.dir / GENERATION_CONFIG_JSON
         n_draft = json.loads(gen_d.read_text(encoding="utf-8")).get("num_assistant_tokens", 0) if gen_d.is_file() else 0
         kv.update({
             D + "block_count": int(dt["num_hidden_layers"]),
@@ -617,19 +635,19 @@ def _bf16_value(v: float) -> float:
 VISION = "model.vision_tower."
 # checkpoint tensor after `model.vision_tower.encoder.layers.N.` -> (GGUF name after `v.blk.N.`, form)
 VISION_BLOCK = {
-    "input_layernorm.weight": ("ln1.weight", "F32"),
-    "post_attention_layernorm.weight": ("attn_post_norm.weight", "F32"),
-    "pre_feedforward_layernorm.weight": ("ln2.weight", "F32"),
-    "post_feedforward_layernorm.weight": ("ffn_post_norm.weight", "F32"),
-    "self_attn.q_norm.weight": ("attn_q_norm.weight", "F32"),
+    INPUT_LAYERNORM_WEIGHT: ("ln1.weight", "F32"),
+    POST_ATTENTION_LAYERNORM_WEIGHT: ("attn_post_norm.weight", "F32"),
+    PRE_FEEDFORWARD_LAYERNORM_WEIGHT: ("ln2.weight", "F32"),
+    POST_FEEDFORWARD_LAYERNORM_WEIGHT: ("ffn_post_norm.weight", "F32"),
+    SELF_ATTN_Q_NORM_WEIGHT: (ATTN_Q_NORM_WEIGHT, "F32"),
     "self_attn.k_norm.weight": ("attn_k_norm.weight", "F32"),
-    "self_attn.q_proj.linear.weight": ("attn_q.weight", "BF16"),
+    "self_attn.q_proj.linear.weight": (ATTN_Q_WEIGHT, "BF16"),
     "self_attn.k_proj.linear.weight": ("attn_k.weight", "BF16"),
     "self_attn.v_proj.linear.weight": ("attn_v.weight", "BF16"),
     "self_attn.o_proj.linear.weight": ("attn_out.weight", "BF16"),
-    "mlp.gate_proj.linear.weight": ("ffn_gate.weight", "BF16"),
-    "mlp.up_proj.linear.weight": ("ffn_up.weight", "BF16"),
-    "mlp.down_proj.linear.weight": ("ffn_down.weight", "BF16"),
+    "mlp.gate_proj.linear.weight": (FFN_GATE_WEIGHT, "BF16"),
+    "mlp.up_proj.linear.weight": (FFN_UP_WEIGHT, "BF16"),
+    "mlp.down_proj.linear.weight": (FFN_DOWN_WEIGHT, "BF16"),
 }
 VISION_GLOBAL = {
     VISION + "patch_embedder.position_embedding_table": ("v.position_embd.weight", "F32"),   # [2][size][hidden]: columns, then rows
@@ -640,7 +658,7 @@ VISION_GLOBAL = {
 
 
 def has_vision(ck: C.Checkpoint) -> bool:
-    return bool(ck.config.get("vision_config")) and VISION + "patch_embedder.input_proj.weight" in ck.t
+    return bool(ck.config.get("vision_config")) and VISION + PATCH_EMBEDDER_INPUT_PROJ_WEIGHT in ck.t
 
 
 def mmproj(ck: C.Checkpoint, out: pathlib.Path, name: str) -> None:
@@ -682,7 +700,7 @@ def mmproj(ck: C.Checkpoint, out: pathlib.Path, name: str) -> None:
             a = np.ascontiguousarray(x, dtype="<f4")
             w.add_raw(gname, list(reversed(a.shape)), "F32", a.tobytes())
 
-    used = {VISION + "patch_embedder.input_proj.weight", *VISION_GLOBAL}
+    used = {VISION + PATCH_EMBEDDER_INPUT_PROJ_WEIGHT, *VISION_GLOBAL}
     used |= {f"{VISION}encoder.layers.{l}.{k}" for l in range(int(vc["num_hidden_layers"])) for k in VISION_BLOCK}
     left = [k for k in ck.t if k.startswith((VISION, "model.embed_vision.")) and k not in used]
     if left:

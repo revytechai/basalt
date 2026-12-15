@@ -46,6 +46,17 @@ sys.path.insert(0, str(HERE.parent))
 from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import TENSOR_ALIGN, Stream  # noqa: E402
 
+# literals the module repeats (SonarQube S1192)
+ARRAY_F32 = "array:f32"
+A_NON_FINITE_VALUE = "a non-finite value"
+FFN_DOWN_WEIGHT = "ffn_down.weight"
+FFN_UP_WEIGHT = "ffn_up.weight"
+OUTPUT_WEIGHT = "output.weight"
+WEIGHT = ".weight"
+WEIGHT_GLOBAL_SCALE = ".weight_global_scale"
+WEIGHT_PACKED = ".weight_packed"
+WEIGHT_SCALE = ".weight_scale"
+
 ARCH = "qwen35"
 TYPE_ID = {"F32": 0, "F16": 1, "Q8_0": 8, "BF16": 30, "NVFP4": 40, "F8_E4M3": 44, "NVFP4_PLANES": 45}
 ROWS_PER_JOB = 1 << 22
@@ -77,13 +88,13 @@ LAYER = {
     "self_attn.q_norm.weight": ("attn_q_norm.weight", "F32", "norm"),
     "self_attn.k_norm.weight": ("attn_k_norm.weight", "F32", "norm"),
     "mlp.gate_proj.weight": ("ffn_gate.weight", "FP4", "id"),
-    "mlp.up_proj.weight": ("ffn_up.weight", "FP4", "id"),
-    "mlp.down_proj.weight": ("ffn_down.weight", "FP4", "id"),
+    "mlp.up_proj.weight": (FFN_UP_WEIGHT, "FP4", "id"),
+    "mlp.down_proj.weight": (FFN_DOWN_WEIGHT, "FP4", "id"),
 }
 GLOBAL = {
     "model.language_model.embed_tokens.weight": ("token_embd.weight", "BF16", "id"),
     "model.language_model.norm.weight": ("output_norm.weight", "F32", "norm"),
-    "lm_head.weight": ("output.weight", "FP4", "id"),
+    "lm_head.weight": (OUTPUT_WEIGHT, "FP4", "id"),
     "mtp.fc.weight": ("mtp.fc.weight", "Q8", "id"),
     "mtp.norm.weight": ("mtp.norm.weight", "F32", "norm"),
     "mtp.pre_fc_norm_embedding.weight": ("mtp.pre_fc_norm_embedding.weight", "F32", "norm"),
@@ -159,7 +170,7 @@ class Plan:
         for k in self.keys(ck):
             if k.startswith("model.visual.") or QUANT_SIDE.search(k):
                 continue
-            key = k[:-len("_packed")] if k.endswith(".weight_packed") else k    # compressed-tensors' NVFP4 codes
+            key = k[:-len("_packed")] if k.endswith(WEIGHT_PACKED) else k    # compressed-tensors' NVFP4 codes
             m = re.fullmatch(r"model\.language_model\.layers\.(\d+)\.(.+)", key)
             mm = re.fullmatch(r"mtp\.layers\.0\.(.+)", key)
             if m:
@@ -181,9 +192,9 @@ class Plan:
                 form = "F8"           # FP8 projections keep their codes and scale
             if form == "Q8" and packed and not mm:
                 form = "FP4"          # NVFP4 projections keep their codes and scales
-            if gname == "output.weight" and form == "FP4" and dt == "BF16":
+            if gname == OUTPUT_WEIGHT and form == "FP4" and dt == "BF16":
                 form = "FP4Q" if head == "nvfp4" else "F8Q"   # a BF16 head: rounded once to FP8 rows or NVFP4
-            elif gname == "output.weight" and head == "fp8":
+            elif gname == OUTPUT_WEIGHT and head == "fp8":
                 raise S.ConvertError(f"--head fp8 rounds a BF16 head; {k} is {dt}")
             if form == "FP4" and not packed:
                 raise S.ConvertError(f"{k} is {dt}; NVFP4 codes are U8")
@@ -211,11 +222,11 @@ class Plan:
             t = self.tensors[gname] = Tensor(gname, form, k, how, ne)
             if packed:
                 t.packed = True
-                base = key[:-len(".weight")]
-                ck.need(base + ".weight_scale", "F8_E4M3", (shape[0], cols // 16))
-                if base + ".weight_global_scale" in ck.t:
-                    ck.need(base + ".weight_global_scale", "F32", (1,))
-                    self.scales[gname] = (base + ".weight_global_scale", True)
+                base = key[:-len(WEIGHT)]
+                ck.need(base + WEIGHT_SCALE, "F8_E4M3", (shape[0], cols // 16))
+                if base + WEIGHT_GLOBAL_SCALE in ck.t:
+                    ck.need(base + WEIGHT_GLOBAL_SCALE, "F32", (1,))
+                    self.scales[gname] = (base + WEIGHT_GLOBAL_SCALE, True)
                 else:
                     ck.need(base + ".weight_scale_2", "F32", ())
                     self.scales[gname] = (base + ".weight_scale_2", False)
@@ -226,8 +237,8 @@ class Plan:
                     raise S.ConvertError(f"{k}: F8_E4M3 rows of {cols} values (the kernels read multiples of 256)")
                 self.row_scale[gname] = f8q_row_scales(_bf16_row_amax(ck.t[k][0], ck.t[k][1], shape))
             if dt == "F8_E4M3":
-                ck.need(k[:-len(".weight")] + ".weight_scale", "F32", ())
-                self.scales[gname] = (k[:-len(".weight")] + ".weight_scale", False)
+                ck.need(k[:-len(WEIGHT)] + WEIGHT_SCALE, "F32", ())
+                self.scales[gname] = (k[:-len(WEIGHT)] + WEIGHT_SCALE, False)
         if unknown:
             raise S.ConvertError("checkpoint tensors with no GGUF counterpart: " + ", ".join(unknown[:8]))
         self._check_complete(tc)
@@ -301,8 +312,8 @@ class Plan:
         t = self.tensors[name]
         rows, K = t.ne[1], t.ne[0]
         codes = self.ck.raw(t.src).reshape(rows, K // 2)
-        base = t.src[:-len(".weight_packed")] if t.src.endswith("_packed") else t.src[:-len(".weight")]
-        sc = self.ck.raw(base + ".weight_scale").reshape(rows, K // 16)
+        base = t.src[:-len(WEIGHT_PACKED)] if t.src.endswith("_packed") else t.src[:-len(WEIGHT)]
+        sc = self.ck.raw(base + WEIGHT_SCALE).reshape(rows, K // 16)
         if (sc & 0x80).any() or (sc == 0x7F).any():
             raise S.ConvertError(f"{t.src}: a UE4M3 scale with the sign bit set or NaN")
         v = np.empty((rows, K), np.float64)
@@ -326,8 +337,8 @@ class Plan:
         first = S.GDN_QK_ROWS if t.how == "vrows" else 0
         step = max(128, ROWS_PER_JOB // ne0 // 128 * 128)
         if t.form == "FP4":   # the code plane, then the scale plane in 128-row tiles
-            base = t.src[:-len(".weight_packed")] if t.src.endswith("_packed") else t.src[:-len(".weight")]
-            sp, soff = self.ck.t[base + ".weight_scale"][:2]
+            base = t.src[:-len(WEIGHT_PACKED)] if t.src.endswith("_packed") else t.src[:-len(WEIGHT)]
+            sp, soff = self.ck.t[base + WEIGHT_SCALE][:2]
             for r in range(0, ne1, step):
                 yield ("fp4c", str(p), off, ne0, ne1, r, min(step, ne1 - r), kind, first, self.V_HEADS)
             for r in range(0, ne1, step):
@@ -343,7 +354,7 @@ class Plan:
             for r in range(0, ne1, step):
                 yield ("f8q", str(p), off, ne0, r, self.row_scale[name][r:r + step])
             return
-        scale = float(self.ck.values(t.src[:-len(".weight")] + ".weight_scale")) if dt == "F8_E4M3" else None
+        scale = float(self.ck.values(t.src[:-len(WEIGHT)] + WEIGHT_SCALE)) if dt == "F8_E4M3" else None
         step = max(1, ROWS_PER_JOB // ne0)
         for r in range(0, ne1, step):
             yield ("f8" if t.form == "F8" else "q8", str(p), off, dt, scale, ne0, ne1, r, min(step, ne1 - r), kind, first, self.V_HEADS)
@@ -485,7 +496,7 @@ def _job(args):
         _, path, off, width, c0, ne0, row0, rows = args
         mm = np.memmap(path, dtype="<u2", mode="r", offset=off + row0 * width * 2, shape=(rows, width))
         x = S._bf16_to_f32(np.ascontiguousarray(mm[:, c0:c0 + ne0])).reshape(-1)
-        return S.q8_0(x) if np.isfinite(x).all() else "a non-finite value"
+        return S.q8_0(x) if np.isfinite(x).all() else A_NON_FINITE_VALUE
     if args[0] in ("fp4c", "fp4s"):   # code rows as stored (value 2i in the low nibble of byte i); scale rows into their
         # tiles (rows in 128s); both with rows / columns in the GGUF head order (whole 128-value heads move)
         op, path, off, ne0, ne1, row0, rows, kind, first, vh = args
@@ -509,14 +520,14 @@ def _job(args):
         mm = np.memmap(path, dtype="<u2", mode="r", offset=off + row0 * ne0 * 2, shape=(rows, ne0))
         x = S._bf16_to_f32(np.ascontiguousarray(mm)).reshape(rows, ne0)
         if not np.isfinite(x).all():
-            return "a non-finite value"
+            return A_NON_FINITE_VALUE
         return e4m3_round(x.astype(np.float64) / sc.astype(np.float64)[:, None]).tobytes()
     if args[0] == "fp4q":   # BF16 rows rounded to NVFP4: (codes, scales)
         _, path, off, ne0, row0, rows, gs = args
         mm = np.memmap(path, dtype="<u2", mode="r", offset=off + row0 * ne0 * 2, shape=(rows, ne0))
         x = S._bf16_to_f32(np.ascontiguousarray(mm)).reshape(rows, ne0)
         if not np.isfinite(x).all():
-            return "a non-finite value"
+            return A_NON_FINITE_VALUE
         codes, sc = fp4q_rows(x, np.float32(gs))
         return codes.tobytes(), sc
     op, path, off, dt, scale, ne0, ne1, row0, rows, kind, first, vh = args
@@ -537,7 +548,7 @@ def _job(args):
         return u.tobytes()
     x = E4M3[u.reshape(-1)] * np.float32(scale) if dt == "F8_E4M3" else S._bf16_to_f32(u).reshape(-1)
     if not np.isfinite(x).all():
-        return "a non-finite value"
+        return A_NON_FINITE_VALUE
     return S.q8_0(x)
 
 
@@ -616,8 +627,8 @@ def model_kv(ck: C.Checkpoint, name: str | None, arch: str = ARCH, split: str = 
 VISION_BLOCK = {
     "attn.qkv.weight": ("attn_qkv.weight", "BF16"), "attn.qkv.bias": ("attn_qkv.bias", "F32"),
     "attn.proj.weight": ("attn_out.weight", "BF16"), "attn.proj.bias": ("attn_out.bias", "F32"),
-    "mlp.linear_fc1.weight": ("ffn_up.weight", "BF16"), "mlp.linear_fc1.bias": ("ffn_up.bias", "F32"),
-    "mlp.linear_fc2.weight": ("ffn_down.weight", "BF16"), "mlp.linear_fc2.bias": ("ffn_down.bias", "F32"),
+    "mlp.linear_fc1.weight": (FFN_UP_WEIGHT, "BF16"), "mlp.linear_fc1.bias": ("ffn_up.bias", "F32"),
+    "mlp.linear_fc2.weight": (FFN_DOWN_WEIGHT, "BF16"), "mlp.linear_fc2.bias": ("ffn_down.bias", "F32"),
     "norm1.weight": ("ln1.weight", "F32"), "norm1.bias": ("ln1.bias", "F32"),
     "norm2.weight": ("ln2.weight", "F32"), "norm2.bias": ("ln2.bias", "F32"),
 }
@@ -655,8 +666,8 @@ def mmproj(ck: C.Checkpoint, out: pathlib.Path, name: str) -> None:
                     ("clip.vision.attention.layer_norm_epsilon", 1e-6, "f32"),
                     ("clip.vision.spatial_merge_size", int(vc["spatial_merge_size"]), "u32")):
         w.add(k, v, t)
-    w.add("clip.vision.image_mean", [float(x) for x in pp["image_mean"]], "array:f32")
-    w.add("clip.vision.image_std", [float(x) for x in pp["image_std"]], "array:f32")
+    w.add("clip.vision.image_mean", [float(x) for x in pp["image_mean"]], ARRAY_F32)
+    w.add("clip.vision.image_std", [float(x) for x in pp["image_std"]], ARRAY_F32)
     if vc.get("hidden_act") != "gelu_pytorch_tanh" or int(vc["temporal_patch_size"]) != 2:
         raise S.ConvertError("config.json: the vision tower's activation or temporal patch differs from Qwen3-VL's")
 
@@ -696,7 +707,7 @@ def text_vocab(kv: dict, out: pathlib.Path) -> None:
         elif isinstance(v, str):
             w.add(k, v, "string")
         elif isinstance(v, list) and v:
-            w.add(k, v, {bool: "array:bool", int: "array:i32", float: "array:f32", str: "array:string"}[type(v[0])])
+            w.add(k, v, {bool: "array:bool", int: "array:i32", float: ARRAY_F32, str: "array:string"}[type(v[0])])
     w.write(out)
 
 
@@ -708,8 +719,8 @@ DRAFTER_LAYER = {
     "self_attn.q_proj.weight": ("attn_q.weight", "Q8"), "self_attn.k_proj.weight": ("attn_k.weight", "Q8"),
     "self_attn.v_proj.weight": ("attn_v.weight", "Q8"), "self_attn.o_proj.weight": ("attn_output.weight", "Q8"),
     "self_attn.q_norm.weight": ("attn_q_norm.weight", "F32"), "self_attn.k_norm.weight": ("attn_k_norm.weight", "F32"),
-    "mlp.gate_proj.weight": ("ffn_gate.weight", "Q8"), "mlp.up_proj.weight": ("ffn_up.weight", "Q8"),
-    "mlp.down_proj.weight": ("ffn_down.weight", "Q8"),
+    "mlp.gate_proj.weight": ("ffn_gate.weight", "Q8"), "mlp.up_proj.weight": (FFN_UP_WEIGHT, "Q8"),
+    "mlp.down_proj.weight": (FFN_DOWN_WEIGHT, "Q8"),
     "attention_conv.base_kernel": ("attn_conv.base", "F32"), "attention_conv.kernel_projection.weight": ("attn_conv.weight", "Q8"),
     "mlp_conv.base_kernel": ("ffn_conv.base", "F32"), "mlp_conv.kernel_projection.weight": ("ffn_conv.weight", "Q8"),
 }
@@ -900,7 +911,7 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
                 if info.type_name in ("NVFP4_PLANES", "F8_E4M3"):
                     sv = plan.scale_value(n)
                     parts.append(sv.tobytes())
-                    names.append(n[:-len(".weight")] + ".scale")
+                    names.append(n[:-len(WEIGHT)] + ".scale")
                     scale_n[names[-1]] = sv.size
             for n, info in (drafter.tensors.items() if drafter else []):
                 parts.append(Stream(info.expected_bytes(), drafter.chunks(n, pool)) if info.type_name == "Q8_0" else drafter.float_bytes(n))
