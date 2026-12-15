@@ -4,12 +4,14 @@
 // overlapping, and the MXFP4 expert layout (one [up | down] blob per expert, 4096-aligned, each MoE layer once).
 #pragma once
 
+#include "moe/warm_format.hpp"
 #include "basalt/core/model_file.hpp"
 #include "models/ergo/expert_cache.hpp"
 #include "models/ergo/hparams.hpp"
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +47,11 @@ struct Pack {
     /// model's kCacheBlockBytes, or 0 for a pack written without the key, which the engine serves by whole experts
     /// only.
     uint64_t cache_block_bytes = 0;
+    /// The warm-tier format the pack states (gguf_kv moe.warm_format, see src/moe/warm_format.hpp); no value when the
+    /// pack has no key, which means no warm tier unless the warm copy pass is asked for a format
+    /// (resolve_warm_format in warm_pack.hpp).  Lower precision is opt-in, never assumed for a pack converted before
+    /// the key existed.
+    std::optional<moe::WarmFormat> warm_format;
 
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);
@@ -63,7 +70,8 @@ std::vector<std::string> expected_tensors(const HParams& hp);
 /// Opens and checks the pack; false with err naming what is wrong (the key, tensor or layer).  A pack whose
 /// moe.cache_block_bytes (or the ergo-era ergo.cache_block_bytes) is not a positive integer equal to
 /// kCacheBlockBytes is refused: the block size is a format constant, never adapted to the pack or the machine.  Both
-/// keys present with different values are refused too: a pack states one block size.
+/// keys present with different values are refused too: a pack states one block size.  A moe.warm_format that is not
+/// a string naming a warm format (moe::parse_warm_format; the retired "q2" included) is refused.
 bool open_pack(const std::string& path, Pack& p, std::string& err);
 
 }  // namespace basalt::models::ergo

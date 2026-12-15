@@ -309,8 +309,28 @@ static bool read_cache_block_bytes(const Json& kv, const std::string& path, uint
     return true;
 }
 
+// Reads the pack's warm-tier format: absent gives no value; present must be a string naming a format (none included).
+static bool read_warm_format(const Json& kv, const std::string& path, std::optional<moe::WarmFormat>& out, std::string& err) {
+    out.reset();
+    const Json* v = kv.get(moe::kWarmFormatKey);
+    if (!v) return true;
+    if (!v->is_string()) {
+        err = path + ": " + moe::kWarmFormatKey + " must be a string naming a warm format (" + moe::warm_format_choices() +
+              "); remove the key for no warm tier";
+        return false;
+    }
+    moe::WarmFormat f{};
+    if (v->s.find('\0') != std::string::npos || !moe::parse_warm_format(v->s.c_str(), f)) {   // no NUL-cut names
+        err = path + ": " + moe::kWarmFormatKey + ": " + moe::warm_format_refusal(v->s) + "; remove the key for no warm tier";
+        return false;
+    }
+    out = f;
+    return true;
+}
+
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
     p.cache_block_bytes = 0;   // first: a Pack opened again and refused anywhere keeps no previous block size
+    p.warm_format.reset();   // nor a previous warm format
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
@@ -331,6 +351,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     }
     uint64_t cache_block_bytes = 0;   // recorded only once the whole pack has opened
     if (!read_cache_block_bytes(*kv, path, cache_block_bytes, err)) return false;
+    std::optional<moe::WarmFormat> warm_format;
+    if (!read_warm_format(*kv, path, warm_format, err)) return false;
     const core::ModelFile::Section* gguf = p.file.find("gguf");
     if (!gguf || !p.file.find("experts")) {
         err = path + ": pack misses gguf / experts";
@@ -341,6 +363,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     // geometry the hyperparameters allow, before the tensors are held to that geometry
     if (!load_experts(p, path, err) || !load_tensors(*tj, *gguf, p, path, err)) return false;
     p.cache_block_bytes = cache_block_bytes;
+    p.warm_format = warm_format;
     return true;
 }
 

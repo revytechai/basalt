@@ -9,7 +9,7 @@ The cache is model-neutral and lives in `src/moe/` (namespace `basalt::moe`): `b
 block ranking and the tiers) and `cache_snapshot.hpp` (warm restart). Any MoE model describes its experts with an
 `ExpertLayout` (layers, experts per layer, blocks per expert, block size); a model pins its shared experts with `pin()`; the tests cover a Qwen-style and a
 DeepSeek-style layout as well as Ergo. Ergo is one user: its code in `src/models/ergo/` is `pack.hpp` and `pack.cpp` (the
-pack loader) and `q2.hpp` and `q2_pack.cpp` (the 2-bit copies); `expert_cache.hpp` and `cache_snapshot.hpp` there only
+pack loader) and `warm_pack.hpp` and `warm_pack.cpp` (the warm copies, in any format of `src/moe/warm_format.hpp`); `expert_cache.hpp` and `cache_snapshot.hpp` there only
 forward to `src/moe/`. The engine does not yet run Ergo as a
 served model, so none of this has a command-line option yet.
 
@@ -39,13 +39,14 @@ quiet loses its place. This is least-frequently-used (LFU) with aging.
 | Tier | What is kept in memory | Which blocks |
 | --- | --- | --- |
 | Hot | the full MXFP4 weights | the top blocks by count, as many as fit in the hot tier's slots (`full_slots`) |
-| Warm | a smaller 2-bit copy | the next blocks by count, as many as fit in the warm tier's slots (`low_slots`) |
+| Warm | a smaller copy in the pack's warm format (`moe.warm_format`) | the next blocks by count, as many as fit in the warm tier's slots (`low_slots`) |
 | Cold | nothing; read from the pack on disk | the rest |
 
 Pinned blocks (blocks the code marks to keep) always stay hot, outside the slots. The cache decides placement only; it moves no bytes itself.
 
-The 2-bit copies come from a separate copy pass (the library function `write_q2_copy`; there is no command for it yet) that reads the pack and writes one file beside it (see the manual page `basalt(5)`, file `man/basalt.5`). The first 2-bit format (Q2: 9 bytes per 32 values, one power-of-two scale byte per 32) lost
-too much accuracy on real Ergo experts, and a selectable replacement is being built.
+The warm copies come from a separate copy pass (the library function `write_warm_copy`; there is no command for it yet) that reads the pack and writes one file beside it (see the manual page `basalt(5)`, file `man/basalt.5`). The format is selectable per pack under the key `moe.warm_format` (a name reads as bits per weight, `a` for a zero point per group, `g32` for groups of 32, `fp8` for an 8-bit float group scale, `o0.5` for 0.5% FP16 outliers per row): `q2a-g32-fp8` (2-bit with a zero point, 10 bytes per 32 weights, the planned converter default; the converter writes no key yet), `q2a-g32-fp8-o0.5` (plus FP16 outliers), `q3a-g32-fp8` (3-bit, 14 bytes per 32) or `none`. The loader refuses any other value. A pack without the key has no warm tier unless the copy pass is asked for a format: lower precision is opt-in, never assumed for a pack written before the key existed. `warm_expert_forward` runs an expert straight from its warm rows, through the same `ref::expert_forward_any` code as the MXFP4 forward.
+
+On real Ergo experts (layers 1, 32 and 63, 12 tokens), comparing each expert's output, and the MoE branch's, from the warm rows against the same from the MXFP4 rows on the same inputs (cosine similarity, 1.0 is identical), `q2a-g32-fp8` kept a cosine of 0.95 to 0.96 per expert and 0.97 to 0.99 for the MoE branch, against MXFP4; `q3a-g32-fp8` kept 0.99 and 0.997; `q2a-g32-fp8-o0.5` added only about 0.001 over `q2a-g32-fp8`. The first 2-bit format (Q2: 9 bytes per 32, one power-of-two scale) kept only 0.42 to 0.75. It is retired, and no writer produces it any more. Its GPU dequant code in `kernels/ops.cu` stays only until a GPU kernel for the warm formats replaces it.
 
 ## Warm restart
 

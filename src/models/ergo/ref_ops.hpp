@@ -128,31 +128,44 @@ inline void mxfp4_dequant_row(const uint8_t* blocks, int cols, float* out) {
     }
 }
 
+/// Bytes of one MXFP4 row of cols values (whole 32-value blocks).
+inline size_t mxfp4_row_bytes(int cols) { return (size_t) cols / (size_t) kBlock * (size_t) kBlockBytes; }
+
 /// A row format of 32-value blocks: bytes per block and the dequantizer giving a row's floats (mxfp4_dequant_row
-/// here; q2.hpp's q2_dequant_row for the 2-bit warm tier).
+/// here; the retired q2.hpp's q2_dequant_row for its GPU tests. The warm tier now runs through warm_pack.hpp).
 struct RowFormat {
     int block_bytes;
     void (*dequant_row)(const uint8_t* row, int cols, float* out);
 };
 
-/// One routed expert as ErgoReference.moe runs it: the blob is up [ff x hidden] then down [hidden x ff], both rows
-/// in fmt; y = relu^2(bf16(up @ x)) per up row, z = bf16(down @ y) per down row and
-/// out = bf16(rms_norm(z, out_norm)).  The dot products accumulate in double.
-inline void expert_forward_rows(const uint8_t* blob, int hidden, int ff, RowFormat fmt, const float* x,
-                                const float* out_norm, double eps, float* out) {
-    const int up_row = hidden / kBlock * fmt.block_bytes;
-    const int dn_row = ff / kBlock * fmt.block_bytes;
-    const uint8_t* down = blob + (size_t) ff * (size_t) up_row;
+/// One expert's weight rows: up [ff x hidden] rows of up_row bytes at blob, then down [hidden x ff] rows of dn_row.
+struct ExpertRows {
+    const uint8_t* blob;
+    int hidden, ff;
+    size_t up_row, dn_row;   // bytes per up row and per down row
+};
+
+/// One routed expert as ErgoReference.moe runs it, over any row format: the rows are e (ExpertRows), and dequant(row, cols, floats) gives a row's values
+/// (false refuses the row).  y = relu^2(bf16(up @ x)) per up row, z = bf16(down @ y) per down row and
+/// out = bf16(rms_norm(z, out_norm)).  The dot products accumulate in double.  False, with out untouched, when a
+/// row is refused.  The MXFP4 forward and the warm tier's forward (warm_pack.hpp) are both this one function.
+template <class Dequant>
+bool expert_forward_any(const ExpertRows& e, Dequant&& dequant, const float* x, const float* out_norm, double eps,
+                        float* out) {
+    const uint8_t* blob = e.blob;
+    const int hidden = e.hidden, ff = e.ff;
+    const size_t up_row = e.up_row, dn_row = e.dn_row;
+    const uint8_t* down = blob + (size_t) ff * up_row;
     std::vector<float> row((size_t) (hidden > ff ? hidden : ff));
     std::vector<float> y((size_t) ff), z((size_t) hidden);
     for (int i = 0; i < ff; ++i) {
-        fmt.dequant_row(blob + (size_t) i * (size_t) up_row, hidden, row.data());
+        if (!dequant(blob + (size_t) i * up_row, hidden, row.data())) return false;
         double acc = 0.0;
         for (int c = 0; c < hidden; ++c) acc += (double) row[(size_t) c] * (double) x[c];
         y[(size_t) i] = relu2(bf16_round(acc));
     }
     for (int j = 0; j < hidden; ++j) {
-        fmt.dequant_row(down + (size_t) j * (size_t) dn_row, ff, row.data());
+        if (!dequant(down + (size_t) j * dn_row, ff, row.data())) return false;
         double acc = 0.0;
         for (int i = 0; i < ff; ++i) acc += (double) row[(size_t) i] * (double) y[(size_t) i];
         z[(size_t) j] = bf16_round(acc);
@@ -162,6 +175,20 @@ inline void expert_forward_rows(const uint8_t* blob, int hidden, int ff, RowForm
     for (int j = 0; j < hidden; ++j) sum += (double) z[(size_t) j] * (double) z[(size_t) j];
     const double s = std::sqrt(sum / (double) hidden + eps);
     for (int j = 0; j < hidden; ++j) out[j] = bf16_round((double) z[(size_t) j] / s * (double) out_norm[j]);
+    return true;
+}
+
+/// expert_forward_any over rows of 32-value blocks in fmt (fmt.block_bytes per block).
+inline void expert_forward_rows(const uint8_t* blob, int hidden, int ff, RowFormat fmt, const float* x,
+                                const float* out_norm, double eps, float* out) {
+    const size_t up_row = (size_t) (hidden / kBlock * fmt.block_bytes), dn_row = (size_t) (ff / kBlock * fmt.block_bytes);
+    expert_forward_any(
+        {blob, hidden, ff, up_row, dn_row},
+        [&](const uint8_t* r, int cols, float* o) {
+            fmt.dequant_row(r, cols, o);
+            return true;
+        },
+        x, out_norm, eps, out);
 }
 
 /// expert_forward_rows over MXFP4 rows: the expert as the converted pack stores it.
