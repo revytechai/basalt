@@ -37,7 +37,6 @@ void expect_refused(bool ok, const std::string& err, const std::string& needle, 
 constexpr int kHidden = 64, kFf = 96, kExperts = 4, kLayers = 2;
 constexpr uint64_t kBlob = 8192;               // 6528 bytes of [up | down] rounded up to 4096
 constexpr int kBlobBytes = 6528;               // testdata/ref_ops_blob.bin
-constexpr uint64_t kTensorBytes = 256;         // every synthetic core tensor: 64 F32 values
 constexpr float kNormEps = 1e-6f;
 
 struct Spec {
@@ -47,6 +46,35 @@ struct Spec {
     std::string layout;                         // experts.layout text
     uint64_t gguf_bytes = 0, experts_bytes = 0;
 };
+
+/// A core tensor's type and shape in the tiny geometry, written out here rather than taken from the loader: hidden
+/// 64, 4 heads and 2 KV heads of 16 (qkv width 128), dense ff 64, 4 experts, shared ff 64, vocab 32.  The
+/// projections, router, embedding and output are BF16 (type 30), the norms, gates and bias F32 (type 0).
+struct Shape {
+    int type;
+    std::vector<uint64_t> dims;
+};
+
+Shape tiny_shape(const std::string& name) {
+    const std::map<std::string, Shape> by_suffix = {
+        {"attn_qkv.weight", {30, {64, 128}}},   {"attn_output.weight", {30, {64, 64}}},
+        {"ffn_up.weight", {30, {64, 64}}},      {"ffn_down.weight", {30, {64, 64}}},
+        {"ffn_gate_inp.weight", {30, {64, 4}}}, {"ffn_up_shexp.weight", {30, {64, 64}}},
+        {"ffn_down_shexp.weight", {30, {64, 64}}}, {"token_embd.weight", {30, {64, 32}}},
+        {"output.weight", {30, {64, 32}}},      {"attn_q_norm.weight", {0, {16}}},
+        {"attn_k_norm.weight", {0, {16}}},      {"exp_probs_b.bias", {0, {4}}},
+        {"exp_out_norm.weight", {0, {64, 4}}},
+    };
+    const std::string suffix = name.rfind("blk.", 0) == 0 ? name.substr(name.find('.', 4) + 1) : name;
+    const auto it = by_suffix.find(suffix);
+    return it != by_suffix.end() ? it->second : Shape{0, {64}};   // the hidden-width norms and residual gates
+}
+
+uint64_t shape_bytes(const Shape& sh) {
+    uint64_t n = sh.type == 30 ? 2 : 4;
+    for (uint64_t d : sh.dims) n *= d;
+    return n;
+}
 
 Spec base_spec() {
     Spec s;
@@ -65,7 +93,7 @@ Spec base_spec() {
     hp.n_dense = 1;
     s.tensors = ergo::expected_tensors(hp);
     s.layout = "# experts v6: layer gu_type d_type offset blob_bytes\n1 39 39 0 8192\n";
-    s.gguf_bytes = kTensorBytes * s.tensors.size();
+    for (const std::string& t : s.tensors) s.gguf_bytes += shape_bytes(tiny_shape(t));
     s.experts_bytes = kBlob * kExperts;
     return s;
 }
@@ -82,11 +110,15 @@ std::string meta_json(const Spec& s) {
     uint64_t off = 0;
     for (const std::string& t : s.tensors) {
         const auto it = s.entry.find(t);
+        const Shape sh = tiny_shape(t);
+        std::string dims;
+        for (uint64_t d : sh.dims) dims += (dims.empty() ? "" : ",") + std::to_string(d);
         const std::string e = it != s.entry.end() ? it->second
-                              : "{\"type_id\":0,\"shape\":[64],\"offset\":" + std::to_string(off) + ",\"bytes\":256}";
+                              : "{\"type_id\":" + std::to_string(sh.type) + ",\"shape\":[" + dims + "],\"offset\":" +
+                                    std::to_string(off) + ",\"bytes\":" + std::to_string(shape_bytes(sh)) + "}";
         m += sep + std::string("\"") + t + "\":" + e;
         sep = ",";
-        off += kTensorBytes;
+        off += shape_bytes(sh);
     }
     return m + "}}";
 }
@@ -187,17 +219,44 @@ void test_refusals() {
     refused([](Spec& s) { s.kv["general.architecture"] = "\"qwen4\""; }, "'ergo'", "another architecture");
     refused([](Spec& s) { s.kv.erase("ergo.expert_count"); }, "ergo.expert_count", "a missing hyperparameter");
     refused([](Spec& s) { s.tensors.erase(s.tensors.begin() + 5); }, "missing tensor", "a missing tensor");
+    // shapes and types against the hyperparameters: each entry is byte-consistent and placed in fresh space past the
+    // other tensors, so only the shape or type check can refuse it
+    const struct { const char* name; const char* type_shape_bytes; const char* needle; const char* what; } reshaped[] = {
+        {"output.weight", R"("type_id":30,"shape":[64,16],"bytes":2048)", "has shape", "an output narrower than the vocabulary"},
+        {"output.weight", R"("type_id":30,"shape":[32,64],"bytes":4096)", "has shape", "an output with its dims swapped"},
+        {"output.weight", R"("type_id":0,"shape":[64,32],"bytes":8192)", "has type", "an F32 projection"},
+        {"blk.1.attn_qkv.weight", R"("type_id":30,"shape":[64,64],"bytes":8192)", "has shape", "a qkv without the KV heads"},
+        {"blk.0.attn_norm.weight", R"("type_id":30,"shape":[64],"bytes":128)", "has type", "a BF16 norm"},
+    };
+    constexpr uint64_t kFresh = 16384;   // room past the tensors for one reshaped entry
+    for (const auto& r : reshaped)
+        refused([&r](Spec& s) {
+            s.entry[r.name] = std::string("{") + r.type_shape_bytes + ",\"offset\":" + std::to_string(s.gguf_bytes) + "}";
+            s.gguf_bytes += kFresh;
+        }, std::string(r.name) + " " + r.needle, r.what);
+    refused([](Spec& s) {
+        s.entry["blk.0.attn_norm.weight"] = R"({"type_id":8,"shape":[64],"bytes":68,"offset":)" + std::to_string(s.gguf_bytes) + "}";
+        s.gguf_bytes += kFresh;
+    }, "blk.0.attn_norm.weight has type", "a Q8_0 norm");
+    {   // a Q8_0 projection (the converter's --core-q8) is a core tensor's other allowed type
+        Spec s = base_spec();
+        s.entry["output.weight"] = R"({"type_id":8,"shape":[64,32],"bytes":2176,"offset":)" + std::to_string(s.gguf_bytes) + "}";
+        s.gguf_bytes += kFresh;
+        ergo::Pack p;
+        std::string err;
+        expect(open_spec(s, p, err), "a Q8_0 output opens (err '" + err + "')");
+    }
     refused([](Spec& s) { s.tensors.push_back("blk.1.ffn_up.weight"); }, "blk.1.ffn_up.weight",
             "a tensor of a dense layer in a MoE one");
     // forged output.weight entries (type id, shape, offset, bytes), each refused naming the tensor or the clash
     const struct { const char* entry; const char* needle; const char* what; } forged[] = {
         {R"({"type_id":0,"shape":[64],"offset":0,"bytes":128})", "output.weight", "bytes that do not match the shape"},
         {R"({"type_id":39,"shape":[64],"offset":0,"bytes":34})", "output.weight", "a type a core tensor never has"},
-        {R"({"type_id":0,"shape":[64],"offset":99999999,"bytes":256})", "past the gguf section", "a tensor past its section"},
+        {R"({"type_id":30,"shape":[64,32],"offset":99999999,"bytes":4096})", "past the gguf section", "a tensor past its section"},
         {R"({"type_id":0,"shape":[4294967296,4294967296,16],"offset":0,"bytes":256})", "output.weight",
          "a shape whose size overflows"},
         {R"({"type_id":4294967296,"shape":[64],"offset":0,"bytes":256})", "output.weight", "a type id past 255"},
-        {R"({"type_id":0,"shape":[64],"offset":0,"bytes":256})", "overlaps", "two tensors on the same bytes"},
+        {R"({"type_id":30,"shape":[64,32],"offset":0,"bytes":4096})", "overlaps", "two tensors on the same bytes"},
     };
     for (const auto& f : forged) refused([&f](Spec& s) { s.entry["output.weight"] = f.entry; }, f.needle, f.what);
     // experts.layout variants
@@ -212,6 +271,13 @@ void test_refusals() {
     };
     for (const auto& l : layouts) refused([&l](Spec& s) { s.layout = l.layout; }, l.needle, l.what);
     refused([](Spec& s) { s.experts_bytes = kBlob * 2; }, "past the experts section", "a short experts section");
+    // the largest geometry the hyperparameters allow: one blob of 17 * 2^44 bytes times 2^24 experts is 17 * 2^68,
+    // which wraps to 0 in 64 bits; the span must be refused, not wrapped into range
+    refused([](Spec& s) {
+        for (const char* k : {"ergo.embedding_length", "ergo.expert_feed_forward_length", "ergo.expert_count"})
+            s.kv[k] = "16777216";
+        s.layout = "1 39 39 0 299067162755072\n";
+    }, "overflows", "an experts span that overflows 64 bits");
 }
 
 }  // namespace
