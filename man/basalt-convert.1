@@ -73,6 +73,11 @@ A larger pack is cut at section boundaries into parts
 and so on.
 A section is never split across parts, so one section larger than this limit
 is an error.
+For every model family the writer refuses such a section, naming the section,
+its size and the
+.Fl -max-part-gb
+that would hold it: before it reads any of it when the converter declares its
+size, otherwise as it is written (the dry run lists such a section as not checked).
 .It Fl -dry-run
 Plan without writing the output pack.
 With
@@ -87,8 +92,13 @@ and whether each fits a part of
 .Fl -max-part-gb .
 Every real Ergo conversion runs the same size pass first.
 With any other
-.Fl -checkpoint ,
-or with an Inkling 2 GGUF,
+.Fl -checkpoint
+it runs the converter in a size pass: the writer records every section's size
+from what the converter declares, reads no expert or tensor payload it can
+stream, writes nothing, prints the large sections and refuses one that does not
+fit a part of
+.Fl -max-part-gb .
+With an Inkling 2 GGUF,
 .Fl -dry-run
 is refused with an error and nothing is written.
 .It Fl -core-q8

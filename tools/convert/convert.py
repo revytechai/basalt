@@ -572,6 +572,44 @@ def checkpoint_model_type(d: Path) -> str | None:
     return json.loads(cfg.read_text(encoding="utf-8")).get("model_type")
 
 
+def plan_only(build, a, die) -> None:
+    """Run a checkpoint builder in a size pass (nothing is written) and print its size plan; a section one part
+    cannot hold is refused, as a real conversion would refuse it before writing. `build` takes the size pass."""
+    import size_pass
+    import uuid
+    real_out = Path(a.out)
+    # A size pass writes nothing; point it at a name no file has anyway, so a builder that ignored the size pass
+    # could never touch the real output, and --force is safe to set (an existing output is not in the way).
+    a.out = str(real_out.with_name(f".{real_out.name}.{uuid.uuid4().hex}.dryrun"))
+    a.force = True
+    sp = size_pass.SizePass(a.part_limit_bytes)
+    error = None
+    try:
+        build(sp)
+    except (S.ConvertError, ValueError) as e:
+        error = str(e)
+    finally:
+        stray, a.out = Path(a.out), str(real_out)
+    if stray.exists():
+        stray.unlink()
+        die("internal error: the converter wrote a pack during --dry-run (it was removed)")
+    refusal = sp.refusal()
+    if error and not refusal:          # the pass stopped early: what it recorded is no plan, so no verdict
+        die(f"size plan incomplete: {error}")
+    size_pass.print_size_plan(size_pass.large_sections(list(sp.sizes)), sp.limit, refusal, sp.unknown)
+    if refusal:
+        die(refusal)
+
+
+def build_or_plan(build, a, die) -> None:
+    """Run a checkpoint builder; with --dry-run it runs in a size pass (nothing written) and prints the plan.
+    `build` takes the size pass: the one of this pass, or None for a real build."""
+    if getattr(a, "dry_run", False):
+        plan_only(build, a, die)
+        return
+    build(None)
+
+
 def _ernie55_builder():
     import checkpoint_ernie55
     return checkpoint_ernie55
@@ -729,7 +767,7 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
         a.mtp or a.splice or a.into or a.roll_back or a.undo_dir or a.verify
         or (not a.gguf and not (a.requant_dense_q6k or a.exl3 or a.checkpoint))
     ):
-        ap.error("--dry-run goes with --gguf conversion or an ergo --checkpoint only")
+        ap.error("--dry-run goes with --gguf conversion or a --checkpoint only")
     if a.mtp:
         if not a.splice or not a.checkpoint or not a.out or a.one_copy or a.ple_q or a.head_i8 or a.hc_fp8 or a.drafter \
                 or a.dense_i8 or a.into or a.undo_dir or a.roll_back or a.dspark or a.dfly or a.gguf or a.sections_from:
@@ -850,10 +888,10 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
         qwen4 = Path(a.checkpoint).is_dir() and model_type in Q4.TEXT_TYPES
         EG.check_core_q8(a, ap, model_type)
         if a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or (a.dense_q8_0 and not qwen4) \
-                or a.stream_shards or (a.dry_run and model_type != EG.ARCH):
+                or a.stream_shards:
             ap.error("--checkpoint without --sections-from takes only --out, --name, --drafter, --dflash2, --head, "
-                     "--experts-mxfp8, --mlp-nvfp4, --core-q8, --workers and --force (an ergo checkpoint also --dry-run, its size "
-                     "pass; a Qwen4 checkpoint also "
+                     "--experts-mxfp8, --mlp-nvfp4, --core-q8, --workers, --dry-run and --force (an ergo checkpoint's "
+                     "--dry-run is its own size pass; a Qwen4 checkpoint also "
                      "--dense-q8-0, --ple-q, --head-i8, --expert-stats and the --dense-i8 options)")
         if a.head_i8 and not qwen4:
             ap.error("--head-i8 goes with a Qwen4 --checkpoint")
@@ -871,13 +909,13 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
             if a.head:
                 ap.error("--head goes with a qwen35 checkpoint")
             import checkpoint_gemma4 as G
-            G.build(a, Job, fingerprint, die)
+            build_or_plan(lambda sp: G.build(a, Job, fingerprint, die, size_pass=sp), a, die)
             return
         if checkpoint_model_type(Path(a.checkpoint)) == "inkling2_loop":
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint; Inkling 2 uses --dflash2 or its built-in drafter")
             import checkpoint_inkling2 as I
-            I.build(a, Job, fingerprint, die)
+            build_or_plan(lambda sp: I.build(a, Job, fingerprint, die, size_pass=sp), a, die)
             return
         if a.dflash2:
             ap.error("--dflash2 goes with an inkling2 checkpoint; use --drafter for qwen35")
@@ -887,19 +925,22 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint")
             builder = PLAIN_MOE_BUILDERS[checkpoint_model_type(Path(a.checkpoint))]()
-            builder.build(a, Job, fingerprint, die)
+            if model_type == EG.ARCH:      # ergo's own up-front size pass (it plans its two large sections)
+                builder.build(a, Job, fingerprint, die)
+            else:
+                build_or_plan(lambda sp: builder.build(a, Job, fingerprint, die, size_pass=sp), a, die)
             return
         if qwen4:
             if a.head:
                 ap.error("--head goes with a qwen35 checkpoint")
-            from_checkpoint(a)
+            build_or_plan(lambda sp: from_checkpoint(argparse.Namespace(**vars(a), size_pass=sp)), a, die)
             return
         if checkpoint_model_type(Path(a.checkpoint)) == "qwen3_5_moe":
             import checkpoint_qwen35moe as M
-            M.build(a, Job, fingerprint, die)
+            build_or_plan(lambda sp: M.build(a, Job, fingerprint, die, size_pass=sp), a, die)
             return
         import checkpoint_qwen35 as Q
-        Q.build(a, Job, fingerprint, die)
+        build_or_plan(lambda sp: Q.build(a, Job, fingerprint, die, size_pass=sp), a, die)
         return
     if a.dflash2:
         ap.error("--dflash2 needs --checkpoint")

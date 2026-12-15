@@ -50,6 +50,16 @@ def part_bytes_for(size: int) -> int:
     return _align(HEADER_BYTES) + size
 
 
+def part_refusal(name: str, size: int, limit: int, when: str = "before writing it") -> str:
+    """The refusal for a section of `size` bytes that a part of `limit` bytes cannot hold: the section, its size, when
+    it was refused and the --max-part-gb that would hold it. A section is never split across parts."""
+    need = part_bytes_for(size)
+    return (f"section {name}: {size} bytes, more than one part of --max-part-gb {limit / 1e9:g} may hold "
+            f"(refused {when}). A section is never split across parts; raise "
+            f"--max-part-gb to at least {-(-need // 10 ** 9)} (the format's offsets are 64-bit; a pack for "
+            f"Hugging Face, which caps a file at 500 GB, needs smaller sections)")
+
+
 def parts_layout(sizes, align: int) -> tuple[list[int], int]:
     """Where add_parts puts parts of these sizes, and the section's size: each part at a multiple of `align` (zero
     padding before it, none after the last)."""
@@ -66,6 +76,35 @@ class Stream:
 
     def __init__(self, size: int, chunks):
         self.size, self.chunks = size, chunks
+
+
+def part_sizes(parts) -> list[int]:
+    """The sizes of the parts of `add_parts`, from what each declares (a Stream's size, a blob's length, a
+    (src, offset, size) tuple's size): the section's size is known before a byte of it is read."""
+    return [len(p) if isinstance(p, (bytes, bytearray)) else p.size if isinstance(p, Stream) else p[2] for p in parts]
+
+
+class _NullFile:
+    """The file a sizes-only writer pretends to have: it counts the bytes and keeps none."""
+
+    def __init__(self):
+        self.pos = 0
+
+    def write(self, b) -> int:
+        self.pos += len(b)
+        return len(b)
+
+    def tell(self) -> int:
+        return self.pos
+
+    def seek(self, *_args) -> int:
+        return self.pos   # a size pass only counts bytes: where a real writer would seek changes no size
+
+    def flush(self) -> None:
+        pass   # nothing is buffered: a size pass writes no bytes
+
+    def close(self) -> None:
+        pass   # no file was opened
 
 
 def part_path(first: str, index: int) -> str:
@@ -97,19 +136,28 @@ def build_header(part: int, extra_parts: int, pack_id: bytes, file_bytes: int,
 
 class ModelWriter:
     """Sections are appended in order; the header and table are written by close().
-    `section_limit` (bytes, class attribute) refuses a section larger than one part may hold, naming it."""
+    `section_limit` (bytes, class attribute) refuses a section larger than one part may hold, naming it; the refusal
+    comes before the section is read, so no byte of it is written.
+    `sizes_only`: the writer records the sections' sizes (`sizes`) and writes nothing: the size pass of a
+    conversion, which needs no weights."""
 
     section_limit: int | None = None
 
-    def __init__(self, path: str, *, exclusive: bool = False):
+    def __init__(self, path: str | None = None, *, exclusive: bool = False, sizes_only: bool = False):
         self.path = path
+        self.sizes_only = sizes_only
+        self.entries: list[tuple[str, int, int, bytes]] = []
+        self.sizes: list[tuple[str, int]] = []      # the sections and their bytes (a size pass)
+        self.unknown: list[str] = []                # the sections whose size a size pass cannot know
+        if sizes_only:
+            self.f = _NullFile()
+            return
         self.f = open(path, "xb" if exclusive else "wb")
         try:
             self.f.write(b"\0" * HEADER_BYTES)
         except BaseException:
             self.f.close()
             raise
-        self.entries: list[tuple[str, int, int, bytes]] = []
 
     def _start(self, name: str) -> int:
         if len(name.encode()) >= 64:
@@ -122,22 +170,33 @@ class ModelWriter:
         self.f.write(b"\0" * (off - self.f.tell()))
         return off
 
+    def _record(self, name: str, off: int, size: int, digest: bytes = b"") -> None:
+        self.entries.append((name, off, size, digest))
+        self.sizes.append((name, size))
+
     def add_bytes(self, name: str, data: bytes) -> None:
+        self._check(name, len(data))          # before a byte of the section is written
         off = self._start(name)
         self.f.write(data)
-        self._check(name, len(data))
-        self.entries.append((name, off, len(data), hashlib.sha256(data).digest()))
+        self._record(name, off, len(data), hashlib.sha256(data).digest())
 
-    def _check(self, name: str, size: int) -> None:
+    def _check(self, name: str, size: int, when: str = "before writing it") -> None:
+        """Refuse a section one part cannot hold. A size pass records the sizes and reports (its driver refuses);
+        a real write refuses here, before the section is read (or, for a section of undeclared size, as it grows)."""
+        if self.sizes_only:
+            return
         if self.section_limit is not None and part_bytes_for(size) > self.section_limit:
-            raise ValueError(f"section {name}: {size} bytes, more than a part may hold")
+            raise ValueError(part_refusal(name, size, self.section_limit, when))
 
     def add_file(self, name: str, src: str, offset: int = 0, size: int | None = None) -> None:
         """Copy `size` bytes of `src` from `offset` (the whole rest of the file by default)."""
+        left = (os.path.getsize(src) - offset) if size is None else size
+        self._check(name, left)               # before the copy
+        if self.sizes_only:
+            self._record(name, self._start(name), left)
+            return
         off = self._start(name)
         h = hashlib.sha256()
-        left = (os.path.getsize(src) - offset) if size is None else size
-        self._check(name, left)
         n = 0
         with open(src, "rb") as s:
             s.seek(offset)
@@ -149,27 +208,46 @@ class ModelWriter:
                 self.f.write(b)
                 left -= len(b)
                 n += len(b)
-        self.entries.append((name, off, n, h.digest()))
+        self._record(name, off, n, h.digest())
 
-    def add_chunks(self, name: str, chunks) -> int:
-        """One section from an iterator of byte chunks (streamed, hashed as written).  Returns its size."""
+    def add_chunks(self, name: str, chunks, size: int | None = None) -> int:
+        """One section from an iterator of byte chunks (streamed, hashed as written). `size` is the section's size
+        when the caller knows it: the section is then refused before a byte of it is read. Returns its size."""
+        if self.sizes_only:
+            if size is None:
+                self.unknown.append(name)          # a size pass cannot know it without reading the weights
+                return 0
+            self._record(name, self._start(name), size)
+            return size
+        if size is not None:
+            self._check(name, size)           # before the stream is consumed
         off = self._start(name)
         h = hashlib.sha256()
         n = 0
         for b in chunks:
+            if size is None:
+                self._check(name, n + len(b), "while writing it, at the bytes that do not fit")
+            elif n + len(b) > size:            # a stream longer than declared stops before the extra bytes
+                raise IOError(f"section {name}: more than the {size} bytes declared")
             h.update(b)
             self.f.write(b)
             n += len(b)
-        self._check(name, n)
-        self.entries.append((name, off, n, h.digest()))
+        if size is not None and n != size:
+            raise IOError(f"section {name}: {n} bytes written, {size} declared")
+        self._record(name, off, n, h.digest())
         return n
 
     def add_parts(self, name: str, parts, align: int = TENSOR_ALIGN) -> list[int]:
         """One section of several parts, each at a multiple of `align` (zero padded). A part is bytes, a Stream or
         (src_path, offset, size); returns each part's offset. The hash covers the whole section."""
+        offsets, total = parts_layout(part_sizes(parts), align)
+        self._check(name, total)               # before any part is read
+        if self.sizes_only:
+            self._record(name, self._start(name), total)
+            return offsets
         off = self._start(name)
         h = hashlib.sha256()
-        pos, offsets = 0, []
+        pos = 0
 
         def put(b: bytes) -> None:
             nonlocal pos
@@ -177,17 +255,21 @@ class ModelWriter:
             self.f.write(b)
             pos += len(b)
 
-        for part in parts:
+        sizes = part_sizes(parts)
+        for i, part in enumerate(parts):
             pad = (-pos) % align
             if pad:
                 put(b"\0" * pad)
-            offsets.append(pos)
+            if pos != offsets[i]:              # the offsets returned are the ones written
+                raise IOError(f"section {name}: part {i} at {pos}, laid out at {offsets[i]}")
             if isinstance(part, (bytes, bytearray)):
                 put(bytes(part))
                 continue
             if isinstance(part, Stream):
                 n0 = pos
                 for b in part.chunks:
+                    if pos - n0 + len(b) > part.size:
+                        raise IOError(f"stream part: more than the {part.size} bytes declared")
                     put(b)
                 if pos - n0 != part.size:
                     raise IOError(f"stream part: {pos - n0} bytes, expected {part.size}")
@@ -202,11 +284,12 @@ class ModelWriter:
                         raise IOError(f"{src}: short read")
                     put(b)
                     left -= len(b)
-        self._check(name, pos)
-        self.entries.append((name, off, pos, h.digest()))
+        self._record(name, off, pos, h.digest())
         return offsets
 
     def close(self) -> None:
+        if self.sizes_only:
+            return
         end = self.f.tell()
         self.f.seek(0)
         self.f.write(build_header(0, 0, b"\0" * 32, end, [(n, 0, o, b, d) for n, o, b, d in self.entries]))

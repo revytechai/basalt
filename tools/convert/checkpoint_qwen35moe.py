@@ -165,5 +165,5 @@ class MoePlan(Q.Plan):
                       "half to four times amax / 6, E2M1 to nearest"}}
 
 
-def build(a, Job, fingerprint, die) -> None:
-    Q.build(a, Job, fingerprint, die, MoePlan)
+def build(a, Job, fingerprint, die, size_pass=None) -> None:
+    Q.build(a, Job, fingerprint, die, MoePlan, size_pass)

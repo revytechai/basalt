@@ -904,7 +904,6 @@ class DryRunCliGuardTest(unittest.TestCase):
             ("requant-dense-q6k", ["--requant-dense-q6k", p, "--out", o, "--force", "--dry-run"]),
             ("exl3", ["--exl3", c, "--sections-from", p, "--out", o, "--force", "--dry-run"]),
             ("sections-from-checkpoint", ["--sections-from", p, "--checkpoint", c, "--out", o, "--force", "--dry-run"]),
-            ("checkpoint", ["--checkpoint", c, "--out", o, "--force", "--dry-run"]),
             ("inkling2-gguf", ["--gguf", ig, "--out", o, "--force", "--dry-run"]),
         ]
         for label, argv in cases:

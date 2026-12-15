@@ -53,10 +53,11 @@ import model_sections as S
 import pack_build as P
 from checkpoint_ernie55 import _pread_bytes, mxfp4_dequant  # noqa: F401
 from checkpoint_experts import mxfp4_rows  # noqa: E402
+from size_pass import check_part_limit, print_size_plan  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from model_file import TENSOR_ALIGN, Stream, part_bytes_for, parts_layout  # noqa: E402
+from model_file import TENSOR_ALIGN, Stream, parts_layout  # noqa: E402
 
 ARCH = "ergo"
 MXFP4 = 39
@@ -513,7 +514,7 @@ def model_kv(ck: ErgoCheckpoint, name: str) -> dict:
 
 
 def _write_experts(job, experts, pool) -> None:
-    job.chunks("experts", experts.chunks(pool))
+    job.chunks("experts", experts.chunks(pool), experts.total)
     if job.w.entries[-1][2] != experts.total:
         raise S.ConvertError(f"experts: {job.w.entries[-1][2]} bytes written, {experts.total} planned")
     job.bytes("experts.layout", experts.layout_text())
@@ -574,27 +575,6 @@ def size_plan(plan, experts) -> list[tuple[str, int]]:
     return [("experts", experts.total), ("gguf", gguf_layout(plan)[1])]
 
 
-def check_part_limit(sizes: list[tuple[str, int]], limit: int) -> str | None:
-    """The refusal for the first section a part of `limit` bytes cannot hold (a section is never split across parts),
-    with the --max-part-gb that would hold it; None when all fit."""
-    for name, size in sizes:
-        need = part_bytes_for(size)
-        if need > limit:
-            return (f"section {name}: {size} bytes, more than one part of --max-part-gb {limit / 1e9:g} may hold "
-                    f"(refused in the size pass, before writing). A section is never split across parts; raise "
-                    f"--max-part-gb to at least {-(-need // 10 ** 9)} (the format's offsets are 64-bit; a pack for "
-                    f"Hugging Face, which caps a file at 500 GB, needs smaller sections)")
-    return None
-
-
-def print_size_plan(sizes: list[tuple[str, int]], limit: int, refusal: str | None) -> None:
-    """The dry run's report: each large section's size, then whether they fit a part of `limit` bytes."""
-    for n, size in sizes:
-        print(f"size plan: {n:<10} {size} bytes ({size / 1e9:.3f} GB)")
-    if not refusal:
-        print(f"size plan: the large sections ({', '.join(n for n, _ in sizes)}) fit --max-part-gb {limit / 1e9:g}")
-
-
 def build(a, Job, fingerprint, die) -> None:
     out = pathlib.Path(a.out)
     if out.exists() and not a.force and not a.dry_run:   # first, before the checkpoint scan (a dry run writes nothing)
@@ -618,7 +598,7 @@ def build(a, Job, fingerprint, die) -> None:
 
     def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
-            print("writing sections:", flush=True)
+            S.announce_sections()
             P.write_tokenizer_sections(job, kv, pathlib.Path(tmp))
             _write_experts(job, experts, pool)
             tens = _write_gguf(job, plan, pool)
@@ -626,4 +606,4 @@ def build(a, Job, fingerprint, die) -> None:
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
     job = P.write_staged_pack(out, a.force, Job, die, body)
-    print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
+    print(S.done_line(job, out, time.time() - job.t0), flush=True)

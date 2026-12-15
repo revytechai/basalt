@@ -44,6 +44,10 @@ from model_file import TENSOR_ALIGN  # noqa: E402
 
 MXFP4, F8_ROWS, MXFP8 = 39, 43, 46
 ENGRAM_ROW = 256
+CONFIG_JSON = "config.json"
+SCALE_SUFFIX = ".scale"
+DSPARK_GGUF = "dspark/gguf"      # the drafter section
+VISION_MMPROJ = "vision/mmproj"  # the vision encoder section
 EXPERT_RE = re.compile(r"^layers\.(\d+)\.ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)$")
 ENGRAM_RE = re.compile(r"^layers\.(\d+)\.engram\.embed\.(weight|scale)$")
 SIDE = re.compile(r"^(mtp\.|vision\.|aligner\.|image_)")   # the drafter and the vision encoder
@@ -164,10 +168,10 @@ class Shards:
 
     def __init__(self, d, stream: bool, record):
         self.dir, self.stream, self.record = pathlib.Path(d), stream, record
-        for f in ("config.json", "model.safetensors.index.json"):
+        for f in (CONFIG_JSON, "model.safetensors.index.json"):
             if not (self.dir / f).is_file():
                 raise S.ConvertError(f"{self.dir / f} not found")
-        self.config = json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
+        self.config = json.loads((self.dir / CONFIG_JSON).read_text(encoding="utf-8"))
         self.where = json.loads((self.dir / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
         self.heads: dict[str, tuple[dict, int]] = {}
         self.records: list[dict] = []
@@ -240,7 +244,7 @@ class Plan:
             if m:
                 (engram_w if m.group(2) == "weight" else engram_s)[int(m.group(1))] = ck.where[name]
                 continue
-            if name.endswith(".scale") and name[:-6] + ".weight" in ck.where:
+            if name.endswith(SCALE_SUFFIX) and name[:-6] + ".weight" in ck.where:
                 continue
             m = re.match(r"^layers\.(\d+)\.(.+)$", name)
             if m and m.group(2) in ENGRAM_GATE:
@@ -265,8 +269,8 @@ class Plan:
         self.engram: list[tuple[int, str]] = sorted((l, max(engram_w[l], engram_s[l])) for l in engram_w)
         # every shard read, the one each item waits for (the last of its tensors and their scales), and when each
         # shard is no longer needed
-        deps = {k: {ck.where[n] for n in srcs} | {ck.where[n[:-7] + ".scale"] for n in srcs
-                                                 if n.endswith(".weight") and n[:-7] + ".scale" in ck.where}
+        deps = {k: {ck.where[n] for n in srcs} | {ck.where[n[:-7] + SCALE_SUFFIX] for n in srcs
+                                                 if n.endswith(".weight") and n[:-7] + SCALE_SUFFIX in ck.where}
                 for k, (_, srcs, _) in self.items.items()}
         self.files = sorted(set(files) | {f for d in deps.values() for f in d} | set(engram_w.values()) | set(engram_s.values()))
         last = self.files.index(files[-1])
@@ -333,7 +337,7 @@ class Converter:
             self.put(key, x.astype("<f4").tobytes(), ty, method, [src], ne)
             return
         if dt == "F8_E4M3":
-            s_name = src[:-7] + ".scale"
+            s_name = src[:-7] + SCALE_SUFFIX
             if s_name not in self.ck.where:
                 raise S.ConvertError(f"{src} is F8_E4M3 and has no {s_name}")
             self.ck.need(s_name, "F8_E8M0", [(shape[0] + 31) // 32, (shape[1] + 31) // 32])
@@ -527,7 +531,7 @@ def build(a, Job, source_record) -> None:
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 tokenizer.extract_metadata(kv, pathlib.Path(tmp))
-                print("writing sections:", flush=True)
+                S.announce_sections()
                 for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
                     job.file(f"tokenizer/{p.name}", p)
             write_experts(job, c)
@@ -548,9 +552,9 @@ def build(a, Job, source_record) -> None:
             tens[et.name] = {"type": et.type_name, "type_id": F8_ROWS, "shape": et.shape, "bytes": engram_bytes,
                              "offset": 0, "section": "engram"}
             dspark = side_gguf(c, "dspark/", R.dspark_kv(c.ck.config, typed_tok, name))
-            job.chunks("dspark/gguf", dspark.chunks())
+            job.chunks(DSPARK_GGUF, dspark.chunks())
             mmproj = side_gguf(c, "vision/", R.mmproj_kv(c.ck.config, name))
-            job.chunks("vision/mmproj", mmproj.chunks())
+            job.chunks(VISION_MMPROJ, mmproj.chunks())
             sizes = {e[0]: e[2] for e in w.entries}
             meta = {
                 "format": "basalt", "version": 2, "name": name,
@@ -562,11 +566,11 @@ def build(a, Job, source_record) -> None:
                 "license": arch.license(kv),
                 **arch.meta_extra(kv, info, {et.name: et}),
                 "mtp": None,
-                "vision": {"mmproj": "vision/mmproj", "mmproj_bytes": sizes["vision/mmproj"], "extra": []},
-                "dspark": {"section": "dspark/gguf", "bytes": sizes["dspark/gguf"], "architecture": "dflash"},
+                "vision": {"mmproj": VISION_MMPROJ, "mmproj_bytes": sizes[VISION_MMPROJ], "extra": []},
+                "dspark": {"section": DSPARK_GGUF, "bytes": sizes[DSPARK_GGUF], "architecture": "dflash"},
                 "checkpoint": {
                     "dir": d.name,
-                    "config_sha256": hashlib.sha256((d / "config.json").read_bytes()).hexdigest(),
+                    "config_sha256": hashlib.sha256((d / CONFIG_JSON).read_bytes()).hexdigest(),
                     "tokenizer_sha256": hashlib.sha256((d / "tokenizer.json").read_bytes()).hexdigest(),
                     "experts": {"format": "mxfp4", "source": "w1 (gate), w3 (up), w2 (down): weight (E2M1 pairs), "
                                 "scale (E8M0 per 32)", "repack": METHODS["mxfp4"]},
@@ -591,4 +595,4 @@ def build(a, Job, source_record) -> None:
                     pass
                 partial.unlink(missing_ok=True)
     S.publish_pack(partial, out, a.force)
-    print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
+    print(S.done_line(job, out, time.time() - job.t0), flush=True)

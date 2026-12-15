@@ -70,13 +70,15 @@ def from_checkpoint(a) -> None:
     """The language model straight from an NVFP4 safetensors checkpoint (routed experts moved into Basalt's layout,
     every other tensor converted once from BF16, the n-gram table from FP8 or NVFP4, metadata and tokenizer from the
     checkpoint's files); drafter and vision are copied from BASE byte for byte."""
+    # the size pass rides on a copy of the arguments, so the signature (and its lizard finding) stays as it was
+    size_pass = getattr(a, "size_pass", None)
     import multiprocessing
     import checkpoint as C
     out = Path(a.out)
     src = Path(a.sections_from) if a.sections_from else None
     if src is not None and src.is_file() and json.loads(ModelFile(str(src)).read("meta")).get("arch") == "glm5next":
         import checkpoint_glm5next as G
-        G.build(a, Job, source_record)
+        G.build(a, Job, source_record, size_pass)
         return
     if a.stream_shards:
         die("--stream-shards needs a DeepSeek-V4.1 --checkpoint")
@@ -146,7 +148,7 @@ def from_checkpoint(a) -> None:
     # #lizard forgives -- from_checkpoint's write steps, moved unchanged into the staged-pack body (the function was over the limits before)
     def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool, contextlib.ExitStack() as stack:
-            print("writing sections:", flush=True)
+            S.announce_sections(size_pass)
             P.write_tokenizer_sections(job, kv, Path(tmp))
             job.chunks("dense", dense.chunks())
             job.bytes("dense.index", dense.index_text())
@@ -158,7 +160,7 @@ def from_checkpoint(a) -> None:
                 job._report("experts", job.w.entries[-1][2], time.time() - t0)
                 job.bytes("experts.layout", mx8.layout_text())
             elif experts is not None:
-                job.chunks("experts", experts.chunks(pool))
+                job.chunks("experts", experts.chunks(pool), experts.total)
                 job.bytes("experts.layout", experts.layout_text())
             t = time.time()
             parts = []
@@ -282,8 +284,8 @@ def from_checkpoint(a) -> None:
                     "copied": [n for n in base.names() if n.startswith(("mtp/", "vision/"))]}}
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
-    job = P.write_staged_pack(out, a.force, Job, die, body)
-    print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
+    job = P.write_staged_pack(out, a.force, Job, die, body, size_pass)
+    print(S.done_line(job, out, time.time() - job.t0, size_pass), flush=True)
 
 
 # BASE's other forms of its own projections, head and hyper-connection matrices (--dense-i8, --head-i8, --hc-fp8): not
@@ -418,10 +420,10 @@ def from_exl3(a) -> None:
     ok = False
     try:
         with multiprocessing.Pool(a.workers) as pool:
-            print("writing sections:", flush=True)
+            S.announce_sections()
             for name in base.names():
                 if name == "experts":
-                    job.chunks("experts", experts.chunks(pool))
+                    job.chunks("experts", experts.chunks(pool), experts.total)
                     job.bytes("experts.layout", experts.layout_text())
                 elif name == "dense":
                     job.chunks("dense", dense.chunks())
@@ -502,7 +504,7 @@ def from_exl3(a) -> None:
                 pass
             partial.unlink(missing_ok=True)
     os.replace(partial, out)
-    print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
+    print(S.done_line(job, out, time.time() - job.t0), flush=True)
 
 
 def requant_dense(a) -> None:

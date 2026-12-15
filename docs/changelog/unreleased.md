@@ -17,6 +17,11 @@ Changes on `main` since [0.7.3](0.7.3.md), for the next release.
 - **Ergo size pass before writing.** An Ergo conversion works out the size of its `experts` and `gguf` sections before it
   reads or writes weights, and refuses a section larger than one part of `--max-part-gb`, naming the limit that would hold
   it. `--dry-run` with an Ergo `--checkpoint` runs only this pass ([pull request 37](https://github.com/revytechai/basalt/pull/37): the Ergo size pass).
+- **Size pass for every model family.** The pack writer refuses a section larger than one part of `--max-part-gb` before it
+  reads any of it when the converter declares the section's size; a section of undeclared size is refused as it is
+  written, before the bytes that do not fit, and the dry run lists it as not checked. `--dry-run` works with every `--checkpoint`
+  family: the converter runs in a size pass that writes nothing (`tools/convert/size_pass.py`). A design for splitting a
+  section across parts (for Hugging Face's 500 GB file limit) is in `tools/convert/SIZE_PASS.md`.
 - **Shared builder steps.** The checkpoint converters share staging, tokenizer sections, expert writing, atomic publishing
   and the metadata tables in `tools/convert/pack_build.py` ([pull request 39](https://github.com/revytechai/basalt/pull/39): shared builder steps).
 

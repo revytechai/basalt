@@ -67,8 +67,8 @@ class DryWriter:
     def add_file(self, name, src, offset=0, size=None):
         self.add_size(name, os.path.getsize(src) - offset if size is None else size)
 
-    def add_chunks(self, name, chunks):
-        return self.add_size(name, sum(len(b) for b in chunks))
+    def add_chunks(self, name, chunks, size=None):
+        return self.add_size(name, sum(len(b) for b in chunks) if size is None else size)
 
     def add_parts(self, name, parts, align=TENSOR_ALIGN):
         pos, offsets = 0, []
@@ -89,6 +89,7 @@ class Job:
         self.rows: list[tuple[str, int]] = []
         self.t0 = time.time()
         self.dry = isinstance(writer, DryWriter)
+        self.sizes_only = bool(getattr(writer, "sizes_only", False))    # a size pass: the sizes, no bytes
         self.index: dict[str, bytes] = {}        # a dry run's dense indexes: the hc8 section's size comes from them
 
     def _report(self, name, nbytes, secs):
@@ -114,12 +115,15 @@ class Job:
 
     def chunks(self, name, chunks, size=None):
         t = time.time()
-        n = self.w.add_size(name, size) if size is not None and self.dry else self.w.add_chunks(name, chunks)
+        n = self.w.add_size(name, size) if size is not None and self.dry else self.w.add_chunks(name, chunks, size)
         self._report(name, n, time.time() - t)
 
     def hc8(self):
         """The `hc8` section, from the `dense` and `mtp/dense` sections already written."""
         t = time.time()
+        if self.sizes_only:
+            self.w.unknown.append("hc8")   # a size pass has no bytes to compute it from
+            return
         if self.dry:
             try:
                 n = self.w.add_size("hc8", H.size(self.index["dense.index"], self.index.get("mtp/dense.index")))
