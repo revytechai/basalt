@@ -18,6 +18,7 @@ namespace {
 constexpr int kThreads = 256;           // the block width of every kernel here
 constexpr int kWarps = kThreads / 32;   // the warps of a block: one per row in the MXFP4 kernels
 constexpr int kMaxExperts = 1024;       // router_topk_kernel's n_expert
+constexpr int kNoExpert = 0x7fffffff;  // an empty candidate in the router's reductions (the reference's best < 0)
 constexpr int kMaxTopK = 32;            // router_topk_kernel's top_k
 constexpr int kMaxSharedFloats = 8192;  // the row kernels hold their vector in shared memory (32 KiB of the 48 a
                                         // block may use without opting in to more)
@@ -25,11 +26,13 @@ constexpr int kMaxSharedFloats = 8192;  // the row kernels hold their vector in 
 constexpr int kBlock = ref::kBlock;            // values per MXFP4 block
 constexpr int kBlockBytes = ref::kBlockBytes;  // bytes per block: the E8M0 scale and 16 bytes of E2M1 nibble pairs
 
-// The E2M1 code table of ref::kE2M1 (ref_ops.hpp's mxfp4_dequant_row) in device memory, as the kernels cannot index a
-// host table.  The values are the reference's; they are written out again here, and a change there is a change here.
+// The E2M1 code table in device memory, as the kernels cannot index a host table: built from ref::kE2M1 itself, so
+// the two cannot drift (test_e2m1_codes_device checks every code against the literal values).
 __device__ __constant__ float kE2M1Dev[16] = {
-    0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
-    0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f,
+    ref::kE2M1[0],  ref::kE2M1[1],  ref::kE2M1[2],  ref::kE2M1[3],
+    ref::kE2M1[4],  ref::kE2M1[5],  ref::kE2M1[6],  ref::kE2M1[7],
+    ref::kE2M1[8],  ref::kE2M1[9],  ref::kE2M1[10], ref::kE2M1[11],
+    ref::kE2M1[12], ref::kE2M1[13], ref::kE2M1[14], ref::kE2M1[15],
 };
 
 /// ref::bf16_round in float on the device: the value's bit pattern rounded to its top 16 bits, ties to even.
@@ -82,8 +85,8 @@ __global__ void residual_gate_kernel(const float* __restrict__ branch, const flo
 /// whatever its value and a pick never comes back empty.
 // An empty candidate never beats an expert, even one whose value is -inf (below the -DBL_MAX it carries).
 __device__ __forceinline__ bool better(double a, int ia, double b, int ib) {
-    if (ia == 0x7fffffff) return false;
-    if (ib == 0x7fffffff) return true;
+    if (ia == kNoExpert) return false;
+    if (ib == kNoExpert) return true;
     return a > b || (a == b && ia < ib);
 }
 
@@ -131,7 +134,7 @@ __global__ void __launch_bounds__(kThreads) router_topk_kernel(const float* __re
     const int picks = top_k < n_expert ? top_k : n_expert;
     for (int k = 0; k < picks; ++k) {
         double bv = -DBL_MAX;
-        int bi = 0x7fffffff;
+        int bi = kNoExpert;
         for (int e = tid; e < n_expert; e += kThreads)
             if (!taken[e] && better(sel[e], e, bv, bi)) {
                 bv = sel[e];
@@ -145,7 +148,7 @@ __global__ void __launch_bounds__(kThreads) router_topk_kernel(const float* __re
         __syncthreads();
         if (tid == 0) {
             double v = -DBL_MAX;
-            int id = 0x7fffffff;
+            int id = kNoExpert;
             for (int w = 0; w < kWarps; ++w)
                 if (better(red_v[w], red_i[w], v, id)) {
                     v = red_v[w];
@@ -161,7 +164,7 @@ __global__ void __launch_bounds__(kThreads) router_topk_kernel(const float* __re
     for (int k = tid; k < picks; k += kThreads) {
         const int id = picked[k];
         idx[(size_t) t * (size_t) top_k + (size_t) k] = id;
-        weight[(size_t) t * (size_t) top_k + (size_t) k] = bf16_round(score[id] / (total + 1e-20f) * scaling);
+        weight[(size_t) t * (size_t) top_k + (size_t) k] = bf16_round(score[id] / (total + (float) ref::kRouteEps) * scaling);
     }
 }
 
