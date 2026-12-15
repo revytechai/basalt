@@ -35,6 +35,12 @@ if(BUILD_TESTING)
   target_link_libraries(ergo_q2_test PRIVATE warnings)
   basalt_cpu_test(NAME ergo_q2_test COMMAND ergo_q2_test)
   set_tests_properties(ergo_q2_test PROPERTIES TIMEOUT 30)
+  # warm restart: the cache snapshot's round trip, its refusals (another pack or block size, damage), preload order
+  add_executable(ergo_cache_snapshot_test src/models/ergo/cache_snapshot_test.cpp)
+  target_include_directories(ergo_cache_snapshot_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(ergo_cache_snapshot_test PRIVATE platform warnings)
+  basalt_cpu_test(NAME ergo_cache_snapshot_test COMMAND ergo_cache_snapshot_test)
+  set_tests_properties(ergo_cache_snapshot_test PROPERTIES TIMEOUT 30)
 endif()
 if(BASALT_CUDA)
   # the ops of src/models/ergo/ref_ops.hpp on the device (kernels/ops.cu): the RMS norm, the residual gate, the sigmoid

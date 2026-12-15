@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace basalt::models::ergo {
@@ -59,6 +61,28 @@ struct TierChange {
     Tier from = Tier::Disk, to = Tier::Disk;
 };
 
+/// A block's persisted state (a warm-restart snapshot's record): its key, aged count, last use (the cache clock) and
+/// tier as of the last rebalance; no pin, since pins come from code, never a file.
+struct SnapshotBlock {
+    uint64_t key = 0;
+    double count = 0.0;
+    uint64_t last = 0;
+    Tier tier = Tier::Disk;
+};
+
+/// One tracked block as the cache holds it: the persisted state plus its pin (slices to a SnapshotBlock).
+struct BlockState : SnapshotBlock {
+    bool pinned = false;
+};
+
+/// The one "hotter" ranking, shared by the restore clamp and the reload order: the higher count, then the more
+/// recent use, then the lower key (a total order, so ties never depend on table order).
+inline bool hotter(const SnapshotBlock& a, const SnapshotBlock& b) {
+    if (a.count != b.count) return a.count > b.count;
+    if (a.last != b.last) return a.last > b.last;
+    return a.key < b.key;
+}
+
 /// Block-level LFU with aging and precision tiers.
 class BlockLfu {
 public:
@@ -67,6 +91,9 @@ public:
         size_t low_slots = 0;      // blocks resident as low-precision copies
         uint32_t decay_every = 0;  // halve every count after this many step() calls; 0 never decays
     };
+
+    /// Where every pinned block sits, the one rule rebalance() and import_state() both apply.
+    static constexpr Tier kPinnedTier = Tier::Full;
 
     explicit BlockLfu(Config c) : cfg_(c) {}
 
@@ -137,9 +164,9 @@ public:
             e.tier = to;
         }
         for (auto& [k, e] : map_)
-            if (e.pinned && e.tier != Tier::Full) {
-                changes.push_back({k, e.tier, Tier::Full});
-                e.tier = Tier::Full;
+            if (e.pinned && e.tier != kPinnedTier) {
+                changes.push_back({k, e.tier, kPinnedTier});
+                e.tier = kPinnedTier;
             }
         return changes;
     }
@@ -164,6 +191,49 @@ public:
         return n;
     }
 
+    /// The decay setting this cache ages under (step() calls between halvings; 0 never decays).
+    uint32_t decay_every() const { return cfg_.decay_every; }
+
+    /// The cache clock: step() calls so far (the aging state: the next decay is at the next multiple of decay_every).
+    uint64_t clock() const { return clock_; }
+
+    /// Every tracked block, ordered by key (a snapshot's content).
+    std::vector<BlockState> export_state() const {
+        std::vector<BlockState> out;
+        out.reserve(map_.size());
+        for (const auto& [k, e] : map_) out.push_back({{k, e.count, e.last, e.tier}, e.pinned});
+        std::sort(out.begin(), out.end(), [](const BlockState& a, const BlockState& b) { return a.key < b.key; });
+        return out;
+    }
+
+    /// Every tracked block's persisted state, ordered by key (a snapshot's records: export_state without the pins).
+    std::vector<SnapshotBlock> snapshot_blocks() const {
+        std::vector<SnapshotBlock> out;
+        for (const BlockState& b : export_state()) out.push_back(b);   // the slice: every persisted field
+        return out;
+    }
+
+    /// Replaces the table and the clock with a snapshot's (a warm restart).  The Config stays this cache's own, so
+    /// restored tiers are clamped to it: unpinned Full blocks past full_slots drop to Low and unpinned Low blocks
+    /// past low_slots to Disk, the hottest kept (by hotter(), as preload_order ranks them).  Pins come from
+    /// code, not from the file (a SnapshotBlock has none): every block this cache pinned with pin() before the import
+    /// stays pinned, and Full whatever tier the snapshot recorded (as rebalance places every pinned block), so the
+    /// resident set holds every pinned block and a snapshot cannot pin blocks past the slots.
+    void import_state(const std::vector<SnapshotBlock>& blocks, uint64_t clock) {
+        std::unordered_map<uint64_t, Entry> kept;
+        for (const auto& [k, en] : map_)
+            if (en.pinned) kept[k] = {en.count, en.last, kPinnedTier, true};
+        for (const SnapshotBlock& b : blocks) {
+            const auto it = map_.find(b.key);   // the table before the import (test_import_duplicate_no_pin)
+            const bool pinned = it != map_.end() && it->second.pinned;
+            kept[b.key] = {b.count, b.last, pinned ? kPinnedTier : b.tier, pinned};
+        }
+        map_ = std::move(kept);
+        clock_ = clock;
+        clamp_tier(Tier::Full, cfg_.full_slots, Tier::Low);
+        clamp_tier(Tier::Low, cfg_.low_slots, Tier::Disk);
+    }
+
 private:
     struct Entry {
         double count = 0.0;
@@ -171,6 +241,18 @@ private:
         Tier tier = Tier::Disk;
         bool pinned = false;
     };
+    /// Keeps the hottest slots unpinned blocks of tier t and moves the rest to down.
+    void clamp_tier(Tier t, size_t slots, Tier down) {
+        std::vector<std::pair<uint64_t, Entry*>> in;
+        for (auto& [k, e] : map_)
+            if (e.tier == t && !e.pinned) in.push_back({k, &e});
+        if (in.size() <= slots) return;
+        std::sort(in.begin(), in.end(), [](const auto& a, const auto& b) {
+            return hotter(SnapshotBlock{a.first, a.second->count, a.second->last, Tier::Disk},
+                          SnapshotBlock{b.first, b.second->count, b.second->last, Tier::Disk});
+        });
+        for (size_t i = slots; i < in.size(); ++i) in[i].second->tier = down;
+    }
     Config cfg_;
     uint64_t clock_ = 0;
     static constexpr double kForgetCount = 1e-6;
