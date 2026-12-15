@@ -6,13 +6,12 @@
 // the rows of a window can be computed together, and the MoE branch of every row can be routed first so the union of
 // their experts is read once (expert_union in generic_spec.hpp).
 //
-// This reference computes the rows in order with the decode-step op ref::attention_branch. It is the definition a
+// This reference computes the rows in order with the model's own decode-step attention, given as `step`. It is the definition a
 // batched kernel is held to, not a batched kernel itself. The test checks it against properties that do not depend on
 // how it loops: causality (a row's output does not change when later rows change), the cache rows it writes, and its
 // refusals.
 #pragma once
 
-#include "models/ergo/ref_ops.hpp"
 
 #include <cstdint>
 #include <string>
@@ -26,24 +25,26 @@ struct KvRows {
     int cap_rows = 0;
 };
 
-/// Runs n rows x [n, hidden] (each row BF16-rounded, as attention_branch takes its input) through one attention
-/// branch at positions pos .. pos + n - 1: every row's k and v land in its cache row, and row r attends causally over
-/// rows 0 .. pos + r. out gets [n, hidden]. kv.k and kv.v hold kv.cap_rows rows each. The caches keep every row written (a
-/// rejected draft's rows are overwritten by the next write, see KvWindow).
-/// False, with err set and nothing written, for n <= 0, pos < 0, cap_rows <= 0, pos + n > cap_rows, or a null pointer.
-inline bool attention_rows(const basalt::models::ergo::ref::AttnWeights& a, const float* x, int n, const KvRows& kv,
-                           int pos, float* out, std::string& err) {
-    float* const k_cache = kv.k;
-    float* const v_cache = kv.v;
-    const int cap_rows = kv.cap_rows;
+/// `step(x_row, pos, kv, out_row)` runs one decode step of one attention branch at `pos` on the input row x_row [hidden],
+/// writing that position's k and v into kv's caches and out_row [hidden]. The caches it writes are the ones checked. Any model's decode-step attention
+/// can be passed, so the verify window is model-neutral.
+///
+/// Runs n rows x [n, hidden] through `step` at positions pos .. pos + n - 1, in order: row r's k and v land in its
+/// cache row, and row r attends causally over rows 0 .. pos + r (the step's own rule). out gets [n, hidden]. The caches
+/// keep every row written (a rejected draft's rows are overwritten by the next write, see KvWindow).
+/// False, with err set and nothing written, for n <= 0, pos < 0, hidden <= 0, kv.cap_rows <= 0,
+/// pos + n > kv.cap_rows, or a null pointer.
+template <class Step>
+inline bool attention_rows(Step&& step, int hidden, const float* x, int n, const KvRows& kv, int pos, float* out,
+                           std::string& err) {
     if (n <= 0) { err = "attention rows: no rows"; return false; }
     if (pos < 0) { err = "attention rows: negative position"; return false; }
-    if (cap_rows <= 0) { err = "attention rows: empty cache"; return false; }
-    if (!x || !out || !k_cache || !v_cache) { err = "attention rows: null pointer"; return false; }
-    if ((int64_t) pos + n > cap_rows) { err = "attention rows: the window runs past the cache"; return false; }
+    if (hidden <= 0) { err = "attention rows: hidden is not positive"; return false; }
+    if (kv.cap_rows <= 0) { err = "attention rows: empty cache"; return false; }
+    if (!x || !out || !kv.k || !kv.v) { err = "attention rows: null pointer"; return false; }
+    if ((int64_t) pos + n > kv.cap_rows) { err = "attention rows: the window runs past the cache"; return false; }
     for (int r = 0; r < n; ++r)
-        basalt::models::ergo::ref::attention_branch(a, x + (size_t) r * (size_t) a.hidden, k_cache, v_cache, pos + r,
-                                                   out + (size_t) r * (size_t) a.hidden);
+        step(x + (size_t) r * (size_t) hidden, pos + r, kv, out + (size_t) r * (size_t) hidden);
     return true;
 }
 
