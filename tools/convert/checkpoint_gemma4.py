@@ -474,9 +474,16 @@ def tokenizer_kv(ck: C.Checkpoint) -> dict:
     if max(rev) >= n_vocab:
         raise S.ConvertError(f"tokenizer.json: id {max(rev)} is beyond the vocabulary of {n_vocab}")
     tokens, types, raw_of = [], [], {}
+    # the tokens merges name, a merge's two halves and its result: an added, non-special token among them (Ergo's
+    # '\n' and '\n\n') is a vocabulary token as well, so it is spelled and merged like one
+    in_merges = set()
+    for mg in model.get("merges", []):
+        a, b = mg if isinstance(mg, list) else mg.split(" ")
+        in_merges.update((a, b, a + b))
     seen = {}
     for i in range(n_vocab):
-        if i in added:
+        if i in added and not (not added[i].get("special") and rev.get(i) == added[i]["content"]
+                               and added[i]["content"] in in_merges):
             tokens.append(added[i]["content"])
             types.append(C.CONTROL if added[i].get("special") else C.USER_DEFINED)
             continue

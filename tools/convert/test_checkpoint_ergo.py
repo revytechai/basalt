@@ -474,5 +474,41 @@ class TestCheckpointErgo(unittest.TestCase):
             self.assertEqual([p.name for p in pathlib.Path(td).iterdir() if p.name.startswith(".")], [])
 
 
+
+class AddedNewlineTokenizer(unittest.TestCase):
+    """Ergo's real tokenizer lists '\n' and '\n\n' as added, non-special tokens that sit in the BPE vocabulary at
+    their own ids and that merges use ('\n' + '\n' -> '\n\n'). They must be spelled and merged like any vocabulary
+    token; an added token no merge uses keeps its user-defined text, a special one stays a control token."""
+
+    def test_added_tokens_in_merges(self):
+        import types
+        import checkpoint as C
+        import checkpoint_gemma4 as G4
+        nl = chr(10)
+        vocab = {f"<0x{b:02X}>": b for b in range(256)}
+        vocab.update({nl: 256, nl + nl: 257, "a": 258, "aa": 259, "<x>": 260, "<eos>": 261})
+        added = [{"id": 256, "content": nl, "special": False, "normalized": True},
+                 {"id": 257, "content": nl + nl, "special": False, "normalized": True},
+                 {"id": 260, "content": "<x>", "special": False},
+                 {"id": 261, "content": "<eos>", "special": True}]
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "tokenizer.json").write_text(json.dumps({
+                "added_tokens": added,
+                "normalizer": {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"},
+                "model": {"type": "BPE", "byte_fallback": True, "vocab": vocab,
+                          "merges": [[nl, nl], ["a", "a"]]}}), encoding="utf-8")
+            (root / "tokenizer_config.json").write_text(json.dumps({"eos_token": "<eos>"}), encoding="utf-8")
+            kv = G4.tokenizer_kv(types.SimpleNamespace(dir=root, text={"vocab_size": 262}))
+        tokens, ttype, merges = kv["tokenizer.ggml.tokens"], kv["tokenizer.ggml.token_type"], kv["tokenizer.ggml.merges"]
+        lf = chr(0x10A)   # byte 0x0A in GPT-2's byte alphabet
+        self.assertEqual(tokens[256], lf)
+        self.assertEqual(tokens[257], lf + lf)
+        self.assertEqual(ttype[256], C.NORMAL)
+        self.assertEqual(ttype[257], C.NORMAL)
+        self.assertIn(lf + " " + lf, merges)
+        self.assertEqual((tokens[260], ttype[260]), ("<x>", C.USER_DEFINED))
+        self.assertEqual((tokens[261], ttype[261]), ("<eos>", C.CONTROL))
+
 if __name__ == "__main__":
     unittest.main()
