@@ -5,8 +5,11 @@ and layout lines, the router transpose, the F32 -> BF16 embedding, --core-q8, an
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -392,6 +395,50 @@ class TestCheckpointErgo(unittest.TestCase):
         wants_q8, ap = argparse.Namespace(core_q8=True), Ap()
         with self.assertRaisesRegex(SystemExit, "--core-q8 goes with an ergo checkpoint"):
             EG.check_core_q8(wants_q8, ap, "qwen3_5_moe")
+
+    def test_cache_block_key(self):
+        """The pack states its cache block size under the model-neutral key, and only when its rows tile a block."""
+        import checkpoint_ergo as EG
+
+        class G:
+            def __init__(self, hidden: int, ff: int):
+                self.hidden, self.ff = hidden, ff
+
+        # The mini geometry's rows do not tile a 69632-byte block: no key, so the pack is served by whole experts.
+        self.assertEqual(EG.cache_block_bytes(G(H, FF_EXP)), 0)
+        # The real geometry's 16 up rows and 32 down rows are exactly one block each: the key says so.
+        self.assertEqual(EG.cache_block_bytes(G(8192, 4096)), EG.CACHE_BLOCK_BYTES)
+        self.assertEqual(EG.CACHE_BLOCK_BYTES, 69632)
+        # A hidden size that is not whole 32-value MXFP4 groups has no block size, even when the truncated row tiles.
+        self.assertEqual(EG.cache_block_bytes(G(8200, 4096)), 0)
+        self.assertEqual(EG.cache_block_bytes(G(8192, 4100)), 0)
+        # The key model_kv adds: the model-neutral name with the block size, or nothing (and a notice) when none.
+        self.assertEqual(EG.cache_block_kv(G(8192, 4096)), {"moe.cache_block_bytes": 69632})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(EG.cache_block_kv(G(H, FF_EXP)), {})
+        self.assertIn("served by whole experts only", err.getvalue())
+
+    def test_cache_block_kv_in_model_kv(self):
+        """model_kv on the mini checkpoint states no block size, and says so."""
+        import checkpoint_ergo as EG
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td) / "ckpt"
+            make_mini_checkpoint(root, np.random.default_rng(7))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                kv = EG.model_kv(EG.ErgoCheckpoint(root), "test")
+        self.assertNotIn("moe.cache_block_bytes", kv)
+        self.assertIn("no moe.cache_block_bytes written", err.getvalue())
+
+    def test_cache_block_bytes_matches_cpp(self):
+        """The converter's block size is the C++ loader's: a pack the converter writes is one the loader opens."""
+        import checkpoint_ergo as EG
+        hpp = (pathlib.Path(__file__).resolve().parents[2] / "src/models/ergo/expert_cache.hpp").read_text(encoding="utf-8")
+        unit = re.search(r"kCacheBlockUnitBytes = (\d+);", hpp)
+        self.assertIsNotNone(unit)
+        self.assertIn("kCacheBlockBytes = kCacheBlockUnitBytes;", hpp)
+        self.assertEqual(int(unit.group(1)), EG.CACHE_BLOCK_BYTES)
 
     def test_rejects_unexpected_config(self):
         """A config the converter does not implement is refused with a message that says which key."""

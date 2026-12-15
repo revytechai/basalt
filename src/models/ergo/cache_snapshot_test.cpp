@@ -119,6 +119,32 @@ void put_bytes(const std::string& p, const std::vector<uint8_t>& b) {
     f.write(reinterpret_cast<const char*>(b.data()), (std::streamsize) b.size());
 }
 
+/// A snapshot built by hand (block size left unset) still round-trips through Ergo's wrappers: the writer fills in
+/// Ergo's fixed block size, as the reader does for the wanted one.
+void test_default_block_size_round_trip() {
+    ergo::CacheSnapshot s;
+    s.pack_id = kPack;
+    s.decay_every = 3;
+    std::string err;
+    expect(ergo::write_cache_snapshot(snap_path(), s, err), "a hand-built snapshot writes: " + err);
+    ergo::CacheSnapshot r;
+    expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3}, r, err) && r.block_bytes == ergo::kCacheBlockBytes,
+           "a hand-built snapshot reads back with Ergo's block size: " + err);    // the encoder (what the tests forge files with) follows the same rule
+    const std::vector<uint8_t> bytes = ergo::detail::encode(s);
+    {
+        std::ofstream f(snap_path(), std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize) bytes.size());
+    }
+    expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3}, r, err) && r.block_bytes == ergo::kCacheBlockBytes,
+           "a hand-built snapshot encoded by detail::encode reads back with Ergo's block size: " + err);
+    // and restore takes 0 as Ergo's own, as read does
+    ergo::BlockLfu c({2, 2, 3});
+    std::vector<uint64_t> reload;
+    expect(ergo::restore_cache_snapshot(snap_path(), kPack, c, reload, err, 0),
+           "restore with a block size of 0 means Ergo's own: " + err);
+
+}
+
 /// The block size is part of the match: a snapshot cut for another size is refused, a cache cut for another size
 /// refuses a good snapshot, and a matching non-default size is accepted.
 void test_block_size_match() {
@@ -525,6 +551,7 @@ void test_encode_size() {
 }  // namespace
 
 int main() {
+    test_default_block_size_round_trip();
     test_round_trip();
     test_refusals();
     test_block_size_match();

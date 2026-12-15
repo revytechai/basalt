@@ -22,5 +22,9 @@ Changes on `main` since [0.7.3](0.7.3.md), for the next release.
 
 ## Expert cache
 
+- **Model-neutral expert cache.** The block cache and warm-restart snapshot moved from `src/models/ergo/` to the shared
+  `src/moe/` (namespace `basalt::moe`), with tests for Qwen-style and DeepSeek-style layouts. The pack key is now
+  `moe.cache_block_bytes`; the loader still reads `ergo.cache_block_bytes` and refuses a pack whose two keys disagree. The
+  Ergo converter writes the key.
 - **Warm restart.** The expert cache can save its state to a snapshot file and reload it hottest first on the next start. A
   snapshot that does not match the pack is refused, and the cache starts cold ([pull request 38](https://github.com/revytechai/basalt/pull/38): warm restart).

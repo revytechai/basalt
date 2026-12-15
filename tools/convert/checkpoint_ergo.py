@@ -64,6 +64,13 @@ TYPE_ID = {"F32": 0, "Q8_0": 8, "BF16": 30, "MXFP4": 39}
 BLOB_ALIGN = 4096
 EXPERTS_PER_JOB = 8
 ROWS_PER_JOB = 1 << 22
+# The expert cache block: 16 up rows or 32 down rows of MXFP4, one contiguous 4 KiB-aligned read of an expert blob
+# (the same constant as src/models/ergo/expert_cache.hpp's kCacheBlockBytes, held equal by a test; provisional until the O_DIRECT reads pick
+# the multiple).  A geometry whose rows do not tile a block has no block size: its pack is served by whole experts.
+CACHE_BLOCK_UP_ROWS = 16
+CACHE_BLOCK_DOWN_ROWS = 32
+CACHE_BLOCK_BYTES = 17 * BLOB_ALIGN
+CACHE_BLOCK_KEY = "moe.cache_block_bytes"   # the model-neutral pack key (the loader still reads ergo.cache_block_bytes)
 
 # Checkpoint tensor (without `layers.N.`) -> (GGUF name after `blk.N.`, form). Forms:
 #   "proj"     BF16 projection as stored (Q8_0 with --core-q8)
@@ -422,6 +429,37 @@ def _job(args):
     return f"unknown job {kind}"
 
 
+def cache_block_bytes(g: Geometry) -> int:
+    """The cache block size this geometry's expert blobs are cut at, or 0 when they are not cut at all.
+
+    A block is 16 up rows or 32 down rows of MXFP4 (one contiguous 4 KiB-aligned read), so a geometry whose rows do not
+    tile a block, or whose blob is not a whole number of blocks, has no block size: its pack is served by whole experts.
+    """
+    if g.hidden % 32 or g.ff % 32:   # a row of MXFP4 is whole 32-value groups, or it is not cut into blocks
+        return 0
+    up_row = g.hidden // 32 * 17
+    dn_row = g.ff // 32 * 17
+    if up_row * CACHE_BLOCK_UP_ROWS != CACHE_BLOCK_BYTES or dn_row * CACHE_BLOCK_DOWN_ROWS != CACHE_BLOCK_BYTES:
+        return 0
+    up_bytes = g.ff * up_row
+    dn_bytes = g.hidden * dn_row
+    raw = up_bytes + dn_bytes
+    blob = -(-raw // BLOB_ALIGN) * BLOB_ALIGN
+    return CACHE_BLOCK_BYTES if blob % CACHE_BLOCK_BYTES == 0 else 0
+
+
+def cache_block_kv(g: Geometry) -> dict:
+    """The pack metadata that states this geometry's cache block size: {CACHE_BLOCK_KEY: size}, or {} with a notice on
+    stderr when the expert rows do not fill whole blocks (the pack is then served by whole experts, without the block
+    cache)."""
+    block = cache_block_bytes(g)
+    if block:
+        return {CACHE_BLOCK_KEY: block}
+    print(f"note: no {CACHE_BLOCK_KEY} written: the expert rows do not fill whole {CACHE_BLOCK_BYTES}-byte blocks, "
+          "so this pack is served by whole experts only (no block cache)", file=sys.stderr)
+    return {}
+
+
 def model_kv(ck: ErgoCheckpoint, name: str) -> dict:
     c = ck.config
     g = Geometry(c)
@@ -465,6 +503,9 @@ def model_kv(ck: ErgoCheckpoint, name: str) -> dict:
         "general.file_type": MXFP4,
         "general.quantization_version": 2,
     })
+    # The model-neutral key every MoE model's pack states its cache block size under (the loader refuses a pack whose
+    # size is not its own build's, and reads the ergo-era key of packs written before this name).
+    kv.update(cache_block_kv(g))
     tk = G4.tokenizer_kv(ck)                       # gemma4's SentencePiece-style tables, under the ergo pre name
     tk["tokenizer.ggml.pre"] = ARCH
     kv.update(tk)

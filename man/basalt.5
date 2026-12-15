@@ -77,16 +77,22 @@ Blocks are ranked by a use count that routing feeds, and the counts are halved
 from time to time, so a block that was hot once and went quiet ages out
 (least-frequently-used with aging).
 .Bl -tag -width Ds
-.It Li ergo.cache_block_bytes
+.It Li moe.cache_block_bytes
 The cache block size in bytes, a positive integer.
+The key is the same for every MoE model.
+Packs written before the rename carry
+.Li ergo.cache_block_bytes
+instead, which the loader still reads; a pack with both keys must give the
+same value in each, or the loader refuses it.
 It is fixed when the pack is written and is the same on every machine; it is
 never tuned per system.
 For Ergo a block is 69,632 bytes (17 pages of 4 KiB): 16 up-projection rows or
 32 down-projection rows of MXFP4 weights, one contiguous, 4 KiB-aligned read.
 The loader refuses a pack whose value is not this build's fixed block size,
 and its message says to re-pack the experts for this block size.
-No tool writes this key yet, so a pack whose key differs cannot use the block
-cache with this build.
+The Ergo converter writes this key when every expert's weight rows fill
+whole blocks exactly (16 up-projection rows or 32 down-projection rows per block,
+as Ergo's do); otherwise it prints a notice and writes no key.
 A pack without the key is served by whole experts only.
 .El
 .Sh WARM RESTART SNAPSHOT
