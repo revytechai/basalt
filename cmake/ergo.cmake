@@ -15,6 +15,13 @@ if(BUILD_TESTING)
   target_compile_definitions(ergo_ref_ops_test PRIVATE ERGO_TESTDATA_DIR="${CMAKE_CURRENT_LIST_DIR}/../src/models/ergo/testdata")
   basalt_cpu_test(NAME ergo_ref_ops_test COMMAND ergo_ref_ops_test)
   set_tests_properties(ergo_ref_ops_test PROPERTIES TIMEOUT 30)
+  # the pack loader on a tiny synthetic ergo pack: tensor table, expert layout and offsets, refusals
+  add_executable(ergo_pack_test src/models/ergo/pack_test.cpp src/models/ergo/pack.cpp)
+  target_include_directories(ergo_pack_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(ergo_pack_test PRIVATE model_file platform warnings)
+  target_compile_definitions(ergo_pack_test PRIVATE ERGO_TESTDATA_DIR="${CMAKE_CURRENT_LIST_DIR}/../src/models/ergo/testdata")
+  basalt_cpu_test(NAME ergo_pack_test COMMAND ergo_pack_test)
+  set_tests_properties(ergo_pack_test PROPERTIES TIMEOUT 30)
 endif()
 if(BASALT_CUDA)
   # the ops of src/models/ergo/ref_ops.hpp on the device (kernels/ops.cu): the RMS norm, the residual gate, the sigmoid
