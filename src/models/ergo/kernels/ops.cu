@@ -10,6 +10,7 @@
 
 #include <cfloat>
 #include <cstddef>
+#include <climits>
 #include <cstdint>
 
 namespace basalt::models::ergo {
@@ -220,6 +221,25 @@ __global__ void bf16_round_kernel(float* __restrict__ v, int64_t n) {
     if (i < n) v[i] = bf16_round(v[i]);
 }
 
+/// ref::bf16_matvec: out[r] = W_r . x, a warp per row, lane c taking values c, c + kWarpSize, ... as a product and
+/// a sum in float (the reference takes them in double), reduced over the warp; then ref::bf16_round when round_bf16
+/// is set.
+constexpr int kWarpSize = 32;   // the lanes of a warp: bf16_matvec_kernel's row stride
+static_assert(kThreads == kWarps * kWarpSize, "a block is kWarps whole warps");
+
+__global__ void __launch_bounds__(kThreads) bf16_matvec_kernel(const uint16_t* __restrict__ w, int n_out, int n_in,
+                                                              const float* __restrict__ x, bool round_bf16,
+                                                              float* __restrict__ out) {
+    const int lane = (int) threadIdx.x % kWarpSize;
+    const int row = (int) blockIdx.x * kWarps + (int) threadIdx.x / kWarpSize;
+    if (row >= n_out) return;
+    const uint16_t* wr = w + (size_t) row * (size_t) n_in;
+    float acc = 0.0f;
+    for (int c = lane; c < n_in; c += kWarpSize) acc = __fadd_rn(acc, __fmul_rn(__uint_as_float((unsigned) wr[c] << 16), x[c]));
+    acc = warp_sum(acc);
+    if (lane == 0) out[row] = round_bf16 ? bf16_round(acc) : acc;
+}
+
 }  // namespace
 
 cudaError_t rms_norm_launch(const float* x, const float* w, int n_rows, int n, float eps, float* out,
@@ -287,6 +307,15 @@ cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const
     if (const cudaError_t e = mxfp4_expert_down_launch(blob, hidden, ff, y, z, stream); e != cudaSuccess) return e;
     if (const cudaError_t e = rms_norm_launch(z, out_norm, 1, hidden, eps, out, stream); e != cudaSuccess) return e;
     return bf16_round_launch(out, hidden, stream);
+}
+
+cudaError_t bf16_matvec_launch(const uint16_t* w, int n_out, int n_in, const float* x, bool round_bf16, float* out,
+                               cudaStream_t stream) {
+    // n_in past INT_MAX - kWarpSize would overflow the kernel's lane stride
+    if (!w || !x || !out || n_out <= 0 || n_in <= 0 || n_in > INT_MAX - kWarpSize) return cudaErrorInvalidValue;
+    bf16_matvec_kernel<<<(unsigned) ((n_out + kWarps - 1) / kWarps), kThreads, 0, stream>>>(w, n_out, n_in, x,
+                                                                                           round_bf16, out);
+    return cudaGetLastError();
 }
 
 }  // namespace basalt::models::ergo
