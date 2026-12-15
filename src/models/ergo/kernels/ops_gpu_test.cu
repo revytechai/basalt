@@ -5,6 +5,7 @@
 #include "models/ergo/kernels/ops.cuh"
 
 #include "models/ergo/ref_ops.hpp"
+#include "models/ergo/q2.hpp"
 
 #include <cuda_runtime.h>
 
@@ -1334,6 +1335,45 @@ void test_decode_step() {
     check_decode_refusals(dm, wsp, {gi.data(), gw.data(), kLTopK}, d_logits.p, d_pick.p);
 }
 
+/// q2_dequant_launch against q2_dequant_row, bit for bit, on one cache block of seeded MXFP4 blocks converted to Q2
+/// (scales 1..252, all codes, all-zero and +-6 blocks), and its refusals.
+void test_q2_dequant() {
+    constexpr size_t kN = 4096;   // one cache block: 4096 MXFP4 blocks, 69,632 bytes; its Q2 copy is 36,864
+    std::mt19937 gen(kSeed + 2u);
+    std::vector<uint8_t> mx(kN * (size_t) ref::kBlockBytes);
+    for (size_t b = 0; b < kN; ++b) {
+        uint8_t* blk = mx.data() + b * (size_t) ref::kBlockBytes;
+        blk[0] = (uint8_t) (1 + gen() % 252u);
+        for (int j = 1; j < ref::kBlockBytes; ++j) blk[j] = b % 7 == 3 ? 0 : b % 11 == 5 ? (uint8_t) 0x7F : (uint8_t) (gen() & 0xFF);
+    }
+    std::vector<uint8_t> q2(kN * (size_t) ergo::kQ2BlockBytes);
+    expect(ergo::mxfp4_to_q2(mx.data(), kN, q2.data()), "q2: conversion of the seeded cache block");
+    const int64_t n = (int64_t) kN * ref::kBlock;
+    std::vector<float> want((size_t) n), got((size_t) n, -7.0f);
+    ergo::q2_dequant_row(q2.data(), (int) n, want.data());
+    Dev<uint8_t> d_q2(q2.size());
+    Dev<float> d_out((size_t) n);
+    d_q2.put(q2.data(), q2.size());
+    d_out.put(got.data(), got.size());
+    const cudaError_t r = ergo::q2_dequant_launch(d_q2.p, n, d_out.p, nullptr);
+    expect(r == cudaSuccess, std::string("q2_dequant_launch: ") + cudaGetErrorString(r));
+    check(cudaDeviceSynchronize(), "q2 sync");
+    d_out.get(got.data(), got.size());
+    int diff = 0;
+    for (int64_t i = 0; i < n; ++i)
+        if (std::memcmp(&got[(size_t) i], &want[(size_t) i], sizeof(float)) != 0) ++diff;
+    expect(diff == 0, "q2_dequant_launch matches q2_dequant_row bit for bit (" + std::to_string(diff) + " differ)");
+    std::printf("q2_dequant: %lld values, %d differ from the CPU reference\n", (long long) n, diff);
+    expect_refused(ergo::q2_dequant_launch(nullptr, n, d_out.p, nullptr), "q2_dequant_launch(null q2)");
+    expect_refused(ergo::q2_dequant_launch(d_q2.p, n, nullptr, nullptr), "q2_dequant_launch(null out)");
+    expect_refused(ergo::q2_dequant_launch(d_q2.p, 0, d_out.p, nullptr), "q2_dequant_launch(n 0)");
+    expect_refused(ergo::q2_dequant_launch(d_q2.p, 33, d_out.p, nullptr), "q2_dequant_launch(n not whole blocks)");
+    // whole blocks, so only the int bound can refuse these (2^31, and the largest whole-block n past INT_MAX - kThreads)
+    expect_refused(ergo::q2_dequant_launch(d_q2.p, (int64_t) INT_MAX + 1, d_out.p, nullptr), "q2_dequant_launch(n 2^31)");
+    expect_refused(ergo::q2_dequant_launch(d_q2.p, (int64_t) INT_MAX - 31, d_out.p, nullptr),
+                   "q2_dequant_launch(n past INT_MAX - kThreads)");
+}
+
 }  // namespace
 
 int main() {
@@ -1363,6 +1403,7 @@ int main() {
     test_lm_head();
     test_kv_cache();
     test_decode_step();
+    test_q2_dequant();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

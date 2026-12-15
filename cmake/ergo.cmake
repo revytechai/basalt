@@ -28,6 +28,12 @@ if(BUILD_TESTING)
   target_link_libraries(ergo_expert_cache_test PRIVATE warnings)
   basalt_cpu_test(NAME ergo_expert_cache_test COMMAND ergo_expert_cache_test)
   set_tests_properties(ergo_expert_cache_test PROPERTIES TIMEOUT 30)
+  # the 2-bit warm tier: MXFP4 to Q2 on synthetic blocks, the half-step bound, the block-aligned layout, refusals
+  add_executable(ergo_q2_test src/models/ergo/q2_test.cpp)
+  target_include_directories(ergo_q2_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(ergo_q2_test PRIVATE warnings)
+  basalt_cpu_test(NAME ergo_q2_test COMMAND ergo_q2_test)
+  set_tests_properties(ergo_q2_test PROPERTIES TIMEOUT 30)
 endif()
 if(BASALT_CUDA)
   # the ops of src/models/ergo/ref_ops.hpp on the device (kernels/ops.cu): the RMS norm, the residual gate, the sigmoid
