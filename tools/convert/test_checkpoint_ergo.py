@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 
 import numpy as np
@@ -20,6 +21,7 @@ sys.path.insert(0, str(HERE.parent))
 
 import checkpoint_ergo as G  # noqa: E402
 import model_sections as S  # noqa: E402
+import model_file as M  # noqa: E402
 from model_file import ModelFile  # noqa: E402
 from test_checkpoint import needs_regex  # noqa: E402
 from test_checkpoint_ernie55 import dequant_q8_0, write_safetensors  # noqa: E402
@@ -473,6 +475,104 @@ class TestCheckpointErgo(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertEqual([p.name for p in pathlib.Path(td).iterdir() if p.name.startswith(".")], [])
 
+
+    @needs_regex
+    def test_section_over_part_limit_is_refused_before_writing(self):
+        """A section larger than one part (Ergo's 575 GB experts against the 480 GB default) is refused in the size
+        pass, before any section is written, naming the section and the --max-part-gb that would hold it."""
+        rng = np.random.default_rng(45)
+        with tempfile.TemporaryDirectory() as td:
+            root, out = pathlib.Path(td) / "ckpt", pathlib.Path(td) / "mini-ergo.basalt"
+            make_mini_checkpoint(root, rng)
+            proc = run_convert(root, out, "--max-part-gb", "0.001")   # 1 MB: less than a part's header alone
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("section experts", proc.stderr)
+            self.assertIn("--max-part-gb", proc.stderr)
+            self.assertIn("before writing", proc.stderr)
+            self.assertNotIn("writing sections", proc.stdout)
+            self.assertFalse(out.exists())
+            self.assertEqual([p.name for p in pathlib.Path(td).iterdir() if p.name.startswith(".")], [])
+
+    @needs_regex
+    def test_dry_run_plans_every_large_section_without_writing(self):
+        """--dry-run on an ergo checkpoint prints the size of the experts and gguf sections, equal to what the real
+        conversion writes, says whether they fit, and writes nothing (an existing output is left as it was)."""
+        rng = np.random.default_rng(46)
+        with tempfile.TemporaryDirectory() as td:
+            root, out = pathlib.Path(td) / "ckpt", pathlib.Path(td) / "mini-ergo.basalt"
+            make_mini_checkpoint(root, rng)
+            out.write_bytes(b"keep")   # the size pass runs even over an existing output, and leaves it alone
+            proc = run_convert(root, out, "--dry-run", "--max-part-gb", "300")
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            up_row, dn_row = H // 32 * 17, FF_EXP // 32 * 17
+            blob = -(-(FF_EXP * up_row + H * dn_row) // BLOB_ALIGN) * BLOB_ALIGN
+            experts = (N_LAYERS - N_DENSE) * N_EXP * blob
+            self.assertRegex(proc.stdout, rf"size plan: experts\s+{experts} bytes")
+            self.assertRegex(proc.stdout, r"size plan: gguf\s+\d+ bytes")
+            self.assertIn("the large sections (experts, gguf) fit --max-part-gb 300", proc.stdout)
+            self.assertNotIn("every section", proc.stdout)
+            self.assertNotIn("writing sections", proc.stdout)
+            self.assertEqual(out.read_bytes(), b"keep")
+            real = pathlib.Path(td) / "real.basalt"
+            done = run_convert(root, real)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            mf = ModelFile(str(real))
+            for name in ("experts", "gguf"):   # the plan is the bytes the writer lays down, not an estimate
+                self.assertRegex(proc.stdout, rf"size plan: {name}\s+{mf.section(name)[1]} bytes")
+
+
+class SizePass(unittest.TestCase):
+    """The size pass: check_part_limit at its boundary in whole bytes (no --max-part-gb float round trip), the gguf
+    drift guard, and the flags around it."""
+
+    def test_gguf_write_that_drifts_from_the_plan_is_refused(self):
+        tensor = types.SimpleNamespace(expected_bytes=lambda: 10, type_name="F32", type_id=0, ne=[10])
+        plan = types.SimpleNamespace(tensors={"t": tensor}, chunks=lambda n, pool: iter([b"x" * 10]))
+
+        class Writer:
+            def __init__(self, offs, size):
+                self.offs, self.entries = offs, [("gguf", 0, size)]
+
+            def add_parts(self, name, parts, align):
+                return self.offs
+
+        for offs, size, why in (([0], 11, "11 bytes written, 10 planned"), ([4096], 10, "offsets [4096], planned [0]")):
+            job = types.SimpleNamespace(w=Writer(offs, size), _report=lambda *a: None)
+            with self.assertRaises(S.ConvertError) as e:
+                G._write_gguf(job, plan, None)
+            self.assertIn(why, str(e.exception))
+
+    def test_exact_fit_passes_and_one_byte_less_is_refused(self):
+        size = 1_234_567_891   # the part it needs is just over 1.236 GB: the suggestion rounds up to 2
+        need = M.part_bytes_for(size)
+        for name in ("experts", "gguf"):
+            sizes = [(n, size if n == name else 1) for n in ("experts", "gguf")]
+            self.assertIsNone(G.check_part_limit(sizes, need), name)
+            msg = G.check_part_limit(sizes, need - 1)
+            self.assertIn(f"section {name}: {size} bytes", msg)
+            self.assertIn("--max-part-gb to at least 2 ", msg)
+
+    def test_existing_output_is_refused_before_the_checkpoint_is_read(self):
+        """Without --force a real run refuses an existing output first, before the (slow) checkpoint scan."""
+        with tempfile.TemporaryDirectory() as td:
+            root, out = pathlib.Path(td) / "ckpt", pathlib.Path(td) / "x.basalt"
+            root.mkdir()
+            (root / "config.json").write_text(json.dumps({"model_type": "ergo"}))   # no weights: unreadable
+            out.write_bytes(b"keep")
+            proc = run_convert(root, out)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("exists (use --force", proc.stderr)
+            self.assertEqual(out.read_bytes(), b"keep")
+
+    def test_dry_run_is_refused_for_another_checkpoint_type(self):
+        """--dry-run with a --checkpoint is the ergo size pass only: another model type is refused."""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td) / "ckpt"
+            root.mkdir()
+            (root / "config.json").write_text(json.dumps({"model_type": "qwen3_moe"}))
+            proc = run_convert(root, pathlib.Path(td) / "x.basalt", "--dry-run")
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("an ergo checkpoint also --dry-run", proc.stderr)
 
 
 class AddedNewlineTokenizer(unittest.TestCase):

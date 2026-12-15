@@ -56,7 +56,7 @@ from checkpoint_experts import mxfp4_rows  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from model_file import TENSOR_ALIGN, Stream  # noqa: E402
+from model_file import TENSOR_ALIGN, Stream, part_bytes_for, parts_layout  # noqa: E402
 
 ARCH = "ergo"
 MXFP4 = 39
@@ -484,6 +484,11 @@ def _write_gguf(job, plan, pool) -> dict:
     names = list(plan.tensors)
     parts = [Stream(plan.tensors[n].expected_bytes(), plan.chunks(n, pool)) for n in names]
     offs = job.w.add_parts("gguf", parts, TENSOR_ALIGN)
+    planned_offs, planned = gguf_layout(plan)   # the size pass planned with it: the write must not drift
+    if job.w.entries[-1][2] != planned:
+        raise S.ConvertError(f"gguf: {job.w.entries[-1][2]} bytes written, {planned} planned")
+    if offs != planned_offs:
+        raise S.ConvertError(f"gguf: tensor offsets {offs[:4]}, planned {planned_offs[:4]} (first four)")
     job._report("gguf", job.w.entries[-1][2], time.time() - t)
     return {n: {"type": plan.tensors[n].type_name, "type_id": plan.tensors[n].type_id,
                 "shape": [int(d) for d in plan.tensors[n].ne], "bytes": plan.tensors[n].expected_bytes(), "offset": off}
@@ -517,9 +522,41 @@ def check_core_q8(a, ap, model_type: str) -> None:
         ap.error("--core-q8 goes with an ergo checkpoint")
 
 
+def gguf_layout(plan) -> tuple[list[int], int]:
+    """The gguf section's size: the tensor payloads only (the GGUF key-values and the tensor table live in the meta
+    section), laid out by model_file.parts_layout as add_parts writes them; _write_gguf checks it against the write."""
+    return parts_layout([t_.expected_bytes() for t_ in plan.tensors.values()], TENSOR_ALIGN)
+
+
+def size_plan(plan, experts) -> list[tuple[str, int]]:
+    """The sizes the large sections will have, from the plan alone (nothing read or written)."""
+    return [("experts", experts.total), ("gguf", gguf_layout(plan)[1])]
+
+
+def check_part_limit(sizes: list[tuple[str, int]], limit: int) -> str | None:
+    """The refusal for the first section a part of `limit` bytes cannot hold (a section is never split across parts),
+    with the --max-part-gb that would hold it; None when all fit."""
+    for name, size in sizes:
+        need = part_bytes_for(size)
+        if need > limit:
+            return (f"section {name}: {size} bytes, more than one part of --max-part-gb {limit / 1e9:g} may hold "
+                    f"(refused in the size pass, before writing). A section is never split across parts; raise "
+                    f"--max-part-gb to at least {-(-need // 10 ** 9)} (the format's offsets are 64-bit; a pack for "
+                    f"Hugging Face, which caps a file at 500 GB, needs smaller sections)")
+    return None
+
+
+def print_size_plan(sizes: list[tuple[str, int]], limit: int, refusal: str | None) -> None:
+    """The dry run's report: each large section's size, then whether they fit a part of `limit` bytes."""
+    for n, size in sizes:
+        print(f"size plan: {n:<10} {size} bytes ({size / 1e9:.3f} GB)")
+    if not refusal:
+        print(f"size plan: the large sections ({', '.join(n for n, _ in sizes)}) fit --max-part-gb {limit / 1e9:g}")
+
+
 def build(a, Job, fingerprint, die) -> None:
     out = pathlib.Path(a.out)
-    if out.exists() and not a.force:
+    if out.exists() and not a.force and not a.dry_run:   # first, before the checkpoint scan (a dry run writes nothing)
         die(f"{out} exists (use --force to overwrite)")
     try:
         ck = ErgoCheckpoint(a.checkpoint)
@@ -529,6 +566,14 @@ def build(a, Job, fingerprint, die) -> None:
         kv = model_kv(ck, name)
     except S.ConvertError as e:
         die(str(e))
+    sizes = size_plan(plan, experts)   # the size pass, before anything is written
+    refusal = check_part_limit(sizes, a.part_limit_bytes)
+    if a.dry_run:
+        print_size_plan(sizes, a.part_limit_bytes, refusal)
+    if refusal:
+        die(refusal)
+    if a.dry_run:
+        return
 
     def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
