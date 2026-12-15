@@ -176,4 +176,60 @@ inline void bf16_matvec(const uint16_t* w, int n_out, int n_in, const float* x, 
     }
 }
 
+/// The geometry and weights of one MoE branch (ErgoReference.moe) for one token, every pointer host memory.  gate is
+/// [n_expert rows x hidden] BF16, bias [n_expert], blobs the n_expert expert blobs blob_stride bytes apart (each up
+/// [ff x hidden] then down [hidden x ff], MXFP4), out_norm [n_expert rows x hidden] (exp_out_norm), up_sh
+/// [shared_ff rows x hidden] and down_sh [hidden rows x shared_ff] BF16, sh_norm [hidden] (ffn_shexp_norm).
+struct MoeWeights {
+    int hidden = 0, ff = 0, shared_ff = 0, n_expert = 0, top_k = 0;
+    double scaling = 1.0, eps = 1e-6;
+    const uint16_t* gate = nullptr;
+    const float* bias = nullptr;
+    const uint8_t* blobs = nullptr;
+    uint64_t blob_stride = 0;
+    const float* out_norm = nullptr;
+    const uint16_t* up_sh = nullptr;
+    const uint16_t* down_sh = nullptr;
+    const float* sh_norm = nullptr;
+};
+
+/// The shared expert of ErgoReference.moe: s = relu^2(bf16(up_sh @ x)), s = bf16(down_sh @ s) and
+/// out = bf16(rms_norm(s, sh_norm)), the dot products and the norm in double.
+inline void shared_expert(const MoeWeights& m, const float* x, float* out) {
+    std::vector<double> acc((size_t) (m.shared_ff > m.hidden ? m.shared_ff : m.hidden));
+    std::vector<float> s((size_t) m.shared_ff), z((size_t) m.hidden);
+    bf16_matvec(m.up_sh, m.shared_ff, m.hidden, x, acc.data());
+    for (int i = 0; i < m.shared_ff; ++i) s[(size_t) i] = relu2(bf16_round(acc[(size_t) i]));
+    bf16_matvec(m.down_sh, m.hidden, m.shared_ff, s.data(), acc.data());
+    double sum = 0.0;
+    for (int j = 0; j < m.hidden; ++j) {
+        z[(size_t) j] = bf16_round(acc[(size_t) j]);
+        sum += (double) z[(size_t) j] * (double) z[(size_t) j];
+    }
+    const double sc = std::sqrt(sum / (double) m.hidden + m.eps);
+    for (int j = 0; j < m.hidden; ++j) out[j] = bf16_round((double) z[(size_t) j] / sc * (double) m.sh_norm[j]);
+}
+
+/// ErgoReference.moe for one token x (BF16-rounded, [hidden]): the router's logits gate @ x (taken in double and
+/// handed to route as float, as the device hands them), route, the top_k experts weighted and summed in double
+/// then rounded to BF16, plus the shared expert, rounded to BF16.  idx and weight get the picks ([top_k]).
+inline void moe_branch(const MoeWeights& m, const float* x, float* out, int* idx, float* weight) {
+    std::vector<double> lg((size_t) m.n_expert);
+    std::vector<float> logits((size_t) m.n_expert), e((size_t) m.hidden), sh((size_t) m.hidden);
+    std::vector<double> routed((size_t) m.hidden, 0.0);
+    bf16_matvec(m.gate, m.n_expert, m.hidden, x, lg.data());
+    for (int i = 0; i < m.n_expert; ++i) logits[(size_t) i] = (float) lg[(size_t) i];
+    route(logits.data(), m.bias, m.n_expert, m.top_k, m.scaling, idx, weight);
+    const int picks = m.top_k < m.n_expert ? m.top_k : m.n_expert;
+    for (int k = 0; k < picks; ++k) {
+        const size_t ex = (size_t) idx[k];
+        expert_forward(m.blobs + ex * m.blob_stride, m.hidden, m.ff, x, m.out_norm + ex * (size_t) m.hidden, m.eps,
+                       e.data());
+        for (int j = 0; j < m.hidden; ++j) routed[(size_t) j] += (double) weight[k] * (double) e[(size_t) j];
+    }
+    shared_expert(m, x, sh.data());
+    for (int j = 0; j < m.hidden; ++j)
+        out[j] = bf16_round((double) bf16_round(routed[(size_t) j]) + (double) sh[(size_t) j]);
+}
+
 }  // namespace basalt::models::ergo::ref

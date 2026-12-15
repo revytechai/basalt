@@ -514,6 +514,111 @@ void test_bf16_matvec() {
     expect_refused(ergo::bf16_matvec_launch(w.p, INT_MAX - 6, 8, x.p, true, out.p, nullptr), "bf16_matvec_launch(INT_MAX - 6 rows)");
 }
 
+/// moe_branch_launch against ref::moe_branch on a seeded MoE of n experts, top k, the golden expert geometry (hidden
+/// 64, ff 96) and a shared expert of 128: the same picks in the same order, the weights and every output within one
+/// BF16 ulp on these seeded inputs (the device sums the weighted experts in float, the reference in double).
+void check_moe_branch(int kExperts, int kTopK) {
+    constexpr int kSharedFf = 128;
+    constexpr uint64_t kStride = 8192;   // the pack's 4096-aligned blob stride for 6528 bytes
+    std::mt19937 gen(kSeed + 77u);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::uniform_int_distribution<int> byte(0, 255), scale(118, 124);
+    auto bf16_of = [](float f) { uint32_t u; std::memcpy(&u, &f, sizeof u); return (uint16_t) (u >> 16); };
+    std::vector<uint8_t> blobs((size_t) (kStride * kExperts), 0);
+    for (int e = 0; e < kExperts; ++e)
+        for (int b = 0; b < kBlobBytes / ref::kBlockBytes; ++b) {
+            uint8_t* blk = blobs.data() + (size_t) e * kStride + (size_t) b * ref::kBlockBytes;
+            blk[0] = (uint8_t) scale(gen);
+            for (int j = 1; j < ref::kBlockBytes; ++j) blk[j] = (uint8_t) byte(gen);
+        }
+    std::vector<uint16_t> gate((size_t) kExperts * kHidden), up((size_t) kSharedFf * kHidden), down((size_t) kHidden * kSharedFf);
+    for (uint16_t& v : gate) v = bf16_of(dist(gen) * 0.3f);
+    for (uint16_t& v : up) v = bf16_of(dist(gen) * 0.2f);
+    for (uint16_t& v : down) v = bf16_of(dist(gen) * 0.2f);
+    std::vector<float> bias((size_t) kExperts), norm((size_t) kExperts * kHidden), shn((size_t) kHidden), x((size_t) kHidden);
+    for (float& v : bias) v = dist(gen) * 0.01f;
+    for (float& v : norm) v = 1.0f + dist(gen) * 0.5f;
+    for (float& v : shn) v = 1.0f + dist(gen) * 0.5f;
+    for (float& v : x) v = ref::bf16_round(dist(gen) * 2.0f);
+    ref::MoeWeights hm;
+    hm.hidden = kHidden; hm.ff = kFf; hm.shared_ff = kSharedFf; hm.n_expert = kExperts; hm.top_k = kTopK;
+    hm.scaling = std::sqrt(8.0); hm.eps = kEps;
+    hm.gate = gate.data(); hm.bias = bias.data(); hm.blobs = blobs.data(); hm.blob_stride = kStride;
+    hm.out_norm = norm.data(); hm.up_sh = up.data(); hm.down_sh = down.data(); hm.sh_norm = shn.data();
+    Dev<uint16_t> d_gate(gate.size()), d_up(up.size()), d_down(down.size());
+    Dev<uint8_t> d_blobs(blobs.size());
+    Dev<float> d_bias(bias.size()), d_norm(norm.size()), d_shn(shn.size()), d_x(x.size()), d_out((size_t) kHidden);
+    d_gate.put(gate.data(), gate.size()); d_up.put(up.data(), up.size()); d_down.put(down.data(), down.size());
+    d_blobs.put(blobs.data(), blobs.size()); d_bias.put(bias.data(), bias.size()); d_norm.put(norm.data(), norm.size());
+    d_shn.put(shn.data(), shn.size()); d_x.put(x.data(), x.size());
+    ergo::MoeDevice dm;
+    dm.hidden = kHidden; dm.ff = kFf; dm.shared_ff = kSharedFf; dm.n_expert = kExperts; dm.top_k = kTopK;
+    dm.scaling = (float) std::sqrt(8.0); dm.eps = kEps;
+    dm.gate = d_gate.p; dm.bias = d_bias.p; dm.blobs = d_blobs.p; dm.blob_stride = kStride;
+    dm.out_norm = d_norm.p; dm.up_sh = d_up.p; dm.down_sh = d_down.p; dm.sh_norm = d_shn.p;
+    Dev<float> d_ws((size_t) ergo::moe_workspace_floats(dm));
+    std::vector<int32_t> gi_v((size_t) kTopK, -7);
+    std::vector<float> gw_v((size_t) kTopK, 0.0f);
+    int32_t* gi = gi_v.data();
+    float* gw = gw_v.data();
+    check(ergo::moe_branch_launch(dm, d_x.p, d_out.p, d_ws.p, gi, gw, nullptr), "moe_branch_launch");
+    check(cudaDeviceSynchronize(), "moe_branch sync");
+    std::vector<float> got((size_t) kHidden), want((size_t) kHidden);
+    d_out.get(got.data(), got.size());
+    std::vector<int> wi_v((size_t) kTopK);
+    std::vector<float> ww_v((size_t) kTopK);
+    int* wi = wi_v.data();
+    float* ww = ww_v.data();
+    ref::moe_branch(hm, x.data(), want.data(), wi, ww);
+    const int picks = kTopK < kExperts ? kTopK : kExperts;
+    for (int k = 0; k < picks; ++k) {
+        expect(gi[k] == wi[k], where("moe_branch pick", k) + " is expert " + std::to_string(gi[k]) + ", want " + std::to_string(wi[k]));
+        expect(ulps(gw[k], ww[k], kBf16MantBits) <= kUlpTol, where("moe_branch weight", k));
+    }
+    int exact = 0;
+    for (int i = 0; i < kHidden; ++i) {
+        const double u = ulps(got[(size_t) i], want[(size_t) i], kBf16MantBits);
+        if (u == 0.0) ++exact;
+        expect(u <= kUlpTol, where("moe_branch", i) + " is " + num(u) + " BF16 ulps out");
+    }
+    std::printf("moe_branch %d experts top %d: first pick %d, %d of %d outputs exact\n", kExperts, kTopK, gi[0], exact, kHidden);
+    if (kTopK > kExperts) return;
+    // every refusal is made before anything runs: the picks keep their sentinel
+    auto refused_untouched = [&](const ergo::MoeDevice& md, const float* xx, float* ws, int32_t* pi, float* pw, const std::string& what) {
+        gi[0] = -7;
+        expect_refused(ergo::moe_branch_launch(md, xx, d_out.p, ws, pi, pw, nullptr), what.c_str());
+        expect(gi[0] == -7, what + " leaves the picks untouched");
+    };
+    refused_untouched(dm, nullptr, d_ws.p, gi, gw, "moe_branch_launch(null x)");
+    refused_untouched(dm, d_x.p, nullptr, gi, gw, "moe_branch_launch(null workspace)");
+    refused_untouched(dm, d_x.p, d_ws.p, nullptr, gw, "moe_branch_launch(null idx)");
+    refused_untouched(dm, d_x.p, d_ws.p, gi, nullptr, "moe_branch_launch(null weight)");
+    ergo::MoeDevice bad = dm;
+    bad.top_k = 33;   // router_topk_launch's bound is 32
+    refused_untouched(bad, d_x.p, d_ws.p, gi, gw, "moe_branch_launch(top_k 33)");
+    // each geometry refused before anything runs: the picks keep their sentinel
+    for (const int sff : {INT_MAX, -1}) {
+        bad = dm;
+        bad.shared_ff = sff;
+        refused_untouched(bad, d_x.p, d_ws.p, gi, gw, "moe_branch_launch(shared_ff " + std::to_string(sff) + ")");
+    }
+    bad = dm;
+    bad.hidden = kHidden + 1;
+    refused_untouched(bad, d_x.p, d_ws.p, gi, gw, "moe_branch_launch(hidden 65)");
+    bad = dm;
+    bad.n_expert = 1025;   // router_topk_launch's bound is 1024
+    refused_untouched(bad, d_x.p, d_ws.p, gi, gw, "moe_branch_launch(1025 experts)");
+    bad = dm;
+    bad.blob_stride = kBlobBytes - 1;   // shorter than one blob
+    refused_untouched(bad, d_x.p, d_ws.p, gi, gw, "moe_branch_launch(short stride)");
+}
+
+/// 6 experts with top 3, and 2 experts with top 3 (every expert picked, the rest of the picks unwritten).
+void test_moe_branch() {
+    check_moe_branch(6, 3);
+    check_moe_branch(2, 3);
+}
+
 }  // namespace
 
 int main() {
@@ -532,6 +637,7 @@ int main() {
     test_geometry_refusals();
     test_bound_refusals();
     test_bf16_matvec();
+    test_moe_branch();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

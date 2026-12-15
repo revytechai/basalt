@@ -76,4 +76,37 @@ cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const
 cudaError_t bf16_matvec_launch(const uint16_t* w, int n_out, int n_in, const float* x, bool round_bf16, float* out,
                                cudaStream_t stream);
 
+/// The device pointers of one MoE branch, laid out as ref::MoeWeights describes (same shapes, device memory).
+struct MoeDevice {
+    int hidden = 0, ff = 0, shared_ff = 0, n_expert = 0, top_k = 0;
+    float scaling = 1.0f, eps = 1e-6f;
+    const uint16_t* gate = nullptr;
+    const float* bias = nullptr;
+    const uint8_t* blobs = nullptr;
+    uint64_t blob_stride = 0;
+    const float* out_norm = nullptr;
+    const uint16_t* up_sh = nullptr;
+    const uint16_t* down_sh = nullptr;
+    const float* sh_norm = nullptr;
+};
+
+/// The floats moe_branch_launch needs as device scratch.
+inline int64_t moe_workspace_floats(const MoeDevice& m) {
+    return (int64_t) m.n_expert + 2 * (int64_t) m.top_k + (int64_t) m.top_k * m.hidden +
+           expert_workspace_floats(m.hidden, m.ff) + (int64_t) m.shared_ff + 2 * (int64_t) m.hidden;
+}
+
+/// ref::moe_branch on `stream` for a single input vector, in this order. bf16_matvec_launch for the router's logits (float), router_topk_launch,
+/// a copy of the top_k picks to the host (the stream is synchronized there: the picked blobs are chosen on the
+/// host), expert_forward_launch per pick, the shared expert (bf16_matvec_launch, relu^2, bf16_matvec_launch,
+/// rms_norm_launch, BF16 rounding) and the combine out = bf16(bf16(sum_k w_k * expert_k) + shared), the sum in float
+/// in pick order.  idx and weight (host, [top_k]) get the picks (a top_k past n_expert picks every expert).  top_k,
+/// n_expert, hidden and ff are held to the router's and the expert kernels' bounds and shared_ff to int grid sizes;
+/// every pointer and geometry is checked before the first launch, and every pick from the router before the first
+/// expert launch.  A later launch failure returns with the earlier launches still queued on the stream: sync it before
+/// reusing the buffers.  On the seeded test inputs each output is within one BF16 ulp of ref::moe_branch; where the
+/// routed sum nearly cancels the shared expert the two roundings (float against double) can differ by more.
+cudaError_t moe_branch_launch(const MoeDevice& m, const float* x, float* out, float* workspace, int32_t* idx,
+                              float* weight, cudaStream_t stream);
+
 }  // namespace basalt::models::ergo

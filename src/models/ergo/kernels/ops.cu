@@ -240,6 +240,24 @@ __global__ void __launch_bounds__(kThreads) bf16_matvec_kernel(const uint16_t* _
     if (lane == 0) out[row] = round_bf16 ? bf16_round(acc) : acc;
 }
 
+/// ref::relu2 over n BF16-rounded values in place: v = bf16(max(v, 0)^2), a NaN kept (the shared expert's middle).
+__global__ void relu2_bf16_kernel(float* __restrict__ v, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float r = relu_nan(v[i]);
+    v[i] = bf16_round(__fmul_rn(r, r));
+}
+
+/// ref::moe_branch's combine: out[j] = bf16(bf16(sum_k w_k * e[k][j]) + sh[j]), the sum in float in pick order.
+__global__ void moe_combine_kernel(const float* __restrict__ e, const float* __restrict__ w, int picks, int hidden,
+                                   const float* __restrict__ sh, float* __restrict__ out) {
+    const int j = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (j >= hidden) return;
+    float acc = 0.0f;
+    for (int k = 0; k < picks; ++k) acc = __fadd_rn(acc, __fmul_rn(w[k], e[(size_t) k * (size_t) hidden + (size_t) j]));
+    out[j] = bf16_round(__fadd_rn(bf16_round(acc), sh[j]));
+}
+
 }  // namespace
 
 cudaError_t rms_norm_launch(const float* x, const float* w, int n_rows, int n, float eps, float* out,
@@ -317,6 +335,63 @@ cudaError_t bf16_matvec_launch(const uint16_t* w, int n_out, int n_in, const flo
         return cudaErrorInvalidValue;
     bf16_matvec_kernel<<<(unsigned) ((n_out + kWarps - 1) / kWarps), kThreads, 0, stream>>>(w, n_out, n_in, x,
                                                                                            round_bf16, out);
+    return cudaGetLastError();
+}
+
+cudaError_t moe_branch_launch(const MoeDevice& m, const float* x, float* out, float* workspace, int32_t* idx,
+                              float* weight, cudaStream_t stream) {
+    if (!x || !out || !workspace || !idx || !weight || !m.gate || !m.bias || !m.blobs || !m.out_norm || !m.up_sh ||
+        !m.down_sh || !m.sh_norm || m.hidden <= 0 || m.ff <= 0 || m.shared_ff <= 0 || m.n_expert <= 0 ||
+        m.top_k <= 0 || m.top_k > kMaxTopK || m.n_expert > kMaxExperts || m.hidden % kBlock != 0 ||
+        m.ff % kBlock != 0 || m.hidden > kMaxSharedFloats || m.ff > kMaxSharedFloats ||
+        m.shared_ff > INT_MAX - kThreads)   // the shared expert's relu^2 grid sum and bf16_matvec_launch's bounds
+        return cudaErrorInvalidValue;
+    const uint64_t blob_bytes = (uint64_t) m.ff * (uint64_t) (m.hidden / kBlock * kBlockBytes) +
+                                (uint64_t) m.hidden * (uint64_t) (m.ff / kBlock * kBlockBytes);
+    if (m.blob_stride < blob_bytes) return cudaErrorInvalidValue;
+    const int picks = m.top_k < m.n_expert ? m.top_k : m.n_expert;
+    float* const logits = workspace;                                         // [n_expert]
+    int32_t* const d_idx = reinterpret_cast<int32_t*>(logits + m.n_expert);  // [top_k]
+    float* const d_w = logits + m.n_expert + m.top_k;                        // [top_k]
+    float* const e = d_w + m.top_k;                                          // [top_k x hidden]
+    float* const ews = e + (size_t) m.top_k * (size_t) m.hidden;             // expert_workspace_floats
+    float* const s = ews + expert_workspace_floats(m.hidden, m.ff);          // [shared_ff]
+    float* const z = s + m.shared_ff;                                        // [hidden]
+    float* const sh = z + m.hidden;                                          // [hidden]
+    if (cudaError_t r = bf16_matvec_launch(m.gate, m.n_expert, m.hidden, x, false, logits, stream); r != cudaSuccess)
+        return r;
+    if (cudaError_t r = router_topk_launch(logits, m.bias, 1, m.n_expert, m.top_k, m.scaling, d_idx, d_w, stream);
+        r != cudaSuccess)
+        return r;
+    // the picked blobs are chosen on the host: copy the picks back and wait for them
+    if (cudaError_t r = cudaMemcpyAsync(idx, d_idx, (size_t) picks * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+        r != cudaSuccess)
+        return r;
+    if (cudaError_t r = cudaMemcpyAsync(weight, d_w, (size_t) picks * sizeof(float), cudaMemcpyDeviceToHost, stream);
+        r != cudaSuccess)
+        return r;
+    if (cudaError_t r = cudaStreamSynchronize(stream); r != cudaSuccess) return r;
+    // every pick checked before the first expert launch: a bad router output queues no expert work
+    for (int k = 0; k < picks; ++k)
+        if (idx[k] < 0 || idx[k] >= m.n_expert) return cudaErrorInvalidValue;
+    for (int k = 0; k < picks; ++k) {
+        const size_t ex = (size_t) idx[k];
+        if (cudaError_t r = expert_forward_launch(m.blobs + ex * m.blob_stride, m.hidden, m.ff, x,
+                                                  m.out_norm + ex * (size_t) m.hidden, m.eps,
+                                                  e + (size_t) k * (size_t) m.hidden, ews, stream);
+            r != cudaSuccess)
+            return r;
+    }
+    if (cudaError_t r = bf16_matvec_launch(m.up_sh, m.shared_ff, m.hidden, x, true, s, stream); r != cudaSuccess)
+        return r;
+    relu2_bf16_kernel<<<(unsigned) ((m.shared_ff + kThreads - 1) / kThreads), kThreads, 0, stream>>>(s, m.shared_ff);
+    if (cudaError_t r = cudaGetLastError(); r != cudaSuccess) return r;
+    if (cudaError_t r = bf16_matvec_launch(m.down_sh, m.hidden, m.shared_ff, s, true, z, stream); r != cudaSuccess)
+        return r;
+    if (cudaError_t r = rms_norm_launch(z, m.sh_norm, 1, m.hidden, m.eps, sh, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = bf16_round_launch(sh, m.hidden, stream); r != cudaSuccess) return r;
+    moe_combine_kernel<<<(unsigned) ((m.hidden + kThreads - 1) / kThreads), kThreads, 0, stream>>>(e, d_w, picks,
+                                                                                                m.hidden, sh, out);
     return cudaGetLastError();
 }
 
