@@ -30,3 +30,19 @@ With no compatible drafter the model runs without one and the log line starts `s
 ## DSpark
 
 `parse_dspark_config` reads a DSpark drafter's `config.json`: the tapped target layers (`target_layer_ids`), `block_size`, the geometry, and the Markov and confidence head settings. Amazon Ergo's drafter taps layers 1, 16, 31, 46 and 61 and drafts 8 tokens per block.
+
+## Drafter interface, loader and the DSpark reference
+
+src/spec/drafter.hpp is the interface every drafter implements: decl() (method, name, tap layers, block size, the
+target pack identity it was made for), commit() (the target's tapped hidden states for the positions it ran) and
+draft() (the proposed tokens after an anchor, with confidences when the drafter has a confidence head).
+
+A DSpark drafter directory holds config.json, model.safetensors and basalt-drafter.json, the sidecar that ties it
+to one target pack: {"target_identity": "<64 lowercase hex digits>"}. Without the sidecar the drafter is untied, and auto-detect
+never picks it. The loader checks every tensor the backbone and heads need by name, dtype and shape.
+
+DSparkCpuDrafter is the CPU reference of a DSpark drafter with a Qwen3-style DFlash backbone, in float32 over the BF16
+weights, with the target's shared embedding and output head. Ergo's drafter (Amazon-FMR/Ergo-dspark) is a declared
+config of it. Block causality follows vLLM's rule: is_causal, else dflash_config.causal, else sliding-attention
+layers are causal. Without sample_from_anchor the block is the anchor plus block_size mask rows and draft i comes
+from mask row i; with it the block is block_size rows and draft i comes from row i.

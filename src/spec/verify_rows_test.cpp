@@ -3,6 +3,7 @@
 // row's output does not change when the inputs of later rows change, and does change when an earlier row's input
 // changes), the cache rows written, the decode step for a single row, and the refusals.
 #include "spec/verify_rows.hpp"
+#include "models/ergo/ref_ops.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -14,6 +15,15 @@
 namespace ref = basalt::models::ergo::ref;
 
 namespace {
+
+struct ErgoStep {
+    const ref::AttnWeights* a;
+    void operator()(const float* x, int pos, const basalt::spec::KvRows& kv, float* out) const {
+        ref::attention_branch(*a, x, kv.k, kv.v, pos, out);
+    }
+};
+ErgoStep step_for(const ref::AttnWeights& a) { return ErgoStep{&a}; }
+
 int g_fail = 0;
 void expect(bool ok, const std::string& what) {
     if (!ok) {
@@ -72,7 +82,7 @@ std::vector<float> rows_out(Case& c, const std::vector<float>& xin, int n, std::
     v = c.prefix_v;
     std::vector<float> out((size_t) n * c.hidden, 0.0f);
     std::string err;
-    expect(basalt::spec::attention_rows(c.a, xin.data() + (size_t) c.pos0 * c.hidden, n, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, c.pos0,
+    expect(basalt::spec::attention_rows(step_for(c.a), c.a.hidden, xin.data() + (size_t) c.pos0 * c.hidden, n, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, c.pos0,
                                         out.data(), err),
            "attention_rows runs");
     return out;
@@ -120,16 +130,40 @@ void test_refusals() {
     std::vector<float> k = c.prefix_k, v = c.prefix_v, out(4 * 32, -7.0f);
     const float* x = c.xin.data() + 3 * 32;
     std::string err;
-    expect(!basalt::spec::attention_rows(c.a, x, 0, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, 3, out.data(), err) && !err.empty(),
+    expect(!basalt::spec::attention_rows(step_for(c.a), c.a.hidden, x, 0, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, 3, out.data(), err) && !err.empty(),
            "refuses n = 0");
-    expect(!basalt::spec::attention_rows(c.a, x, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, -1, out.data(), err), "refuses pos < 0");
-    expect(!basalt::spec::attention_rows(c.a, x, 4, basalt::spec::KvRows{k.data(), v.data(), 0}, 3, out.data(), err), "refuses empty cache");
-    expect(!basalt::spec::attention_rows(c.a, nullptr, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, 3, out.data(), err), "refuses null x");
-    expect(!basalt::spec::attention_rows(c.a, x, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, c.rows_total - 3, out.data(), err),
+    expect(!basalt::spec::attention_rows(step_for(c.a), c.a.hidden, x, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, -1, out.data(), err), "refuses pos < 0");
+    expect(!basalt::spec::attention_rows(step_for(c.a), c.a.hidden, x, 4, basalt::spec::KvRows{k.data(), v.data(), 0}, 3, out.data(), err), "refuses empty cache");
+    expect(!basalt::spec::attention_rows(step_for(c.a), c.a.hidden, nullptr, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, 3, out.data(), err), "refuses null x");
+    expect(!basalt::spec::attention_rows(step_for(c.a), c.a.hidden, x, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, c.rows_total - 3, out.data(), err),
            "refuses a window past the cache");
     expect(k == c.prefix_k && v == c.prefix_v, "a refusal writes nothing to the caches");
-    expect(basalt::spec::attention_rows(c.a, x, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, c.rows_total - 4, out.data(), err),
+    expect(basalt::spec::attention_rows(step_for(c.a), c.a.hidden, x, 4, basalt::spec::KvRows{k.data(), v.data(), c.rows_total}, c.rows_total - 4, out.data(), err),
            "a window that ends at the last cache row is allowed");
+}
+
+
+void test_other_model() {
+    // a model that is not Ergo: out[j] = x[j] + pos, its position added to every element
+    const int hidden = 3, n = 4, pos0 = 5, cap = 16;
+    std::vector<float> x = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    std::vector<float> k(cap, 0.0f), v(cap, 0.0f), out((size_t) n * hidden, 0.0f);
+    std::string err;
+    std::vector<int> seen;
+    auto step = [&](const float* xr, int pos, const basalt::spec::KvRows&, float* o) {
+        seen.push_back(pos);
+        for (int j = 0; j < hidden; ++j) o[j] = xr[j] + (float) pos;
+    };
+    expect(basalt::spec::attention_rows(step, hidden, x.data(), n, basalt::spec::KvRows{k.data(), v.data(), cap}, pos0,
+                                        out.data(), err),
+           "a non-Ergo step runs");
+    expect(seen == std::vector<int>({5, 6, 7, 8}), "rows run at pos .. pos + n - 1 in order");
+    bool ok = true;
+    for (int r = 0; r < n; ++r)
+        for (int j = 0; j < hidden; ++j) ok = ok && out[(size_t) r * hidden + j] == x[(size_t) r * hidden + j] + (float) (pos0 + r);
+    expect(ok, "each row's output is its step's output");
+    expect(!basalt::spec::attention_rows(step, 0, x.data(), n, basalt::spec::KvRows{k.data(), v.data(), cap}, pos0, out.data(), err),
+           "refuses hidden 0");
 }
 
 }  // namespace
@@ -139,6 +173,7 @@ int main() {
     test_causality(3, true);
     test_causality(4, true);
     test_refusals();
+    test_other_model();
     std::printf("verify_rows_test: %s\n", g_fail ? "FAILED" : "all ok");
     return g_fail ? 1 : 0;
 }
