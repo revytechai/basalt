@@ -350,4 +350,55 @@ inline void dense_ffn(const uint16_t* up, const uint16_t* down, int hidden, int 
     for (int j = 0; j < hidden; ++j) out[j] = bf16_round(acc[(size_t) j]);
 }
 
+
+/// The norms and residual gates around one layer's two branches (ErgoReference.forward), host memory, each [hidden].
+struct LayerNorms {
+    const float* attn_norm = nullptr;       // before the attention branch (output rounded to BF16)
+    const float* attn_post_norm = nullptr;  // on the attention branch's output (kept in float)
+    const float* attn_gate = nullptr;       // attn_residual_gate
+    const float* ffn_norm = nullptr;
+    const float* ffn_post_norm = nullptr;
+    const float* ffn_gate = nullptr;
+};
+
+/// One whole layer: the attention branch, then a dense FFN (dense_ff > 0, layers below n_dense) or the MoE branch.
+struct LayerWeights {
+    int hidden = 0;
+    double eps = 1e-6;
+    LayerNorms norms;
+    AttnWeights attn;
+    int dense_ff = 0;   // > 0: a dense layer (up, down); 0: an MoE layer (moe)
+    const uint16_t* up = nullptr;
+    const uint16_t* down = nullptr;
+    MoeWeights moe;
+};
+
+/// h = residual_gate(rms_norm(branch, norm_w), h, gate_w), elementwise over n, the post-norm kept in float.
+inline void gated_residual(const float* branch, const float* norm_w, const float* gate_w, int n, double eps, float* h) {
+    std::vector<float> t((size_t) n);
+    rms_norm(branch, norm_w, n, eps, t.data());
+    for (int i = 0; i < n; ++i) h[i] = residual_gate(t[(size_t) i], h[i], gate_w[i]);
+}
+
+/// One decode step of one layer of ErgoReference.forward at position pos, on the residual stream h [hidden],
+/// updated in place: x = bf16(rms_norm(h, attn_norm)); h = gated_residual(attention_branch(x)); x =
+/// bf16(rms_norm(h, ffn_norm)); h = gated_residual(dense_ffn(x) or moe_branch(x)).  k and v land in row pos of the
+/// layer's caches.  On an MoE layer idx and weight get the picks ([top_k]); a dense layer ignores them.
+inline void layer_step(const LayerWeights& L, float* h, float* k_cache, float* v_cache, int pos, int* idx,
+                       float* weight) {
+    const int n = L.hidden;
+    std::vector<float> x((size_t) n), b((size_t) n);
+    rms_norm(h, L.norms.attn_norm, n, L.eps, x.data());
+    for (float& v : x) v = bf16_round(v);
+    attention_branch(L.attn, x.data(), k_cache, v_cache, pos, b.data());
+    gated_residual(b.data(), L.norms.attn_post_norm, L.norms.attn_gate, n, L.eps, h);
+    rms_norm(h, L.norms.ffn_norm, n, L.eps, x.data());
+    for (float& v : x) v = bf16_round(v);
+    if (L.dense_ff > 0)
+        dense_ffn(L.up, L.down, n, L.dense_ff, x.data(), b.data());
+    else
+        moe_branch(L.moe, x.data(), b.data(), idx, weight);
+    gated_residual(b.data(), L.norms.ffn_post_norm, L.norms.ffn_gate, n, L.eps, h);
+}
+
 }  // namespace basalt::models::ergo::ref
