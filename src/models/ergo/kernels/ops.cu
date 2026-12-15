@@ -569,4 +569,63 @@ cudaError_t layer_step_launch(const LayerDevice& L, float* h, float* k_cache, fl
     if (f != cudaSuccess) return f;
     return gated_residual(b, L.ffn_post_norm, L.ffn_gate, n, L.eps, h, sc, stream);
 }
+
+namespace {
+
+__global__ void embed_kernel(const uint16_t* __restrict__ row, int hidden, float* __restrict__ h) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j < hidden) h[j] = __uint_as_float((uint32_t) row[j] << 16);
+}
+
+/// Whether (a, ia) beats (b, ib): an unset index (-1) and a NaN never win, then the larger value, then the lower index.
+__device__ bool argmax_beats(float a, int ia, float b, int ib) {
+    if (ia < 0 || isnan(a)) return false;
+    if (ib < 0 || isnan(b)) return true;
+    return a > b || (a == b && ia < ib);
+}
+
+__global__ void argmax_kernel(const float* __restrict__ v, int n, int32_t* __restrict__ out) {
+    __shared__ float sv[kArgmaxThreads];
+    __shared__ int si[kArgmaxThreads];
+    const int t = threadIdx.x;
+    float bv = 0.0f;
+    int bi = -1;
+    for (int i = t; i < n; i += blockDim.x)
+        if (argmax_beats(v[i], i, bv, bi)) { bv = v[i]; bi = i; }
+    sv[t] = bv;
+    si[t] = bi;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (t < s && argmax_beats(sv[t + s], si[t + s], sv[t], si[t])) { sv[t] = sv[t + s]; si[t] = si[t + s]; }
+        __syncthreads();
+    }
+    if (t == 0) *out = si[0];
+}
+
+}  // namespace
+
+cudaError_t embed_launch(const uint16_t* embd, int hidden, int vocab, int id, float* h, cudaStream_t stream) {
+    if (!embd || !h || hidden <= 0 || vocab <= 0 || id < 0 || id >= vocab || hidden > INT_MAX - kThreads)
+        return cudaErrorInvalidValue;
+    embed_kernel<<<(unsigned) ((hidden + kThreads - 1) / kThreads), kThreads, 0, stream>>>(
+        embd + (size_t) id * (size_t) hidden, hidden, h);
+    return cudaGetLastError();
+}
+
+cudaError_t lm_head_launch(const HeadDevice& d, const float* h, float* logits, DeviceSpan workspace,
+                           cudaStream_t stream) {
+    if (!h || !logits || !d.out_w || !d.norm_w || !workspace.p || d.hidden <= 0 || d.vocab <= 0 ||
+        workspace.floats < head_workspace_floats(d))
+        return cudaErrorInvalidValue;
+    float* const x = workspace.p;
+    if (cudaError_t r = rms_norm_launch(h, d.norm_w, 1, d.hidden, d.eps, x, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = bf16_round_launch(x, d.hidden, stream); r != cudaSuccess) return r;
+    return bf16_matvec_launch(d.out_w, d.vocab, d.hidden, x, /*round_bf16=*/false, logits, stream);   // logits unrounded
+}
+
+cudaError_t argmax_launch(const float* v, int n, int32_t* out, cudaStream_t stream) {
+    if (!v || !out || n <= 0 || n > INT_MAX - kArgmaxThreads) return cudaErrorInvalidValue;
+    argmax_kernel<<<1, kArgmaxThreads, 0, stream>>>(v, n, out);
+    return cudaGetLastError();
+}
 }  // namespace basalt::models::ergo

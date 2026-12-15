@@ -401,4 +401,33 @@ inline void layer_step(const LayerWeights& L, float* h, float* k_cache, float* v
     gated_residual(b.data(), L.norms.ffn_post_norm, L.norms.ffn_gate, n, L.eps, h);
 }
 
+
+/// The embedding of one token: h = token_embd[id] ([hidden]), BF16 widened to float (ErgoReference.forward's first
+/// step; the residual stream is float from here on).
+inline void embed(const uint16_t* embd, int hidden, int id, float* h) {
+    const uint16_t* row = embd + (size_t) id * (size_t) hidden;
+    for (int j = 0; j < hidden; ++j) h[j] = bf16_to_float(row[j]);
+}
+
+/// The model's head: x = bf16(rms_norm(h, output_norm)), logits = output @ x, the dot products in double and the
+/// logits left unrounded (ErgoReference.forward's last two lines), handed back as float.
+inline void lm_head(const uint16_t* out_w, const float* norm_w, int hidden, int vocab, double eps, const float* h,
+                    float* logits) {
+    std::vector<float> x((size_t) hidden);
+    rms_norm(h, norm_w, hidden, eps, x.data());
+    for (float& v : x) v = bf16_round(v);
+    std::vector<double> acc((size_t) vocab);
+    bf16_matvec(out_w, vocab, hidden, x.data(), acc.data());
+    for (int i = 0; i < vocab; ++i) logits[i] = (float) acc[(size_t) i];
+}
+
+/// Greedy sampling: the index of the largest of n values, the lower index on a tie.  A NaN never wins; -1 when every
+/// value is NaN.
+inline int argmax(const float* v, int n) {
+    int best = -1;
+    for (int i = 0; i < n; ++i)
+        if (!std::isnan(v[i]) && (best < 0 || v[i] > v[best])) best = i;
+    return best;
+}
+
 }  // namespace basalt::models::ergo::ref
