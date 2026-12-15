@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace basalt::models::ergo {
@@ -58,6 +59,24 @@ struct TierChange {
     uint64_t key = 0;
     Tier from = Tier::Disk, to = Tier::Disk;
 };
+
+/// One tracked block as the cache holds it, for a snapshot: its key, aged count, last use (the cache clock), tier
+/// as of the last rebalance and pin.
+struct BlockState {
+    uint64_t key = 0;
+    double count = 0.0;
+    uint64_t last = 0;
+    Tier tier = Tier::Disk;
+    bool pinned = false;
+};
+
+/// The one "hotter" ranking, shared by the restore clamp and the reload order: the higher count, then the more
+/// recent use, then the lower key (a total order, so ties never depend on table order).
+inline bool hotter(const BlockState& a, const BlockState& b) {
+    if (a.count != b.count) return a.count > b.count;
+    if (a.last != b.last) return a.last > b.last;
+    return a.key < b.key;
+}
 
 /// Block-level LFU with aging and precision tiers.
 class BlockLfu {
@@ -164,6 +183,37 @@ public:
         return n;
     }
 
+    /// The cache clock: step() calls so far (the aging state: the next decay is at the next multiple of decay_every).
+    uint64_t clock() const { return clock_; }
+
+    /// Every tracked block, ordered by key (a snapshot's content).
+    std::vector<BlockState> export_state() const {
+        std::vector<BlockState> out;
+        out.reserve(map_.size());
+        for (const auto& [k, e] : map_) out.push_back({k, e.count, e.last, e.tier, e.pinned});
+        std::sort(out.begin(), out.end(), [](const BlockState& a, const BlockState& b) { return a.key < b.key; });
+        return out;
+    }
+
+    /// Replaces the table and the clock with a snapshot's (a warm restart).  The Config stays this cache's own, so
+    /// restored tiers are clamped to it: unpinned Full blocks past full_slots drop to Low and unpinned Low blocks
+    /// past low_slots to Disk, the hottest kept (by hotter(), as preload_order ranks them).  Pins come from
+    /// code, not from the file: a snapshot's pin is kept only on a block this cache already pinned with pin(), and
+    /// every block pinned before the import stays pinned, so a snapshot cannot pin blocks past the slots.
+    void import_state(const std::vector<BlockState>& blocks, uint64_t clock) {
+        std::unordered_map<uint64_t, Entry> pinned;
+        for (const auto& [k, en] : map_)
+            if (en.pinned) pinned[k] = en;
+        map_ = std::move(pinned);
+        for (const BlockState& b : blocks) {
+            const bool keep_pin = map_.count(b.key) != 0;   // pinned by code before the import
+            map_[b.key] = {b.count, b.last, b.tier, keep_pin};
+        }
+        clock_ = clock;
+        clamp_tier(Tier::Full, cfg_.full_slots, Tier::Low);
+        clamp_tier(Tier::Low, cfg_.low_slots, Tier::Disk);
+    }
+
 private:
     struct Entry {
         double count = 0.0;
@@ -171,6 +221,18 @@ private:
         Tier tier = Tier::Disk;
         bool pinned = false;
     };
+    /// Keeps the hottest slots unpinned blocks of tier t and moves the rest to down.
+    void clamp_tier(Tier t, size_t slots, Tier down) {
+        std::vector<std::pair<uint64_t, Entry*>> in;
+        for (auto& [k, e] : map_)
+            if (e.tier == t && !e.pinned) in.push_back({k, &e});
+        if (in.size() <= slots) return;
+        std::sort(in.begin(), in.end(), [](const auto& a, const auto& b) {
+            return hotter(BlockState{a.first, a.second->count, a.second->last, Tier::Disk, false},
+                          BlockState{b.first, b.second->count, b.second->last, Tier::Disk, false});
+        });
+        for (size_t i = slots; i < in.size(); ++i) in[i].second->tier = down;
+    }
     Config cfg_;
     uint64_t clock_ = 0;
     static constexpr double kForgetCount = 1e-6;
