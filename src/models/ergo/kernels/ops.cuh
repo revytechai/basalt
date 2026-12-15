@@ -109,4 +109,17 @@ inline int64_t moe_workspace_floats(const MoeDevice& m) {
 cudaError_t moe_branch_launch(const MoeDevice& m, const float* x, float* out, float* workspace, int32_t* idx,
                               float* weight, cudaStream_t stream);
 
+/// ref::attention_decode on the device, one block per query head: the scores of the allowed positions (BF16-rounded
+/// dot product times scale, rounded again) into `workspace` ([n_heads x n_pos] floats), a block max and sum, the
+/// weights rounded to BF16, then out = bf16(weights @ v), all in float (the reference takes them in double).
+/// q is [n_heads x head_dim], k and v [n_pos x n_kv x head_dim]; window <= 0 means a global layer.
+/// A null pointer, a non-positive count or n_kv not dividing n_heads launches nothing and returns
+/// cudaErrorInvalidValue.
+struct AttnDecodeShape {
+    int n_heads = 0, n_kv = 0, head_dim = 0, n_pos = 0, window = 0;   // window <= 0: a global layer
+    float scale = 1.0f;
+};
+cudaError_t attention_decode_launch(const AttnDecodeShape& a, const float* q, const float* k, const float* v,
+                                    float* out, float* workspace, cudaStream_t stream);
+
 }  // namespace basalt::models::ergo

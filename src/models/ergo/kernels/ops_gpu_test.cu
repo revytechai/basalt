@@ -619,6 +619,53 @@ void test_moe_branch() {
     check_moe_branch(2, 3);
 }
 
+/// attention_decode_launch against ref::attention_decode on seeded BF16 q and caches: Ergo's head layout scaled down
+/// (8 query heads over 2 KV heads, head_dim 128), global and windowed, short and long caches; every output within one
+/// BF16 ulp.
+void check_attention_decode(int n_pos, int window) {
+    constexpr int kHeads = 8, kKv = 2, kHd = 128;
+    std::mt19937 gen(kSeed + 13u * (unsigned) n_pos + (unsigned) (window + 1));
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::vector<float> q((size_t) kHeads * kHd), k((size_t) n_pos * kKv * kHd), v(k.size());
+    // q and k are multiples of 1/8 within +-2: every product and partial sum of a score is exact in float, so the
+    // device's scores round exactly as the reference's, whatever the summation order
+    std::uniform_int_distribution<int> eighth(-16, 16);
+    for (float& x : q) x = (float) eighth(gen) / 8.0f;
+    for (float& x : k) x = (float) eighth(gen) / 8.0f;
+    for (float& x : v) x = ref::bf16_round(dist(gen));
+    Dev<float> dq(q.size()), dk(k.size()), dv(v.size()), dout(q.size()), ws((size_t) kHeads * (size_t) n_pos);
+    dq.put(q.data(), q.size()); dk.put(k.data(), k.size()); dv.put(v.data(), v.size());
+    const double scale = 1.0 / std::sqrt((double) kHd);
+    const ergo::AttnDecodeShape ds{kHeads, kKv, kHd, n_pos, window, (float) scale};
+    check(ergo::attention_decode_launch(ds, dq.p, dk.p, dv.p, dout.p, ws.p, nullptr), "attention_decode_launch");
+    check(cudaDeviceSynchronize(), "attention_decode sync");
+    std::vector<float> got(q.size()), want(q.size());
+    dout.get(got.data(), got.size());
+    ref::attention_decode(ref::AttnShape{kHeads, kKv, kHd, n_pos, window, scale}, q.data(), k.data(), v.data(), want.data());
+    int exact = 0;
+    const std::string tag = "attention_decode pos " + std::to_string(n_pos) + " window " + std::to_string(window);
+    for (size_t i = 0; i < got.size(); ++i) {
+        const double u = ulps(got[i], want[i], kBf16MantBits);
+        if (u == 0.0) ++exact;
+        expect(u <= kUlpTol, where(tag.c_str(), (int) i) + " is " + num(u) + " BF16 ulps out");
+    }
+    std::printf("%s: %d of %zu outputs exact\n", tag.c_str(), exact, got.size());
+}
+
+void test_attention_decode() {
+    check_attention_decode(1, 0);
+    check_attention_decode(37, 0);
+    check_attention_decode(300, 0);
+    check_attention_decode(300, 128);
+    check_attention_decode(5, 5);     // the window edges: exactly the cache, one position, past the cache
+    check_attention_decode(5, 1);
+    check_attention_decode(5, 100);
+    Dev<float> a(1024), ws(1024);
+    expect_refused(ergo::attention_decode_launch({8, 2, 128, 1, 0, 1.0f}, nullptr, a.p, a.p, a.p, ws.p, nullptr), "attention_decode_launch(null q)");
+    expect_refused(ergo::attention_decode_launch({8, 3, 128, 1, 0, 1.0f}, a.p, a.p, a.p, a.p, ws.p, nullptr), "attention_decode_launch(3 kv heads of 8)");
+    expect_refused(ergo::attention_decode_launch({8, 2, 128, 0, 0, 1.0f}, a.p, a.p, a.p, a.p, ws.p, nullptr), "attention_decode_launch(0 positions)");
+}
+
 }  // namespace
 
 int main() {
@@ -638,6 +685,7 @@ int main() {
     test_bound_refusals();
     test_bf16_matvec();
     test_moe_branch();
+    test_attention_decode();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

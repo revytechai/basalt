@@ -258,6 +258,50 @@ __global__ void moe_combine_kernel(const float* __restrict__ e, const float* __r
     out[j] = bf16_round(__fadd_rn(bf16_round(acc), sh[j]));
 }
 
+/// ref::attention_decode for query head blockIdx.x: a warp per position for the scores, a block max and sum for the
+/// softmax, then a thread per output dimension summing the weighted values over the positions in order.
+__global__ void __launch_bounds__(kThreads) attention_decode_kernel(const float* __restrict__ q,
+                                                                   const float* __restrict__ k,
+                                                                   const float* __restrict__ v, int n_kv, int group,
+                                                                   int head_dim, int n_pos, int first, float scale,
+                                                                   float* __restrict__ out, float* __restrict__ ws) {
+    __shared__ float red[kWarps];
+    const int h = (int) blockIdx.x, kv = h / group, lane = (int) threadIdx.x % 32, warp = (int) threadIdx.x / 32;
+    const float* qh = q + (size_t) h * (size_t) head_dim;
+    float* s = ws + (size_t) h * (size_t) n_pos;
+    for (int j = first + warp; j < n_pos; j += kWarps) {
+        const float* kj = k + ((size_t) j * (size_t) n_kv + (size_t) kv) * (size_t) head_dim;
+        float acc = 0.0f;
+        for (int d = lane; d < head_dim; d += 32) acc = __fadd_rn(acc, __fmul_rn(qh[d], kj[d]));
+        acc = warp_sum(acc);
+        if (lane == 0) s[j] = bf16_round(__fmul_rn(bf16_round(acc), scale));
+    }
+    __syncthreads();
+    float mx = -INFINITY;
+    for (int j = first + (int) threadIdx.x; j < n_pos; j += kThreads) mx = fmaxf(mx, s[j]);
+    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+    if (lane == 0) red[warp] = mx;
+    __syncthreads();
+    mx = red[0];
+    for (int i = 1; i < kWarps; ++i) mx = fmaxf(mx, red[i]);
+    __syncthreads();
+    float part = 0.0f;
+    for (int j = first + (int) threadIdx.x; j < n_pos; j += kThreads) {
+        const float e = expf(s[j] - mx);
+        s[j] = e;
+        part = __fadd_rn(part, e);
+    }
+    const float sum = block_sum(part, red);
+    for (int j = first + (int) threadIdx.x; j < n_pos; j += kThreads) s[j] = bf16_round(s[j] / sum);
+    __syncthreads();
+    for (int d = (int) threadIdx.x; d < head_dim; d += kThreads) {
+        float acc = 0.0f;
+        for (int j = first; j < n_pos; ++j)
+            acc = __fadd_rn(acc, __fmul_rn(s[j], v[((size_t) j * (size_t) n_kv + (size_t) kv) * (size_t) head_dim + (size_t) d]));
+        out[(size_t) h * (size_t) head_dim + (size_t) d] = bf16_round(acc);
+    }
+}
+
 }  // namespace
 
 cudaError_t rms_norm_launch(const float* x, const float* w, int n_rows, int n, float eps, float* out,
@@ -392,6 +436,20 @@ cudaError_t moe_branch_launch(const MoeDevice& m, const float* x, float* out, fl
     if (cudaError_t r = bf16_round_launch(sh, m.hidden, stream); r != cudaSuccess) return r;
     moe_combine_kernel<<<(unsigned) ((m.hidden + kThreads - 1) / kThreads), kThreads, 0, stream>>>(e, d_w, picks,
                                                                                                 m.hidden, sh, out);
+    return cudaGetLastError();
+}
+
+cudaError_t attention_decode_launch(const AttnDecodeShape& a, const float* q, const float* k, const float* v,
+                                    float* out, float* workspace, cudaStream_t stream) {
+    const int n_heads = a.n_heads, n_kv = a.n_kv, head_dim = a.head_dim, n_pos = a.n_pos, window = a.window;
+    const float scale = a.scale;
+    if (!q || !k || !v || !out || !workspace || n_heads <= 0 || n_kv <= 0 || head_dim <= 0 || n_pos <= 0 ||
+        n_heads % n_kv != 0)
+        return cudaErrorInvalidValue;
+    const int last = n_pos - 1;
+    const int first = window > 0 && last - window + 1 > 0 ? last - window + 1 : 0;   // a local layer's window
+    attention_decode_kernel<<<(unsigned) n_heads, kThreads, 0, stream>>>(q, k, v, n_kv, n_heads / n_kv, head_dim,
+                                                                         n_pos, first, scale, out, workspace);
     return cudaGetLastError();
 }
 
