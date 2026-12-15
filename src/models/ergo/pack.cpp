@@ -103,6 +103,46 @@ bool check_overlap(const Pack& p, const std::string& path, std::string& err) {
     return true;
 }
 
+/// A core tensor's expected form for hp, from its name (GGUF order, innermost first, as the converter writes it):
+/// projections, the router, the embedding and the output are BF16 (Q8_0 with --core-q8); the rest is F32.
+struct Form {
+    bool proj = false;
+    std::vector<uint64_t> shape;
+};
+
+Form expected_form(const HParams& h, const std::string& name) {
+    const uint64_t hid = (uint64_t) h.hidden, hd = (uint64_t) h.head_dim, ne = (uint64_t) h.n_expert;
+    const std::string suffix = name.rfind("blk.", 0) == 0 ? name.substr(name.find('.', 4) + 1) : name;
+    const std::map<std::string, Form> forms = {
+        {"attn_qkv.weight", {true, {hid, ((uint64_t) h.n_heads + 2 * (uint64_t) h.n_kv) * hd}}},
+        {"attn_output.weight", {true, {(uint64_t) h.n_heads * hd, hid}}},
+        {"ffn_up.weight", {true, {hid, (uint64_t) h.dense_ff}}},
+        {"ffn_down.weight", {true, {(uint64_t) h.dense_ff, hid}}},
+        {"ffn_gate_inp.weight", {true, {hid, ne}}},
+        {"ffn_up_shexp.weight", {true, {hid, (uint64_t) h.shared_ff}}},
+        {"ffn_down_shexp.weight", {true, {(uint64_t) h.shared_ff, hid}}},
+        {"token_embd.weight", {true, {hid, (uint64_t) h.vocab}}},
+        {"output.weight", {true, {hid, (uint64_t) h.vocab}}},
+        {"attn_q_norm.weight", {false, {hd}}},
+        {"attn_k_norm.weight", {false, {hd}}},
+        {"exp_probs_b.bias", {false, {ne}}},
+        {"exp_out_norm.weight", {false, {hid, ne}}},
+    };
+    static const char* const hidden_wide[] = {"attn_norm.weight", "attn_post_norm.weight", "attn_residual_gate.weight",
+                                              "ffn_norm.weight", "ffn_post_norm.weight", "ffn_residual_gate.weight",
+                                              "ffn_shexp_norm.weight", "output_norm.weight"};
+    if (const auto it = forms.find(suffix); it != forms.end()) return it->second;
+    for (const char* n : hidden_wide)
+        if (suffix == n) return {false, {hid}};
+    return {};   // no form: the caller refuses the tensor rather than guess one
+}
+
+std::string dims_text(const std::vector<uint64_t>& d) {
+    std::string s = "[";
+    for (size_t i = 0; i < d.size(); ++i) s += (i ? "," : "") + std::to_string(d[i]);
+    return s + "]";
+}
+
 bool load_tensors(const Json& tj, const core::ModelFile::Section& gguf, Pack& p, const std::string& path,
                   std::string& err) {
     const std::vector<std::string> want = expected_tensors(p.hp);
@@ -125,6 +165,21 @@ bool load_tensors(const Json& tj, const core::ModelFile::Section& gguf, Pack& p,
         if (need == 0 || need != t.bytes) {
             err = path + ": tensor " + name + " has " + std::to_string(t.bytes) + " bytes, its type and shape need " +
                   std::to_string(need);
+            return false;
+        }
+        const Form f = expected_form(p.hp, name);
+        if (f.shape.empty()) {
+            err = path + ": tensor " + name + " has no expected form in the loader's table";
+            return false;
+        }
+        if (t.shape != f.shape) {
+            err = path + ": tensor " + name + " has shape " + dims_text(t.shape) + ", the hyperparameters give " +
+                  dims_text(f.shape);
+            return false;
+        }
+        if (f.proj ? (type != kTypeBF16 && type != kTypeQ8_0) : type != kTypeF32) {
+            err = path + ": tensor " + name + " has type " + std::to_string(type) + ", expected " +
+                  (f.proj ? "BF16 or Q8_0" : "F32");
             return false;
         }
         if (rel > gguf.bytes || t.bytes > gguf.bytes - rel) {
@@ -176,7 +231,11 @@ bool load_expert_line(const std::string& line, Pack& p, const std::string& path,
         err = path + ": expert offset is not " + std::to_string(kExpertAlign) + "-aligned" + at;
         return false;
     }
-    const uint64_t span = blob * (uint64_t) h.n_expert;
+    uint64_t span = 0;
+    if (__builtin_mul_overflow(blob, (uint64_t) h.n_expert, &span)) {
+        err = path + ": the experts span overflows 64 bits" + at;
+        return false;
+    }
     if (off > p.experts_range.bytes || span > p.experts_range.bytes - off) {
         err = path + ": experts run past the experts section" + at;
         return false;
@@ -241,7 +300,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     p.experts_range = p.file.range("experts");
-    return load_tensors(*tj, *gguf, p, path, err) && load_experts(p, path, err);
+    // the expert layout needs only the hyperparameters, so it goes first: its checks (the span) then hold for any
+    // geometry the hyperparameters allow, before the tensors are held to that geometry
+    return load_experts(p, path, err) && load_tensors(*tj, *gguf, p, path, err);
 }
 
 }  // namespace basalt::models::ergo
