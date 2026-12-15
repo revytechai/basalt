@@ -92,4 +92,19 @@ bool parse_expert_set(const std::string& text, int64_t n_layers, int64_t n_exper
     return true;
 }
 
+std::string worker_flag_conflict(bool expert_worker, bool listen_given, bool experts_given, bool connect_given) {
+    if (expert_worker && connect_given) return "--expert-worker and --worker-connect exclude each other";
+    if (expert_worker && (!listen_given || !experts_given))
+        return "--expert-worker needs --worker-listen HOST:PORT and --worker-experts LAYERS/EXPERTS";
+    if (!expert_worker && connect_given && (listen_given || experts_given))
+        return "the worker flags --worker-listen/--worker-experts cannot be combined with --worker-connect";
+    if (!expert_worker && (listen_given || experts_given))
+        return "--worker-listen and --worker-experts are for --expert-worker: add --expert-worker or remove them";
+    return {};
+}
+
+int adapt_every_for_run(int adapt_every, bool remote_worker) {
+    return remote_worker ? 0 : adapt_every;
+}
+
 }  // namespace basalt::core

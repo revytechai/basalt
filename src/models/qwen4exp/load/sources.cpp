@@ -1,5 +1,6 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
+#include "worker_mode.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -82,6 +83,7 @@ int sources(Context& context) {
     context.srcp = &srcp;
     context.pool_store = &pool_store;
     context.auto_resident_bytes = &auto_resident_bytes;
+    if (auto rc = start_worker_mode(context)) return *rc;   // 2816: the worker serves its experts and never runs the model
     return cache_size(context);
 }
 

@@ -1,3 +1,4 @@
+#include "../../load/worker_mode.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "basalt/models/qwen4exp/shape.hpp"
@@ -553,6 +554,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             }
             ar_forced_ = diagnostics().zero_doorbell;
             all_resident_ = all_ok || ar_forced_;
+            if (basalt::models::qwen4exp::generate::remote_peer() != nullptr) all_resident_ = false;   // 2816: windows ring the pool, which sends the worker's experts to it
         }
     }
     device_plan_ = false;
