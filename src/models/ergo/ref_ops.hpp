@@ -17,6 +17,9 @@ namespace basalt::models::ergo::ref {
 constexpr int kBlock = (int) kMxfp4Block;            // values per MXFP4 block
 constexpr int kBlockBytes = (int) kMxfp4BlockBytes;  // one E8M0 scale byte and 16 bytes of E2M1 nibble pairs
 
+/// The guard added to the router's weight sum (ref_ops_golden.py adds the same), so an all-zero pick cannot divide by 0.
+inline constexpr double kRouteEps = 1e-20;
+
 /// The E2M1 code table of an MXFP4 nibble (the checkpoint's MXFP4_VALUES); ggml keeps it doubled against a halved
 /// scale and reaches the same products.
 inline constexpr float kE2M1[16] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
@@ -105,7 +108,7 @@ inline void route(const float* logits, const float* bias, int n_expert, int top_
         total += score[(size_t) best];
     }
     for (int k = 0; k < picks; ++k)
-        weight[k] = bf16_round(score[(size_t) idx[k]] / (total + 1e-20) * scaling);
+        weight[k] = bf16_round(score[(size_t) idx[k]] / (total + kRouteEps) * scaling);
 }
 
 /// One MXFP4 row (ggml type 39) as floats: 17 bytes per 32 values, the first byte an E8M0 scale of 2^(e - 127)

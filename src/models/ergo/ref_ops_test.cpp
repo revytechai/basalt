@@ -292,8 +292,36 @@ void test_expert_forward(const std::vector<uint8_t>& blob) {
 }
 }  // namespace
 
+/// All 16 E2M1 codes at scale byte 127 (2^0), each in both nibbles of its byte, against the literal OCP MX values:
+/// a wrong entry in kE2M1 fails here whatever the random blob happens to hit.
+void test_e2m1_codes() {
+    constexpr float kWant[16] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
+                                 -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
+    constexpr uint8_t kUnitScale = 127;   // E8M0 2^(127 - 127)
+    uint8_t blk[kBlockBytes];
+    blk[0] = kUnitScale;
+    for (int j = 0; j < kBlock / 2; ++j) blk[1 + j] = (uint8_t) (j | (j << 4));
+    float out[kBlock];
+    mxfp4_dequant_row(blk, kBlock, out);
+    for (int j = 0; j < kBlock / 2; ++j) {
+        expect(out[j] == kWant[j], where("e2m1 low nibble", j));
+        expect(out[j + kBlock / 2] == kWant[j], where("e2m1 high nibble", j));
+    }
+}
+
+/// Non-finite inputs: bf16_round keeps a NaN a NaN and an infinity that infinity, and relu2 lets a NaN through.
+void test_nonfinite() {
+    expect(std::isnan(bf16_round(std::nan(""))), "bf16_round(NaN) is NaN");
+    expect(bf16_round(HUGE_VAL) == INFINITY, "bf16_round(+inf)");
+    expect(bf16_round(-HUGE_VAL) == -INFINITY, "bf16_round(-inf)");
+    expect(std::isnan(relu2(NAN)), "relu2(NaN) is NaN");
+    expect(relu2(-INFINITY) == 0.0f, "relu2(-inf) is 0");
+}
+
 int main() {
     test_bf16_round();
+    test_e2m1_codes();
+    test_nonfinite();
     test_rms_norm();
     test_relu2();
     test_residual_gate();

@@ -103,23 +103,59 @@ std::vector<uint8_t> load_blob() {
     return b;
 }
 
-void test_rms_norm() {
-    constexpr int kRows = 3, kWidth = 4096;
-    std::mt19937 gen(kSeed);
+/// rms_norm at one width against ref::rms_norm: rows of seeded values within kRelTol.
+void check_rms_norm(int width) {
+    constexpr int kRows = 3;
+    std::mt19937 gen(kSeed + (unsigned) width);
     std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
-    std::vector<float> x((size_t) kRows * kWidth), w((size_t) kWidth);
+    std::vector<float> x((size_t) kRows * width), w((size_t) width);
     for (float& v : x) v = dist(gen);
     for (float& v : w) v = dist(gen);
     Dev<float> d_x(x.size()), d_w(w.size()), d_out(x.size());
     d_x.put(x.data(), x.size());
     d_w.put(w.data(), w.size());
-    check(ergo::rms_norm_launch(d_x.p, d_w.p, kRows, kWidth, kEps, d_out.p, nullptr), "rms_norm_launch");
-    std::vector<float> got(x.size()), want((size_t) kWidth);
+    check(ergo::rms_norm_launch(d_x.p, d_w.p, kRows, width, kEps, d_out.p, nullptr), "rms_norm_launch");
+    std::vector<float> got(x.size()), want((size_t) width);
     d_out.get(got.data(), got.size());
     for (int r = 0; r < kRows; ++r) {
-        ref::rms_norm(&x[(size_t) r * kWidth], w.data(), kWidth, kEps, want.data());
-        for (int i = 0; i < kWidth; ++i)
-            expect(within_rel(got[(size_t) r * kWidth + i], want[(size_t) i]), where("rms_norm", r * kWidth + i));
+        ref::rms_norm(&x[(size_t) r * width], w.data(), width, kEps, want.data());
+        for (int i = 0; i < width; ++i)
+            expect(within_rel(got[(size_t) r * width + i], want[(size_t) i]), where("rms_norm", r * width + i));
+    }
+}
+
+/// Widths below, between and at multiples of the 256-thread block, and the model's 4096.
+void test_rms_norm() {
+    for (const int width : {1, 100, 300, 4096}) check_rms_norm(width);
+}
+
+/// The device E2M1 table: 16 up rows of one block each, row c holding code c in all 32 values at scale 2^0, against
+/// the literal OCP MX values.  x = +1/32 gives y[c] = relu^2 of the code, x = -1/32 that of its negation, so every
+/// code shows up in one of the two runs, exactly (each product and sum is exact in float).
+void test_e2m1_codes_device() {
+    constexpr float kWant[16] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
+                                 -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
+    constexpr int kCodes = 16;
+    constexpr uint8_t kUnitScale = 127;   // E8M0 2^(127 - 127)
+    std::vector<uint8_t> host((size_t) kCodes * ref::kBlockBytes);
+    for (int c = 0; c < kCodes; ++c) {
+        uint8_t* blk = &host[(size_t) c * ref::kBlockBytes];
+        blk[0] = kUnitScale;
+        for (int j = 0; j < ref::kBlock / 2; ++j) blk[1 + j] = (uint8_t) (c | (c << 4));
+    }
+    Dev<uint8_t> d_blob(host.size());
+    d_blob.put(host.data(), host.size());
+    Dev<float> d_x((size_t) ref::kBlock), d_y((size_t) kCodes);
+    for (const float sign : {1.0f, -1.0f}) {
+        const std::vector<float> x((size_t) ref::kBlock, sign / (float) ref::kBlock);
+        d_x.put(x.data(), x.size());
+        check(ergo::mxfp4_expert_up_launch(d_blob.p, ref::kBlock, kCodes, d_x.p, d_y.p, nullptr), "e2m1 up launch");
+        std::vector<float> y((size_t) kCodes);
+        d_y.get(y.data(), y.size());
+        for (int c = 0; c < kCodes; ++c) {
+            const float v = sign * kWant[c] > 0.0f ? sign * kWant[c] : 0.0f;
+            expect(y[(size_t) c] == v * v, where(sign > 0 ? "device e2m1 (+x)" : "device e2m1 (-x)", c));
+        }
     }
 }
 
@@ -211,9 +247,10 @@ void test_route_near_tie() {
     check_route(logits, bias, 1, kExperts, kTop, std::sqrt(8.0f), "route near tie");
 }
 
-/// Random fine-grained logits (no grid) with pairs of experts whose biases make their pick values differ by only a few
-/// double ulps, at the largest geometry the launcher takes (1024 experts, top 32): the dynamic shared memory at its
-/// largest, and the double sigmoid's ranking against ref::route away from exactly representable scores.
+/// Random fine-grained logits (no grid) at the largest geometry the launcher takes (1024 experts, top 32, the dynamic
+/// shared memory at its largest), each odd expert sharing its neighbour's logit with a 2^-40 bias that a double sum
+/// keeps and a float sum loses.  The pairs share a sigmoid, so this pins the double sum; test_route_sigmoid_tie pins
+/// the double sigmoid.
 void test_route_fine() {
     constexpr int kTokens = 3, kExperts = 1024, kTop = 32;
     const float kNudge = std::ldexp(1.0f, -40);   // kept by a double sum near 1, lost by a float one
@@ -226,6 +263,25 @@ void test_route_fine() {
         b[(size_t) e] = kNudge;
     }
     check_route(logits, b, kTokens, kExperts, kTop, std::sqrt(8.0f), "route fine");
+}
+
+/// Two different logits whose float sigmoids are equal but whose double sigmoids differ, with a zero bias: only the
+/// double sigmoid orders them, so the higher logit (expert 1) must be picked first, as ref::route picks it.
+void test_route_sigmoid_tie() {
+    constexpr int kExperts = 2, kTop = 2;
+    auto sig_f = [](float v) { return 1.0f / (1.0f + std::exp(-v)); };
+    auto sig_d = [](float v) { return 1.0 / (1.0 + std::exp(-(double) v)); };
+    constexpr int kSearchSteps = 1 << 20;   // floats tried above 1.0 (a pair turns up within a few steps)
+    float lo = 1.0f;
+    int step = 0;
+    for (; step < kSearchSteps; ++step, lo = std::nextafter(lo, 2.0f)) {
+        const float hi = std::nextafter(lo, 2.0f);
+        if (sig_f(lo) == sig_f(hi) && sig_d(lo) < sig_d(hi)) break;
+    }
+    expect(step < kSearchSteps, "route sigmoid tie: a float-equal, double-distinct pair exists");
+    const std::vector<float> logits = {lo, std::nextafter(lo, 2.0f)};
+    const std::vector<float> bias((size_t) kExperts, 0.0f);
+    check_route(logits, bias, 1, kExperts, kTop, std::sqrt(8.0f), "route sigmoid tie");
 }
 
 void test_route_ties() {
@@ -368,6 +424,11 @@ void test_bound_refusals() {
     expect_refused(ergo::mxfp4_expert_down_launch(blob.p, kHidden, kWide, y.p, z.p, nullptr), "down ff 8224");
     expect_refused(ergo::rms_norm_launch(x.p, w.p, 0, kHidden, kEps, z.p, nullptr), "rms_norm n_rows 0");
     expect_refused(ergo::residual_gate_launch(x.p, y.p, w.p, 0, z.p, nullptr), "residual_gate n 0");
+    Dev<float> ws((size_t) ergo::expert_workspace_floats(kWide, kWide));   // big enough: the refusal is the geometry's
+    expect_refused(ergo::expert_forward_launch(blob.p, kWide, kFf, x.p, w.p, kEps, z.p, ws.p, nullptr),
+                   "expert_forward hidden 8224");
+    expect_refused(ergo::expert_forward_launch(blob.p, kHidden, kWide, x.p, w.p, kEps, z.p, ws.p, nullptr),
+                   "expert_forward ff 8224");
 }
 
 }  // namespace
@@ -381,6 +442,8 @@ int main() {
     test_route_neg_inf();
     test_route_near_tie();
     test_route_fine();
+    test_route_sigmoid_tie();
+    test_e2m1_codes_device();
     test_expert_forward();
     test_null_refusals();
     test_geometry_refusals();
