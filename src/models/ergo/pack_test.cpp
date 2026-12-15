@@ -3,6 +3,7 @@
 #include "basalt/core/model_format.hpp"
 #include "basalt/platform/file.hpp"
 #include "models/ergo/pack.hpp"
+#include "models/ergo/q2_pack.hpp"
 #include "models/ergo/ref_ops.hpp"
 
 #include <cstdio>
@@ -316,12 +317,118 @@ void test_cache_block_key() {
                 "cache_block_bytes " + v + " refused");
 }
 
+std::vector<uint8_t> file_of(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return {(std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()};
+}
+
+/// The synthetic pack's experts for the copy pass: expert e is the golden blob with every block's scale raised by
+/// e, so each slot's content is distinct (a swapped or aliased slot fails).
+std::vector<uint8_t> distinct_experts(const std::vector<uint8_t>& blob, uint64_t bytes) {
+    std::vector<uint8_t> experts((size_t) bytes, 0);
+    for (int e = 0; e < kExperts; ++e) {
+        uint8_t* dst = experts.data() + (size_t) e * kBlob;
+        std::copy(blob.begin(), blob.end(), dst);
+        for (int b = 0; b < kBlobBytes / (int) ergo::kMxfp4BlockBytes; ++b) dst[b * ergo::kMxfp4BlockBytes] += (uint8_t) e;
+    }
+    return experts;
+}
+
+/// The copy pass's refusals on the pack p already copied to out (whose bytes are good): out_path the pack itself,
+/// the pack file gone, an expert with a scale past E8M0 (each a refusal leaving the good copy and no .tmp), and
+/// q2_copy_offset for a dense layer, a layer past the end and an expert out of range.
+void q2_copy_refusals(const Spec& s, ergo::Pack& p, std::vector<uint8_t> experts, const std::string& out,
+                      const std::vector<uint8_t>& good) {
+    std::string err;
+    const std::vector<uint8_t> pack_before = file_of(pack_path());
+    expect(!ergo::write_q2_copy(p, pack_path(), err) && err.find("pack itself") != std::string::npos &&
+               file_of(pack_path()) == pack_before,
+           "q2 copy: the pack as the output is refused and the pack is untouched (err '" + err + "')");
+    const std::string alias = out + ".alias";   // alias.tmp is a hard link to the pack
+    std::filesystem::create_hard_link(pack_path(), alias + ".tmp");
+    expect(!ergo::write_q2_copy(p, alias, err) && err.find("pack itself") != std::string::npos &&
+               file_of(pack_path()) == pack_before && !std::filesystem::exists(alias),
+           "q2 copy: an output whose .tmp is the pack is refused and the pack is untouched (err '" + err + "')");
+    std::filesystem::remove(alias + ".tmp");
+    const ergo::HParams saved = p.hp;   // a layout that does not add up gives no slot anywhere
+    p.hp.hidden = 65;   // 2 x 65 x 95 values is not whole 32-value blocks
+    p.hp.expert_ff = 95;
+    expect(ergo::q2_copy_offset(p, 1, 0) == ergo::kQ2NoSlot, "q2 copy: no slot when the hyperparameters give no layout");
+    p.hp = saved;
+    const std::string away = pack_path() + ".away";
+    std::filesystem::rename(pack_path(), away);
+    expect(!ergo::write_q2_copy(p, out, err) && err.find("q2 copy: open") != std::string::npos,
+           "q2 copy: a pack file that is gone is refused (err '" + err + "')");
+    std::filesystem::rename(away, pack_path());
+    experts[2 * kBlob + 17] = 0xFF;   // expert 2, block 1: scale 255 is NaN
+    ergo::Pack bad;
+    expect(open_spec(s, bad, err, &experts), "q2 copy: the bad-scale pack opens: " + err);
+    expect(!ergo::write_q2_copy(bad, out, err) && err.find("convert layer 1 expert 2") != std::string::npos,
+           "q2 copy: a scale past E8M0 is refused naming the expert (err '" + err + "')");
+    expect(file_of(out) == good && !std::filesystem::exists(out + ".tmp"),
+           "q2 copy: a failed run leaves the previous good copy and no .tmp");
+    expect(ergo::q2_copy_offset(p, 0, 0) == ergo::kQ2NoSlot && ergo::q2_copy_offset(p, 99, 0) == ergo::kQ2NoSlot &&
+               ergo::q2_copy_offset(p, 1, kExperts) == ergo::kQ2NoSlot && ergo::q2_copy_offset(p, 1, -1) == ergo::kQ2NoSlot,
+           "q2 copy: no slot for a dense layer, a layer past the end or an expert out of range");
+}
+
+/// The 2-bit copy pass on the synthetic pack (layer 1's experts distinct copies of the golden blob): the whole
+/// header, the file's size over a larger stale file, every expert's slot holding mxfp4_to_q2 of its MXFP4 bytes at
+/// q2_copy_offset, no .tmp left; then the refusals (q2_copy_refusals and an unwritable output).
+void test_q2_copy() {
+    const std::vector<uint8_t> blob = golden_blob();
+    if (blob.empty()) return;
+    const Spec s = base_spec();
+    const std::vector<uint8_t> experts = distinct_experts(blob, s.experts_bytes);
+    ergo::Pack p;
+    std::string err;
+    expect(open_spec(s, p, err, &experts), "q2 copy: the pack opens: " + err);
+    const ergo::Q2CopyLayout c = ergo::q2_copy_layout(p.hp);
+    expect(c.source_bytes == (uint64_t) kBlobBytes && c.q2_bytes == (uint64_t) kBlobBytes / 17 * 9 && c.slot_bytes == 4096,
+           "q2 copy layout: 6528 MXFP4 bytes, 3456 Q2 bytes, one 4 KiB slot");
+    const std::string out = (std::filesystem::path(basalt::platform::temp_dir()) / "ergo_pack_test.q2").string();
+    {
+        std::ofstream junk(out, std::ios::binary | std::ios::trunc);   // a larger stale copy to replace
+        junk << std::string(100000, 'J');
+        std::ofstream stale(out + ".tmp", std::ios::binary | std::ios::trunc);   // and a larger stale .tmp
+        stale << std::string(100000, 'T');
+    }
+    expect(ergo::write_q2_copy(p, out, err), "q2 copy writes: " + err);
+    expect(!std::filesystem::exists(out + ".tmp"), "q2 copy: no .tmp left after a good run");
+    const std::vector<uint8_t> got = file_of(out);
+    expect(got.size() == ergo::kQ2CopyHeaderBytes + (size_t) kExperts * c.slot_bytes, "q2 copy: header and 4 slots");
+    const std::string header = ergo::q2_copy_header(p);
+    const std::string text = "basalt-ergo-q2 v1\nmoe_layers 1\nexperts 4\nsource_bytes 6528\nq2_bytes 3456\n"
+                             "slot_bytes 4096\nslot_align 4096\ncache_block_q2_bytes 36864\n";
+    expect(got.size() >= header.size() && std::equal(header.begin(), header.end(), got.begin()) &&
+               header.size() == ergo::kQ2CopyHeaderBytes && header.compare(0, text.size(), text) == 0 &&
+               std::all_of(header.begin() + (std::ptrdiff_t) text.size(), header.end(), [](char v) { return v == '\0'; }),
+           "q2 copy: the header is exactly the format, counts, sizes, alignment and cache block, zero padded");
+    for (int e = 0; e < kExperts; ++e) {
+        std::vector<uint8_t> want((size_t) c.q2_bytes);
+        const uint8_t* src = experts.data() + (size_t) e * kBlob;
+        ergo::mxfp4_to_q2(src, (size_t) kBlobBytes / 17, want.data());
+        const uint64_t off = ergo::q2_copy_offset(p, 1, e);
+        expect(off == ergo::kQ2CopyHeaderBytes + (uint64_t) e * c.slot_bytes && off + c.slot_bytes <= got.size() &&
+                   std::equal(want.begin(), want.end(), got.begin() + (std::ptrdiff_t) off) &&
+                   std::all_of(got.begin() + (std::ptrdiff_t) (off + c.q2_bytes), got.begin() + (std::ptrdiff_t) (off + c.slot_bytes),
+                               [](uint8_t v) { return v == 0; }),
+               "q2 copy: expert " + std::to_string(e) + "'s slot is its Q2 blob, zero padded");
+    }
+    expect(!ergo::write_q2_copy(p, out + ".missing-dir/x.q2", err) && err.find("for writing") != std::string::npos,
+           "q2 copy: an unwritable output is refused (err '" + err + "')");
+    q2_copy_refusals(s, p, experts, out, got);
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+}
+
 }  // namespace
 
 int main() {
     test_valid_pack();
     test_refusals();
     test_cache_block_key();
+    test_q2_copy();
     std::error_code ec;
     std::filesystem::remove(pack_path(), ec);
     if (g_fail) {
