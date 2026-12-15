@@ -3,9 +3,11 @@
 #include "basalt/core/model_format.hpp"
 #include "basalt/platform/file.hpp"
 #include "models/ergo/pack.hpp"
-#include "models/ergo/q2_pack.hpp"
+#include "models/ergo/warm_pack.hpp"
 #include "models/ergo/ref_ops.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -16,6 +18,7 @@
 #include <string>
 #include <vector>
 
+namespace moe = basalt::moe;
 namespace ergo = basalt::models::ergo;
 
 namespace {
@@ -353,90 +356,286 @@ std::vector<uint8_t> distinct_experts(const std::vector<uint8_t>& blob, uint64_t
     return experts;
 }
 
-/// The copy pass's refusals on the pack p already copied to out (whose bytes are good): out_path the pack itself,
-/// the pack file gone, an expert with a scale past E8M0 (each a refusal leaving the good copy and no .tmp), and
-/// q2_copy_offset for a dense layer, a layer past the end and an expert out of range.
-void q2_copy_refusals(const Spec& s, ergo::Pack& p, std::vector<uint8_t> experts, const std::string& out,
-                      const std::vector<uint8_t>& good) {
-    std::string err;
-    const std::vector<uint8_t> pack_before = file_of(pack_path());
-    expect(!ergo::write_q2_copy(p, pack_path(), err) && err.find("pack itself") != std::string::npos &&
-               file_of(pack_path()) == pack_before,
-           "q2 copy: the pack as the output is refused and the pack is untouched (err '" + err + "')");
-    const std::string alias = out + ".alias";   // alias.tmp is a hard link to the pack
-    std::filesystem::create_hard_link(pack_path(), alias + ".tmp");
-    expect(!ergo::write_q2_copy(p, alias, err) && err.find("pack itself") != std::string::npos &&
-               file_of(pack_path()) == pack_before && !std::filesystem::exists(alias),
-           "q2 copy: an output whose .tmp is the pack is refused and the pack is untouched (err '" + err + "')");
-    std::filesystem::remove(alias + ".tmp");
-    const ergo::HParams saved = p.hp;   // a layout that does not add up gives no slot anywhere
-    p.hp.hidden = 65;   // 2 x 65 x 95 values is not whole 32-value blocks
-    p.hp.expert_ff = 95;
-    expect(ergo::q2_copy_offset(p, 1, 0) == ergo::kQ2NoSlot, "q2 copy: no slot when the hyperparameters give no layout");
-    p.hp = saved;
-    const std::string away = pack_path() + ".away";
-    std::filesystem::rename(pack_path(), away);
-    expect(!ergo::write_q2_copy(p, out, err) && err.find("q2 copy: open") != std::string::npos,
-           "q2 copy: a pack file that is gone is refused (err '" + err + "')");
-    std::filesystem::rename(away, pack_path());
-    experts[2 * kBlob + 17] = 0xFF;   // expert 2, block 1: scale 255 is NaN
-    ergo::Pack bad;
-    expect(open_spec(s, bad, err, &experts), "q2 copy: the bad-scale pack opens: " + err);
-    expect(!ergo::write_q2_copy(bad, out, err) && err.find("convert layer 1 expert 2") != std::string::npos,
-           "q2 copy: a scale past E8M0 is refused naming the expert (err '" + err + "')");
-    expect(file_of(out) == good && !std::filesystem::exists(out + ".tmp"),
-           "q2 copy: a failed run leaves the previous good copy and no .tmp");
-    expect(ergo::q2_copy_offset(p, 0, 0) == ergo::kQ2NoSlot && ergo::q2_copy_offset(p, 99, 0) == ergo::kQ2NoSlot &&
-               ergo::q2_copy_offset(p, 1, kExperts) == ergo::kQ2NoSlot && ergo::q2_copy_offset(p, 1, -1) == ergo::kQ2NoSlot,
-           "q2 copy: no slot for a dense layer, a layer past the end or an expert out of range");
+/// The warm copy expected for one expert: every MXFP4 row dequantized and quantized into format f, zero padded to
+/// the slot (the oracle: moe::warm_quantize_row, itself held to a reference in moe_warm_format_test).
+std::vector<uint8_t> expected_slot(const uint8_t* src, moe::WarmFormat f, const ergo::WarmCopyLayout& c) {
+    std::vector<uint8_t> slot((size_t) c.slot_bytes, 0);
+    std::vector<float> row((size_t) (kHidden > kFf ? kHidden : kFf));
+    const size_t up_mx = (size_t) kHidden / 32 * 17, dn_mx = (size_t) kFf / 32 * 17;
+    for (int r = 0; r < kFf; ++r) {
+        ergo::ref::mxfp4_dequant_row(src + (size_t) r * up_mx, kHidden, row.data());
+        moe::warm_quantize_row(f, row.data(), kHidden, slot.data() + (size_t) r * c.up_row_bytes);
+    }
+    for (int r = 0; r < kHidden; ++r) {
+        ergo::ref::mxfp4_dequant_row(src + (size_t) kFf * up_mx + (size_t) r * dn_mx, kFf, row.data());
+        moe::warm_quantize_row(f, row.data(), kFf, slot.data() + (size_t) kFf * c.up_row_bytes + (size_t) r * c.down_row_bytes);
+    }
+    return slot;
 }
 
-/// The 2-bit copy pass on the synthetic pack (layer 1's experts distinct copies of the golden blob): the whole
-/// header, the file's size over a larger stale file, every expert's slot holding mxfp4_to_q2 of its MXFP4 bytes at
-/// q2_copy_offset, no .tmp left; then the refusals (q2_copy_refusals and an unwritable output).
-void test_q2_copy() {
+/// The moe.warm_format refusal text: q2 named as retired, a non-string named as such, the value echoed, and every
+/// format listed (from moe::kAllWarmFormats, so a new format cannot be left out).
+void test_warm_format_messages() {
+    ergo::Pack p;
+    std::string err;
+    Spec retired = base_spec(), number = base_spec(), typo = base_spec();
+    retired.kv["moe.warm_format"] = "\"q2\"";
+    number.kv["moe.warm_format"] = "5";
+    typo.kv["moe.warm_format"] = "\"q2a\"";
+    expect(!open_spec(retired, p, err) && err.find("retired") != std::string::npos, "the q2 refusal says q2 is retired (err '" + err + "')");
+    expect(!open_spec(number, p, err) && err.find("must be a string") != std::string::npos, "a non-string moe.warm_format is refused as not a string (err '" + err + "')");
+    Spec nul = base_spec();
+    nul.kv["moe.warm_format"] = "\"q2a-g32-fp8\\u0000x\"";
+    expect(!open_spec(nul, p, err) && err.find("'q2a-g32-fp8\\x00x'") != std::string::npos && err.find('\0') == std::string::npos,
+           "a NUL in the value is refused and shown escaped, never raw");
+    expect(!open_spec(typo, p, err) && err.find("'q2a'") != std::string::npos, "the refusal echoes the bad value (err '" + err + "')");
+    expect(err.find("one of: 'none', 'q2a-g32-fp8', ") != std::string::npos, "the formats are quoted and comma separated (err '" + err + "')");
+    for (moe::WarmFormat wf : moe::kAllWarmFormats)
+        expect(err.find(std::string("'") + moe::warm_format_name(wf) + "'") != std::string::npos,
+               std::string("the refusal lists every warm format, ") + moe::warm_format_name(wf) + " included");
+}
+
+/// The pack key moe.warm_format: absent gives None (not set); each format name opens; anything else is refused,
+/// the retired "q2" and a non-string included, and a refused reopen keeps no previous format.
+void test_warm_format_key() {
+    ergo::Pack p;
+    std::string err;
+    expect(open_spec(base_spec(), p, err) && !p.warm_format.has_value(),
+           "a pack without moe.warm_format opens with no warm format (no value: no warm tier)");
+    for (const char* n : {"none", "q2a-g32-fp8", "q2a-g32-fp8-o0.5", "q3a-g32-fp8"}) {
+        Spec s = base_spec();
+        s.kv["moe.warm_format"] = std::string("\"") + n + "\"";
+        moe::WarmFormat want{};
+        moe::parse_warm_format(n, want);
+        expect(open_spec(s, p, err) && p.warm_format == want, std::string("moe.warm_format ") + n + " opens: " + err);
+    }
+    for (const char* bad : {"\"q2\"", "\"Q2A-G32-FP8\"", "\"\"", "5", "true", "\"q2a-g32-fp8\\u0000x\""}) {
+        refused([bad](Spec& sp) { sp.kv["moe.warm_format"] = bad; }, "moe.warm_format", std::string("moe.warm_format ") + bad + " refused");
+    }
+    test_warm_format_messages();
+    Spec good = base_spec();
+    good.kv["moe.warm_format"] = "\"q3a-g32-fp8\"";
+    Spec bad = base_spec();
+    bad.kv["moe.warm_format"] = "\"q2\"";
+    expect(open_spec(good, p, err) && !open_spec(bad, p, err) && !p.warm_format.has_value(),
+           "a refused reopen keeps no previous warm format");
+    // resolve_warm_format: the pack's key wins and a disagreeing request is refused; no key takes the request
+    moe::WarmFormat f{};
+    expect(open_spec(good, p, err) && ergo::resolve_warm_format(p, nullptr, f, err) && f == moe::WarmFormat::Q3aG32Fp8 &&
+               ergo::resolve_warm_format(p, "q3a-g32-fp8", f, err) && !ergo::resolve_warm_format(p, "q2a-g32-fp8", f, err) &&
+               err.find("moe.warm_format") != std::string::npos && err.find("request q3a-g32-fp8 or no format") != std::string::npos,
+           "resolve: the pack's key wins, a disagreeing request is refused (err '" + err + "')");
+    expect(open_spec(base_spec(), p, err) && ergo::resolve_warm_format(p, nullptr, f, err) && f == moe::WarmFormat::None &&
+               ergo::resolve_warm_format(p, "q2a-g32-fp8", f, err) && f == moe::WarmFormat::Q2aG32Fp8 &&
+               !ergo::resolve_warm_format(p, "q2", f, err),
+           "resolve: no key gives None or the request; the retired q2 is refused");
+}
+
+/// The copy pass against the pack's moe.warm_format: a pack keyed none, and a pack keyed another format.
+void warm_copy_key_refusals(const Spec& s, const std::string& out) {
+    const moe::WarmFormat f = moe::WarmFormat::Q2aG32Fp8;
+    std::string err;
+    Spec nokey = s;
+    nokey.kv["moe.warm_format"] = "\"none\"";
+    ergo::Pack np;
+    expect(open_spec(nokey, np, err) && !ergo::write_warm_copy(np, out, f, err) && err.find("is none (no warm tier)") != std::string::npos &&
+               err.find("write none") == std::string::npos,
+           "warm copy: a pack keyed none is refused, saying to set or remove the key, never to write none (err '" + err + "')");
+    moe::WarmFormat rf{};
+    expect(!ergo::write_warm_copy(np, out, moe::WarmFormat::None, err) && err.find("moe.warm_format") != std::string::npos &&
+               err.find("name a format") == std::string::npos,
+           "warm copy: asking for none on a pack keyed none gives the key advice (err '" + err + "')");
+    expect(!ergo::resolve_warm_format(np, "q2a-g32-fp8", rf, err) && err.find("is none (no warm tier)") != std::string::npos &&
+               err.find("ask for none") == std::string::npos,
+           "resolve: a request on a pack keyed none gives the key advice, not 'ask for none' (err '" + err + "')");
+    Spec keyed = s;
+    keyed.kv["moe.warm_format"] = "\"q3a-g32-fp8\"";
+    ergo::Pack kp;
+    expect(open_spec(keyed, kp, err) && !ergo::write_warm_copy(kp, out, f, err) && err.find("the pack fixes the format at q3a-g32-fp8 (moe.warm_format)") != std::string::npos && err.find("warm copy: warm format") == std::string::npos &&
+               err.find("or no format") == std::string::npos &&
+               err.find("request q3a-g32-fp8") != std::string::npos,
+           "warm copy: a format that disagrees with the pack's moe.warm_format is refused (err '" + err + "')");
+}
+
+/// The warm copy pass's refusals on the pack p already copied to out (whose bytes are good).
+void warm_copy_refusals(const Spec& s, ergo::Pack& p, std::vector<uint8_t> experts, const std::string& out,
+                        const std::vector<uint8_t>& good) {
+    const moe::WarmFormat f = moe::WarmFormat::Q2aG32Fp8;
+    std::string err;
+    expect(!ergo::write_warm_copy(p, out, moe::WarmFormat::None, err) && err.find("none") != std::string::npos,
+           "warm copy: format none is refused (err '" + err + "')");
+    const std::vector<uint8_t> pack_before = file_of(pack_path());
+    expect(!ergo::write_warm_copy(p, pack_path(), f, err) && err.find("pack itself") != std::string::npos &&
+               file_of(pack_path()) == pack_before,
+           "warm copy: the pack as the output is refused and the pack is untouched (err '" + err + "')");
+    const std::string alias = out + ".alias";   // alias.tmp is a hard link to the pack
+    std::filesystem::create_hard_link(pack_path(), alias + ".tmp");
+    expect(!ergo::write_warm_copy(p, alias, f, err) && err.find("pack itself") != std::string::npos &&
+               file_of(pack_path()) == pack_before && !std::filesystem::exists(alias),
+           "warm copy: an output whose .tmp is the pack is refused and the pack is untouched (err '" + err + "')");
+    std::filesystem::remove(alias + ".tmp");
+    const ergo::HParams saved = p.hp;   // a layout that does not add up gives no slot anywhere
+    p.hp.hidden = 65;
+    p.hp.expert_ff = 95;
+    expect(ergo::warm_copy_offset(p, f, 1, 0) == ergo::kWarmNoSlot, "warm copy: no slot when the hyperparameters give no layout");
+    expect(!ergo::write_warm_copy(p, out, f, err) && err.find("must both be multiples of 32") != std::string::npos &&
+               err.find("cannot have a warm tier") != std::string::npos && err.find("moe.warm_format") == std::string::npos,
+           "warm copy: a pack whose rows are not whole 32-value groups is refused, naming the rule (err '" + err + "')");
+    ergo::HParams odd = saved;
+    odd.hidden = 48;   // 2 * 48 * 64 is a multiple of 32, but a 48-wide row is not whole groups
+    odd.expert_ff = 64;
+    expect(ergo::warm_copy_layout(odd, f).slot_bytes == 0, "warm copy: no layout when hidden alone is not a multiple of 32");
+    p.hp = saved;
+    expect(ergo::warm_copy_offset(p, moe::WarmFormat::None, 1, 0) == ergo::kWarmNoSlot, "warm copy: no slot for format none");
+    expect(!ergo::write_warm_copy(p, out + ".missing-dir/x.warm", f, err) && err.find("for writing") != std::string::npos,
+           "warm copy: an output that cannot be opened is refused (err '" + err + "')");
+    const std::string away = pack_path() + ".away";
+    std::filesystem::rename(pack_path(), away);
+    expect(!ergo::write_warm_copy(p, out, f, err) && err.find("warm copy: open") != std::string::npos,
+           "warm copy: a pack file that is gone is refused (err '" + err + "')");
+    std::filesystem::rename(away, pack_path());
+    experts[2 * kBlob + 17] = 0xFF;   // expert 2, block 1: scale 255 dequantizes to non-finite values
+    {
+        std::vector<float> row0((size_t) kHidden);
+        ergo::ref::mxfp4_dequant_row(experts.data() + 2 * kBlob, kHidden, row0.data());
+        expect(!std::all_of(row0.begin(), row0.end(), [](float v) { return std::isfinite(v); }),
+               "warm copy: the premise holds, scale 255 makes expert 2's up row 0 non-finite");
+    }
+    ergo::Pack bad;
+    expect(open_spec(s, bad, err, &experts), "warm copy: the bad-scale pack opens: " + err);
+    expect(!ergo::write_warm_copy(bad, out, f, err) && err.find("convert layer 1 expert 2 up row 0") != std::string::npos &&
+               err.find("re-convert") != std::string::npos,
+           "warm copy: an expert the format cannot hold is refused naming the layer, expert and row (err '" + err + "')");
+    expect(file_of(out) == good && !std::filesystem::exists(out + ".tmp"),
+           "warm copy: a failed run leaves the previous good copy and no .tmp");
+    warm_copy_key_refusals(s, out);
+    expect(ergo::warm_copy_offset(p, f, 0, 0) == ergo::kWarmNoSlot && ergo::warm_copy_offset(p, f, 99, 0) == ergo::kWarmNoSlot &&
+               ergo::warm_copy_offset(p, f, 1, kExperts) == ergo::kWarmNoSlot && ergo::warm_copy_offset(p, f, 1, -1) == ergo::kWarmNoSlot,
+           "warm copy: no slot for a dense layer, a layer past the end or an expert out of range");
+}
+
+/// Cosine between a and b (0-norm vectors count as norm 1).
+double cosine(const std::vector<float>& a, const std::vector<float>& b) {
+    double dot = 0, na = 0, nb = 0;
+    for (size_t i = 0; i < a.size(); ++i) { dot += (double) a[i] * b[i]; na += (double) a[i] * a[i]; nb += (double) b[i] * b[i]; }
+    return dot / std::sqrt((na > 0 ? na : 1) * (nb > 0 ? nb : 1));
+}
+
+/// Every expert's slot in the copy got: its warm rows at warm_copy_offset, zero padded, and the forward from the slot
+/// tracking the MXFP4 expert.
+void check_warm_slots(const ergo::Pack& p, const std::vector<uint8_t>& experts, const std::vector<uint8_t>& got,
+                      moe::WarmFormat f, const ergo::WarmCopyLayout& c) {
+    const std::string name = moe::warm_format_name(f);
+    std::vector<float> x((size_t) kHidden), norm((size_t) kHidden, 1.0f), a((size_t) kHidden), b((size_t) kHidden);
+    for (int i = 0; i < kHidden; ++i) x[(size_t) i] = 0.03125f * (float) (i - kHidden / 2);
+    // sanity bars only; the exact check below is the real one (measured here: 2-bit 0.87, 3-bit 0.98)
+    constexpr double kBar2bit = 0.80, kBar3bit = 0.95;
+    const double bar = f == moe::WarmFormat::Q3aG32Fp8 ? kBar3bit : kBar2bit;
+    for (int e = 0; e < kExperts; ++e) {
+        const uint8_t* src = experts.data() + (size_t) e * kBlob;
+        const std::vector<uint8_t> want = expected_slot(src, f, c);
+        const uint64_t off = ergo::warm_copy_offset(p, f, 1, e);
+        expect(off == ergo::kWarmCopyHeaderBytes + (uint64_t) e * c.slot_bytes && off + c.slot_bytes <= got.size() &&
+                   std::equal(want.begin(), want.end(), got.begin() + (std::ptrdiff_t) off),
+               "warm copy: expert " + std::to_string(e) + "'s slot is its warm rows, zero padded (" + name + ")");
+        if (off + c.slot_bytes > got.size()) continue;
+        ergo::ref::expert_forward(src, kHidden, kFf, x.data(), norm.data(), kNormEps, a.data());
+        const bool fw = ergo::warm_expert_forward(got.data() + off, kHidden, kFf, f, x.data(), norm.data(), kNormEps, b.data());
+        // exact: the forward from the slot equals the reference forward over the oracle's own dequantized rows
+        std::vector<float> exact((size_t) kHidden);
+        const bool ok = ergo::ref::expert_forward_any(
+            {want.data(), kHidden, kFf, (size_t) c.up_row_bytes, (size_t) c.down_row_bytes},
+            [f](const uint8_t* r, int cols, float* o) { return moe::warm_dequant_row(f, r, cols, o); }, x.data(), norm.data(),
+            kNormEps, exact.data());
+        expect(ok && fw && exact == b, "warm copy: expert " + std::to_string(e) + " forward from the slot is exact (" + name + ")");
+        const double cs = cosine(a, b);
+        expect(fw && cs > bar, "warm copy: expert " + std::to_string(e) + " forward from the slot tracks MXFP4 (" + name +
+                                   ", cosine " + std::to_string(cs) + ")");
+    }
+}
+
+/// The copy pass for format f over a larger stale copy and .tmp: layout, the whole header, the size, every slot.
+void check_warm_format(const ergo::Pack& p, const std::vector<uint8_t>& experts, const std::string& out, moe::WarmFormat f) {
+    std::string err;
+    const std::string name = moe::warm_format_name(f);
+    const ergo::WarmCopyLayout c = ergo::warm_copy_layout(p.hp, f);
+    const uint64_t ur = moe::warm_row_bytes(f, kHidden), dr = moe::warm_row_bytes(f, kFf);
+    expect(c.source_bytes == (uint64_t) kBlobBytes && c.up_row_bytes == ur && c.down_row_bytes == dr &&
+               c.warm_bytes == (uint64_t) kFf * ur + (uint64_t) kHidden * dr && c.slot_bytes % ergo::kWarmSlotAlign == 0 &&
+               c.slot_bytes >= c.warm_bytes && c.slot_bytes < c.warm_bytes + ergo::kWarmSlotAlign,
+           "warm copy layout (" + name + "): rows, warm bytes and a 4 KiB-rounded slot");
+    {
+        std::ofstream junk(out, std::ios::binary | std::ios::trunc);   // a larger stale copy to replace
+        junk << std::string(100000, 'J');
+        std::ofstream stale(out + ".tmp", std::ios::binary | std::ios::trunc);
+        stale << std::string(100000, 'T');
+    }
+    expect(ergo::write_warm_copy(p, out, f, err), "warm copy writes (" + name + "): " + err);
+    expect(!std::filesystem::exists(out + ".tmp"), "warm copy: no .tmp left after a good run");
+    const std::vector<uint8_t> got = file_of(out);
+    expect(got.size() == ergo::kWarmCopyHeaderBytes + (size_t) kExperts * c.slot_bytes, "warm copy: header and 4 slots (" + name + ")");
+    const std::string header = ergo::warm_copy_header(p, f);
+    const std::string text = "basalt-warm v1\nformat " + name + "\nmoe_layers 1\nexperts 4\nsource_bytes 6528\nwarm_bytes " +
+                             std::to_string(c.warm_bytes) + "\nup_row_bytes " + std::to_string(ur) + "\ndown_row_bytes " +
+                             std::to_string(dr) + "\nslot_bytes " + std::to_string(c.slot_bytes) + "\nslot_align " + std::to_string(ergo::kWarmSlotAlign) + "\n";
+    expect(got.size() >= header.size() && std::equal(header.begin(), header.end(), got.begin()) &&
+               header.size() == ergo::kWarmCopyHeaderBytes && header.compare(0, text.size(), text) == 0 &&
+               std::all_of(header.begin() + (std::ptrdiff_t) text.size(), header.end(), [](char v) { return v == '\0'; }),
+           "warm copy: the header is exactly the magic, format, counts and sizes, zero padded (" + name + ")");
+    check_warm_slots(p, experts, got, f, c);
+}
+
+/// A row the format cannot hold (one group 2^80 times another): the refusal names the row and suggests only other
+/// formats, or, with the pack's key set, says the key fixes the format.
+void test_warm_copy_range_refusal(const Spec& s, std::vector<uint8_t> experts, const std::string& out) {
+    std::string err;
+    experts[2 * kBlob] = (uint8_t) (127 + 20);        // expert 2, up row 0, block 0: scale 2^20
+    experts[2 * kBlob + 17] = (uint8_t) (127 - 60);   // block 1: scale 2^-60
+    ergo::Pack wide;
+    expect(open_spec(s, wide, err, &experts), "warm copy: the wide-range pack opens: " + err);
+    for (moe::WarmFormat f : {moe::WarmFormat::Q2aG32Fp8, moe::WarmFormat::Q2aG32Fp8Outliers, moe::WarmFormat::Q3aG32Fp8}) {
+        const std::string name = moe::warm_format_name(f);
+        const bool refused = !ergo::write_warm_copy(wide, out, f, err);
+        expect(refused && err.find("convert layer 1 expert 2 up row 0") != std::string::npos &&
+                   err.find("cannot hold") != std::string::npos && err.find("no warm format can hold this row") != std::string::npos &&
+                   err.find("moe.warm_format") == std::string::npos,
+               "warm copy: a range no format holds (" + name + ") is refused, promising no other format (err '" + err + "')");
+    }
+    Spec keyed = s;
+    keyed.kv["moe.warm_format"] = "\"q2a-g32-fp8\"";
+    ergo::Pack kp;
+    expect(open_spec(keyed, kp, err, &experts) && !ergo::write_warm_copy(kp, out, moe::WarmFormat::Q2aG32Fp8, err) &&
+               err.find("no warm format can hold this row") != std::string::npos &&
+               err.find("remove the pack's moe.warm_format") != std::string::npos,
+           "warm copy: with the key set, the range refusal says to remove the key (err '" + err + "')");
+}
+
+/// The warm copy pass on the synthetic pack, for every format; then the refusals and a damaged slot.
+void test_warm_copy() {
     const std::vector<uint8_t> blob = golden_blob();
     if (blob.empty()) return;
     const Spec s = base_spec();
     const std::vector<uint8_t> experts = distinct_experts(blob, s.experts_bytes);
     ergo::Pack p;
     std::string err;
-    expect(open_spec(s, p, err, &experts), "q2 copy: the pack opens: " + err);
-    const ergo::Q2CopyLayout c = ergo::q2_copy_layout(p.hp);
-    expect(c.source_bytes == (uint64_t) kBlobBytes && c.q2_bytes == (uint64_t) kBlobBytes / 17 * 9 && c.slot_bytes == 4096,
-           "q2 copy layout: 6528 MXFP4 bytes, 3456 Q2 bytes, one 4 KiB slot");
-    const std::string out = (std::filesystem::path(basalt::platform::temp_dir()) / "ergo_pack_test.q2").string();
-    {
-        std::ofstream junk(out, std::ios::binary | std::ios::trunc);   // a larger stale copy to replace
-        junk << std::string(100000, 'J');
-        std::ofstream stale(out + ".tmp", std::ios::binary | std::ios::trunc);   // and a larger stale .tmp
-        stale << std::string(100000, 'T');
-    }
-    expect(ergo::write_q2_copy(p, out, err), "q2 copy writes: " + err);
-    expect(!std::filesystem::exists(out + ".tmp"), "q2 copy: no .tmp left after a good run");
-    const std::vector<uint8_t> got = file_of(out);
-    expect(got.size() == ergo::kQ2CopyHeaderBytes + (size_t) kExperts * c.slot_bytes, "q2 copy: header and 4 slots");
-    const std::string header = ergo::q2_copy_header(p);
-    const std::string text = "basalt-ergo-q2 v1\nmoe_layers 1\nexperts 4\nsource_bytes 6528\nq2_bytes 3456\n"
-                             "slot_bytes 4096\nslot_align 4096\ncache_block_q2_bytes 36864\n";
-    expect(got.size() >= header.size() && std::equal(header.begin(), header.end(), got.begin()) &&
-               header.size() == ergo::kQ2CopyHeaderBytes && header.compare(0, text.size(), text) == 0 &&
-               std::all_of(header.begin() + (std::ptrdiff_t) text.size(), header.end(), [](char v) { return v == '\0'; }),
-           "q2 copy: the header is exactly the format, counts, sizes, alignment and cache block, zero padded");
-    for (int e = 0; e < kExperts; ++e) {
-        std::vector<uint8_t> want((size_t) c.q2_bytes);
-        const uint8_t* src = experts.data() + (size_t) e * kBlob;
-        ergo::mxfp4_to_q2(src, (size_t) kBlobBytes / 17, want.data());
-        const uint64_t off = ergo::q2_copy_offset(p, 1, e);
-        expect(off == ergo::kQ2CopyHeaderBytes + (uint64_t) e * c.slot_bytes && off + c.slot_bytes <= got.size() &&
-                   std::equal(want.begin(), want.end(), got.begin() + (std::ptrdiff_t) off) &&
-                   std::all_of(got.begin() + (std::ptrdiff_t) (off + c.q2_bytes), got.begin() + (std::ptrdiff_t) (off + c.slot_bytes),
-                               [](uint8_t v) { return v == 0; }),
-               "q2 copy: expert " + std::to_string(e) + "'s slot is its Q2 blob, zero padded");
-    }
-    expect(!ergo::write_q2_copy(p, out + ".missing-dir/x.q2", err) && err.find("for writing") != std::string::npos,
-           "q2 copy: an unwritable output is refused (err '" + err + "')");
-    q2_copy_refusals(s, p, experts, out, got);
+    expect(open_spec(s, p, err, &experts), "warm copy: the pack opens: " + err);
+    const std::string out = (std::filesystem::path(basalt::platform::temp_dir()) / "ergo_pack_test.warm").string();
+    for (moe::WarmFormat f : {moe::WarmFormat::Q2aG32Fp8, moe::WarmFormat::Q2aG32Fp8Outliers, moe::WarmFormat::Q3aG32Fp8})
+        check_warm_format(p, experts, out, f);
+    // the refusals last: they rewrite the pack with a damaged expert
+    expect(ergo::write_warm_copy(p, out, moe::WarmFormat::Q2aG32Fp8, err), "warm copy rewrites q2a-g32-fp8: " + err);
+    warm_copy_refusals(s, p, experts, out, file_of(out));
+    test_warm_copy_range_refusal(s, experts, out);
+    expect(!ergo::write_warm_copy(p, out, moe::WarmFormat::None, err) && err.find("name a format") != std::string::npos &&
+               err.find("none", err.find("name a format")) == std::string::npos,
+           "warm copy: format none is refused, and the formats it offers leave none out (err '" + err + "')");
+    std::vector<uint8_t> damaged((size_t) ergo::warm_copy_layout(p.hp, moe::WarmFormat::Q2aG32Fp8).warm_bytes, 0);
+    const float nan = std::nanf("");
+    std::memcpy(damaged.data(), &nan, 4);
+    std::vector<float> x((size_t) kHidden, 0.5f), norm((size_t) kHidden, 1.0f), o((size_t) kHidden, 7.0f);
+    expect(!ergo::warm_expert_forward(damaged.data(), kHidden, kFf, moe::WarmFormat::Q2aG32Fp8, x.data(), norm.data(), kNormEps, o.data()) &&
+               o[0] == 7.0f,
+           "warm copy: a damaged slot is refused by the forward, which leaves out untouched");
     std::error_code ec;
     std::filesystem::remove(out, ec);
 }
@@ -447,7 +646,8 @@ int main() {
     test_valid_pack();
     test_refusals();
     test_cache_block_key();
-    test_q2_copy();
+    test_warm_format_key();
+    test_warm_copy();
     std::error_code ec;
     std::filesystem::remove(pack_path(), ec);
     if (g_fail) {

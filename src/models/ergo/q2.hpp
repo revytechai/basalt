@@ -5,6 +5,10 @@
 // the step is the smallest power of two with every |value| <= 2 * step, so each value lands within half a step of
 // its level.  9 / 17 of the MXFP4 bytes: one cache block (16 up rows or 32 down rows, 69,632 bytes) becomes 36,864
 // bytes, nine 4 KiB pages, so the warm copies keep the block layout and stay page aligned.  Header-only, no CUDA.
+// RETIRED (Track 2823, 2026-12-15): the E8M0 Q2 warm tier lost too much accuracy on real Ergo experts (cosine
+// 0.42-0.75). Nothing writes Q2 copies any more (the copy pass is warm_pack.hpp, in src/moe/warm_format.hpp
+// formats), and moe.warm_format refuses "q2". This header stays only for kernels/ops.cu's GPU dequant and its
+// tests until a GPU kernel for the warm formats replaces them; do not build new code on it.
 #pragma once
 
 #include "models/ergo/expert_cache.hpp"

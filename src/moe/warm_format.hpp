@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace basalt::moe {
@@ -226,6 +227,35 @@ inline bool warm_dequant_row(WarmFormat f, const uint8_t* row, int cols, float* 
         }
     }
     return true;
+}
+
+/// Refusal and advice text for the moe.warm_format key, the same for every model.
+/// "one of: 'none', 'q2a-g32-fp8', ..." built from kAllWarmFormats, so a new format shows up in every message;
+/// include_none false leaves none out (where none is not an answer).
+inline std::string warm_format_choices(bool include_none = true) {
+    std::string s;
+    for (WarmFormat f : kAllWarmFormats)
+        if (include_none || f != WarmFormat::None) s += (s.empty() ? "one of: '" : ", '") + std::string(warm_format_name(f)) + "'";
+    return s;
+}
+
+/// Why value is not a warm format: the retired "q2" is named as retired; anything else is echoed with the choices.
+inline std::string warm_format_refusal(const std::string& value) {
+    if (value == "q2")
+        return "'q2' is the retired 2-bit format (it lost too much accuracy); use a current warm format (" +
+               warm_format_choices() + ")";
+    static const char hex[] = "0123456789abcdef";
+    std::string shown;   // the value as the user can read it: control bytes and a NUL escaped as \xNN
+    for (unsigned char ch : value) {
+        if (ch < 0x20 || ch == 0x7f) {
+            shown += "\\x";
+            shown += hex[ch >> 4];
+            shown += hex[ch & 15];
+        } else {
+            shown += (char) ch;
+        }
+    }
+    return "'" + shown + "' is not a warm format (" + warm_format_choices() + ")";
 }
 
 }  // namespace basalt::moe

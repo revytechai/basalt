@@ -16,8 +16,8 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME ergo_ref_ops_test COMMAND ergo_ref_ops_test)
   set_tests_properties(ergo_ref_ops_test PROPERTIES TIMEOUT 30)
   # the pack loader on a tiny synthetic ergo pack: tensor table, expert layout and offsets, refusals; and the 2-bit
-  # copy pass (q2_pack.cpp) on the same pack
-  add_executable(ergo_pack_test src/models/ergo/pack_test.cpp src/models/ergo/pack.cpp src/models/ergo/q2_pack.cpp)
+  # warm copy pass (warm_pack.cpp, any src/moe/warm_format.hpp format) on the same pack
+  add_executable(ergo_pack_test src/models/ergo/pack_test.cpp src/models/ergo/pack.cpp src/models/ergo/warm_pack.cpp)
   target_include_directories(ergo_pack_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
   target_link_libraries(ergo_pack_test PRIVATE model_file platform warnings)
   target_compile_definitions(ergo_pack_test PRIVATE ERGO_TESTDATA_DIR="${CMAKE_CURRENT_LIST_DIR}/../src/models/ergo/testdata")

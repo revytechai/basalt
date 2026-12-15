@@ -77,6 +77,48 @@ Blocks are ranked by a use count that routing feeds, and the counts are halved
 from time to time, so a block that was hot once and went quiet ages out
 (least-frequently-used with aging).
 .Bl -tag -width Ds
+.It Li moe.warm_format
+The warm tier's format, a string, the same key for every MoE model.
+A name reads as bits per weight (q2 or q3), a for a zero point per group
+(asymmetric), g32 for groups of 32 weights, fp8 for an 8-bit floating-point
+scale per group, and o0.5 for 0.5% of each row's weights kept as outliers:
+.Bl -tag -width Ds -compact
+.It Cm q2a-g32-fp8
+2-bit with a zero point, 10 bytes per 32 weights (2.5 bits per weight),
+plus a 4-byte scale per row.
+.It Cm q2a-g32-fp8-o0.5
+the same, plus each row's largest 0.5% of weights kept in FP16: 2 more bytes
+per row plus 4 bytes per kept weight (for a 2,880-wide row, 15 weights,
+62 bytes on top of 904).
+.It Cm q3a-g32-fp8
+3-bit, 14 bytes per 32 weights (3.5 bits per weight), plus a 4-byte scale
+per row.
+.It Cm none
+no warm tier.
+.El
+The loader refuses any other value, including the retired
+.Cm q2 .
+A pack without the key has no warm tier
+.Pq Cm none
+unless the warm copy pass is asked for a format: lower precision is never
+assumed for a pack written before the key existed.
+The converter does not write this key yet.
+How to choose:
+.Cm q2a-g32-fp8
+is the smallest;
+.Cm q3a-g32-fp8
+is 40% larger and closest to the full weights;
+.Cm q2a-g32-fp8-o0.5
+costs a little more than
+.Cm q2a-g32-fp8
+and gained little on Ergo.
+Measured on Ergo's experts as the cosine similarity of an expert's output
+against its output from the full MXFP4 weights (1.0 is identical):
+.Cm q2a-g32-fp8
+0.95 to 0.96,
+.Cm q3a-g32-fp8
+0.99, the outlier variant about 0.001 above
+.Cm q2a-g32-fp8 .
 .It Li moe.cache_block_bytes
 The cache block size in bytes, a positive integer.
 The key is the same for every MoE model.
@@ -132,29 +174,56 @@ then the hot
 (full-precision) blocks, then the warm (low-precision) blocks, each by use
 count and then by recency.
 Blocks on disk are not reloaded.
-.Sh 2-BIT COPY FILE
-This format is provisional: the first 2-bit format lost too much accuracy on
-real Ergo experts, and a selectable replacement is being built.
-.Pp
-The warm tier's 2-bit copies of the Ergo experts are kept in a separate file
-beside the pack, written by a copy pass that only reads the pack.
+.Sh WARM COPY FILE
+The warm tier's copies of the experts are kept in a separate file beside the
+pack, written by a copy pass that only reads the pack.
+There is no command for the copy pass yet.
+Its format is the pack's warm format (see
+.Li moe.warm_format
+above), or the one the copy pass is asked for when the pack has no such key.
+A pack whose key is
+.Cm none
+has no warm copy.
 The file starts with a 4 KiB text header whose first line is
-.Ql basalt-ergo-q2 v1 ,
+.Ql basalt-warm v1 ,
 followed by
+.Li format
+(the format name),
 .Li moe_layers ,
 .Li experts ,
 .Li source_bytes ,
-.Li q2_bytes ,
-.Li slot_bytes ,
-.Li slot_align
+.Li warm_bytes ,
+.Li up_row_bytes ,
+.Li down_row_bytes ,
+.Li slot_bytes
 and
-.Li cache_block_q2_bytes .
+.Li slot_align .
 After it come the MoE layers in order, and in each layer the experts in order,
-each in a slot aligned to 4 KiB.
-An expert's Q2 blob stores 9 bytes per 32 values: one E8M0 scale byte and 32
-two-bit codes.
+each in a slot aligned to 4 KiB: the expert's up-projection rows, then its
+down-projection rows, each row in the warm format.
+A row starts with a 32-bit float row scale.
+Then each group of 32 weights has an 8-bit scale relative to the row scale (an
+FP8 E4M3 number), an 8-bit zero point (the code that stands for the group's
+lowest value) and one 2-bit or 3-bit code per weight.
+The outlier format ends the row with its largest weights by magnitude,
+0.5% of the row rounded up, each kept as a 16-bit column index and a 16-bit
+float (FP16).
+The file does not depend on the cache block size: a cache block's warm bytes
+are the warm rows of the weight rows in that block.
+The copy pass refuses a format of
+.Cm none ,
+a format that disagrees with the pack's
+.Li moe.warm_format ,
+and any row the format cannot hold (non-finite values or too wide a range),
+naming the layer, expert and row.
 The copy is written through a
 .Pa .tmp
 file and renamed, so a failed run leaves no partial copy.
+.Pp
+The first 2-bit copy format
+.Pq Ql basalt-ergo-q2 v1 ,
+9 bytes per 32 values with one power-of-two scale,
+is retired: it lost too much accuracy on real Ergo experts, and nothing writes
+it any more.
 .Sh SEE ALSO
 .Xr basalt-convert 1
