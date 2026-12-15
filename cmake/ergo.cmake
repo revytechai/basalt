@@ -1,5 +1,6 @@
-# cmake/ergo.cmake - Amazon Ergo (2823): the CPU-only pieces of the ergo architecture, built in the host-only build too.
-# The CUDA kernels and the model adapter join BASALT_BUILTIN_MODELS once they exist.
+# cmake/ergo.cmake - Amazon Ergo (2823): the CPU-only pieces of the ergo architecture, built in the host-only build too, and
+# (BASALT_CUDA) the CUDA kernels of kernels/ops.cu with the GPU test that holds them to the CPU reference.  The model
+# adapter joins BASALT_BUILTIN_MODELS once it exists.
 if(BUILD_TESTING)
   # pack hyperparameters: the ergo.* keys, refusal of packs the engine cannot run, layer / expert-blob / KV geometry
   add_executable(ergo_hparams_test src/models/ergo/hparams_test.cpp)
@@ -14,4 +15,22 @@ if(BUILD_TESTING)
   target_compile_definitions(ergo_ref_ops_test PRIVATE ERGO_TESTDATA_DIR="${CMAKE_CURRENT_LIST_DIR}/../src/models/ergo/testdata")
   basalt_cpu_test(NAME ergo_ref_ops_test COMMAND ergo_ref_ops_test)
   set_tests_properties(ergo_ref_ops_test PROPERTIES TIMEOUT 30)
+endif()
+if(BASALT_CUDA)
+  # the ops of src/models/ergo/ref_ops.hpp on the device (kernels/ops.cu): the RMS norm, the residual gate, the sigmoid
+  # top-k router, the two MXFP4 products of a routed expert and the BF16 rounding that closes it
+  add_library(ergo_kernels STATIC src/models/ergo/kernels/ops.cu)
+  target_include_directories(ergo_kernels PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(ergo_kernels PUBLIC ${_gpu_runtime_target})
+  if(BUILD_TESTING)
+    # every launcher against the CPU reference on the same seeded inputs, plus the router's tie rule and short row, the
+    # expert on testdata/ref_ops_blob.bin and each launcher's geometry refusals
+    add_executable(ergo_ops_gpu_test src/models/ergo/kernels/ops_gpu_test.cu)
+    target_include_directories(ergo_ops_gpu_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include
+                                                         ${_gpu_include_directories})
+    target_link_libraries(ergo_ops_gpu_test PRIVATE ergo_kernels warnings)
+    target_compile_definitions(ergo_ops_gpu_test PRIVATE ERGO_TESTDATA_DIR="${CMAKE_CURRENT_LIST_DIR}/../src/models/ergo/testdata")
+    basalt_gpu_test(NAME ergo_ops_gpu_test COMMAND ergo_ops_gpu_test)
+    set_tests_properties(ergo_ops_gpu_test PROPERTIES TIMEOUT 60)
+  endif()
 endif()

@@ -1,0 +1,289 @@
+// src/models/ergo/kernels/ops.cu - Amazon Ergo (2823) CUDA kernels: the ops of src/models/ergo/ref_ops.hpp in float
+// on the device (the RMS norm, the residual gate, the sigmoid top-k router, the two MXFP4 products of a routed expert
+// and the BF16 rounding that closes it), each with a launcher over a stream.
+#include "models/ergo/kernels/ops.cuh"
+
+#include "models/ergo/ref_ops.hpp"
+
+#include <cuda_bf16.h>
+#include <cuda_runtime.h>
+
+#include <cfloat>
+#include <cstddef>
+#include <cstdint>
+
+namespace basalt::models::ergo {
+namespace {
+
+constexpr int kThreads = 256;           // the block width of every kernel here
+constexpr int kWarps = kThreads / 32;   // the warps of a block: one per row in the MXFP4 kernels
+constexpr int kMaxExperts = 1024;       // router_topk_kernel's n_expert
+constexpr int kMaxTopK = 32;            // router_topk_kernel's top_k
+constexpr int kMaxSharedFloats = 8192;  // the row kernels hold their vector in shared memory (32 KiB of the 48 a
+                                        // block may use without opting in to more)
+
+constexpr int kBlock = ref::kBlock;            // values per MXFP4 block
+constexpr int kBlockBytes = ref::kBlockBytes;  // bytes per block: the E8M0 scale and 16 bytes of E2M1 nibble pairs
+
+// The E2M1 code table of ref::kE2M1 (ref_ops.hpp's mxfp4_dequant_row) in device memory, as the kernels cannot index a
+// host table.  The values are the reference's; they are written out again here, and a change there is a change here.
+__device__ __constant__ float kE2M1Dev[16] = {
+    0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
+    0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f,
+};
+
+/// ref::bf16_round in float on the device: the value's bit pattern rounded to its top 16 bits, ties to even.
+__device__ __forceinline__ float bf16_round(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
+
+/// The relu of ref::relu2: a NaN survives, as np.maximum does.
+__device__ __forceinline__ float relu_nan(float x) { return x <= 0.0f ? 0.0f : x; }
+
+__device__ __forceinline__ float warp_sum(float v) {
+#pragma unroll
+    for (int m = 16; m; m >>= 1) v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, m));
+    return v;
+}
+
+// The sum of the block's v in a fixed order, the same value in every thread of the kThreads-wide block.
+__device__ __forceinline__ float block_sum(float v, float* red) {
+    v = warp_sum(v);
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = v;
+    __syncthreads();
+    float s = 0.0f;
+    for (int i = 0; i < kWarps; ++i) s = __fadd_rn(s, red[i]);
+    __syncthreads();
+    return s;
+}
+
+/// ref::rms_norm for one row per block: out = x / sqrt(mean(x^2) + eps) * w, the squares accumulated in float.
+__global__ void __launch_bounds__(kThreads) rms_norm_kernel(const float* __restrict__ x, const float* __restrict__ w,
+                                                           int n, float eps, float* __restrict__ out) {
+    __shared__ float red[kWarps];
+    const float* xr = x + (size_t) blockIdx.x * (size_t) n;
+    float* yr = out + (size_t) blockIdx.x * (size_t) n;
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < n; i += kThreads) ss = __fadd_rn(ss, __fmul_rn(xr[i], xr[i]));
+    const float s = sqrtf(block_sum(ss, red) / (float) n + eps);
+    for (int i = threadIdx.x; i < n; i += kThreads) yr[i] = __fmul_rn(__fdiv_rn(xr[i], s), w[i]);
+}
+
+/// ref::residual_gate: branch * sigmoid(w) + residual * sqrt(1 + sigmoid(w)) * exp(-softplus(w) / 2).
+__global__ void residual_gate_kernel(const float* __restrict__ branch, const float* __restrict__ residual,
+                                     const float* __restrict__ w, int64_t n, float* __restrict__ out) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float g = 1.0f / (1.0f + expf(-w[i]));
+    const float sp = log1pf(expf(-fabsf(w[i]))) + fmaxf(w[i], 0.0f);   // softplus: neither tail overflows
+    out[i] = g * branch[i] + sqrtf(1.0f + g) * expf(-0.5f * sp) * residual[i];
+}
+
+/// ref::route's pick: the larger value, the lower expert among equals.  An incumbent that is no expert at all
+/// (0x7fffffff, the reference's `best < 0`) loses to any expert, so a thread's first untaken expert is a candidate
+/// whatever its value and a pick never comes back empty.
+// An empty candidate never beats an expert, even one whose value is -inf (below the -FLT_MAX it carries).
+__device__ __forceinline__ bool better(float a, int ia, float b, int ib) {
+    if (ia == 0x7fffffff) return false;
+    if (ib == 0x7fffffff) return true;
+    return a > b || (a == b && ia < ib);
+}
+
+// The warp's best (value, expert), the same pair in every lane.
+__device__ __forceinline__ void warp_best(float& v, int& i) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, v, o);
+        const int oi = __shfl_xor_sync(0xffffffffu, i, o);
+        if (better(ov, oi, v, i)) {
+            v = ov;
+            i = oi;
+        }
+    }
+}
+
+/// ref::route for one token per block: the sigmoid scores, the top_k picks by (score + bias) with a tie to the lower
+/// index, and the weights of the picked scores over their sum, scaled and rounded to BF16, in pick order.
+__global__ void __launch_bounds__(kThreads) router_topk_kernel(const float* __restrict__ logits,
+                                                               const float* __restrict__ bias, int n_expert,
+                                                               int top_k, float scaling, int32_t* __restrict__ idx,
+                                                               float* __restrict__ weight) {
+    const int t = blockIdx.x;
+    const int tid = threadIdx.x;
+    extern __shared__ float smem[];
+    float* score = smem;                                                // [n_expert] sigmoid(logit), kept for the weights
+    float* sel = smem + n_expert;                                       // [n_expert] score + bias, what the pick ranks
+    unsigned char* taken = reinterpret_cast<unsigned char*>(sel + n_expert);   // [n_expert] picked already
+    __shared__ float red_v[kWarps];
+    __shared__ int red_i[kWarps];
+    __shared__ int picked[kMaxTopK];
+    __shared__ float total;
+
+    const float* row = logits + (size_t) t * (size_t) n_expert;
+    for (int e = tid; e < n_expert; e += kThreads) {
+        const float s = 1.0f / (1.0f + expf(-row[e]));
+        score[e] = s;
+        sel[e] = s + bias[e];
+        taken[e] = 0;
+    }
+    if (tid == 0) total = 0.0f;
+    __syncthreads();
+
+    // picks <= n_expert, so an untaken expert is left at every step: the scan of the reference, a pick at a time.
+    const int picks = top_k < n_expert ? top_k : n_expert;
+    for (int k = 0; k < picks; ++k) {
+        float bv = -FLT_MAX;
+        int bi = 0x7fffffff;
+        for (int e = tid; e < n_expert; e += kThreads)
+            if (!taken[e] && better(sel[e], e, bv, bi)) {
+                bv = sel[e];
+                bi = e;
+            }
+        warp_best(bv, bi);
+        if ((tid & 31) == 0) {
+            red_v[tid >> 5] = bv;
+            red_i[tid >> 5] = bi;
+        }
+        __syncthreads();
+        if (tid == 0) {
+            float v = -FLT_MAX;
+            int id = 0x7fffffff;
+            for (int w = 0; w < kWarps; ++w)
+                if (better(red_v[w], red_i[w], v, id)) {
+                    v = red_v[w];
+                    id = red_i[w];
+                }
+            picked[k] = id;
+            taken[id] = 1;
+            total = __fadd_rn(total, score[id]);
+        }
+        __syncthreads();
+    }
+
+    for (int k = tid; k < picks; k += kThreads) {
+        const int id = picked[k];
+        idx[(size_t) t * (size_t) top_k + (size_t) k] = id;
+        weight[(size_t) t * (size_t) top_k + (size_t) k] = bf16_round(score[id] / (total + 1e-20f) * scaling);
+    }
+}
+
+// One MXFP4 row (ref::mxfp4_dequant_row) of `cols` values dotted with xs, a warp at a time: lane c takes values
+// c, c + 32, ... and the warp reduces them, in float and as two IEEE operations a product and a sum (the reference
+// takes them in double, serially).
+__device__ __forceinline__ float mxfp4_row_dot(const uint8_t* row, int cols, const float* xs, int lane) {
+    float acc = 0.0f;
+    for (int c = lane; c < cols; c += 32) {
+        const uint8_t* blk = row + (size_t) (c / kBlock) * (size_t) kBlockBytes;
+        const float d = ldexpf(1.0f, (int) blk[0] - 127);   // the block's E8M0 scale, 2^(e - 127)
+        const int j = c % kBlock;                           // value j is the low nibble of byte 1 + j, value j + 16 the high one
+        const unsigned q = blk[1 + (j & 15)];
+        const float v = kE2M1Dev[j < kBlock / 2 ? (q & 0x0Fu) : (q >> 4)] * d;
+        acc = __fadd_rn(acc, __fmul_rn(v, xs[c]));
+    }
+    return warp_sum(acc);
+}
+
+/// ref::expert_forward's up half: y[i] = relu^2(bf16(up_row_i . x)), a warp per up row with x in shared memory.
+__global__ void __launch_bounds__(kThreads) mxfp4_expert_up_kernel(const uint8_t* __restrict__ blob, int hidden,
+                                                                  int ff, const float* __restrict__ x,
+                                                                  float* __restrict__ y) {
+    extern __shared__ float xs[];
+    const int tid = threadIdx.x;
+    for (int c = tid; c < hidden; c += kThreads) xs[c] = x[c];
+    __syncthreads();
+    const int row = blockIdx.x * kWarps + (tid >> 5);
+    if (row >= ff) return;
+    const uint8_t* up = blob + (size_t) row * (size_t) ((hidden / kBlock) * kBlockBytes);
+    const float v = relu_nan(bf16_round(mxfp4_row_dot(up, hidden, xs, tid & 31)));
+    if ((tid & 31) == 0) y[row] = bf16_round(__fmul_rn(v, v));
+}
+
+/// ref::expert_forward's down half: z[j] = bf16(down_row_j . y), a warp per down row with y in shared memory.
+__global__ void __launch_bounds__(kThreads) mxfp4_expert_down_kernel(const uint8_t* __restrict__ down, int ff,
+                                                                    int hidden, const float* __restrict__ y,
+                                                                    float* __restrict__ z) {
+    extern __shared__ float ys[];
+    const int tid = threadIdx.x;
+    for (int c = tid; c < ff; c += kThreads) ys[c] = y[c];
+    __syncthreads();
+    const int row = blockIdx.x * kWarps + (tid >> 5);
+    if (row >= hidden) return;
+    const uint8_t* dn = down + (size_t) row * (size_t) ((ff / kBlock) * kBlockBytes);
+    const float acc = mxfp4_row_dot(dn, ff, ys, tid & 31);   // the whole warp: the reduction shuffles across it
+    if ((tid & 31) == 0) z[row] = bf16_round(acc);
+}
+
+/// ref::bf16_round over n values in place: the last loop of ref::expert_forward.
+__global__ void bf16_round_kernel(float* __restrict__ v, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) v[i] = bf16_round(v[i]);
+}
+
+}  // namespace
+
+cudaError_t rms_norm_launch(const float* x, const float* w, int n_rows, int n, float eps, float* out,
+                            cudaStream_t stream) {
+    if (!x || !w || !out || n_rows <= 0 || n <= 0) return cudaErrorInvalidValue;
+    rms_norm_kernel<<<(unsigned) n_rows, kThreads, 0, stream>>>(x, w, n, eps, out);
+    return cudaGetLastError();
+}
+
+cudaError_t residual_gate_launch(const float* branch, const float* residual, const float* w, int64_t n, float* out,
+                                 cudaStream_t stream) {
+    if (!branch || !residual || !w || !out || n <= 0) return cudaErrorInvalidValue;
+    residual_gate_kernel<<<(unsigned) ((n + kThreads - 1) / kThreads), kThreads, 0, stream>>>(branch, residual, w, n,
+                                                                                              out);
+    return cudaGetLastError();
+}
+
+cudaError_t router_topk_launch(const float* logits, const float* bias, int n_tokens, int n_expert, int top_k,
+                               float scaling, int32_t* idx, float* weight, cudaStream_t stream) {
+    if (!logits || !bias || !idx || !weight || n_tokens <= 0 || n_expert <= 0 || top_k <= 0 ||
+        n_expert > kMaxExperts || top_k > kMaxTopK)
+        return cudaErrorInvalidValue;
+    const size_t smem = (size_t) n_expert * (2 * sizeof(float) + sizeof(unsigned char));
+    router_topk_kernel<<<(unsigned) n_tokens, kThreads, smem, stream>>>(logits, bias, n_expert, top_k, scaling, idx,
+                                                                        weight);
+    return cudaGetLastError();
+}
+
+cudaError_t mxfp4_expert_up_launch(const uint8_t* blob, int hidden, int ff, const float* x, float* y,
+                                   cudaStream_t stream) {
+    if (!blob || !x || !y || ff <= 0 || hidden <= 0 || hidden % kBlock != 0 || hidden > kMaxSharedFloats)
+        return cudaErrorInvalidValue;
+    const size_t smem = (size_t) hidden * sizeof(float);
+    mxfp4_expert_up_kernel<<<(unsigned) ((ff + kWarps - 1) / kWarps), kThreads, smem, stream>>>(blob, hidden, ff, x, y);
+    return cudaGetLastError();
+}
+
+cudaError_t mxfp4_expert_down_launch(const uint8_t* blob, int hidden, int ff, const float* y, float* z,
+                                     cudaStream_t stream) {
+    if (!blob || !y || !z || ff <= 0 || hidden <= 0 || hidden % kBlock != 0 || ff % kBlock != 0 ||
+        ff > kMaxSharedFloats)
+        return cudaErrorInvalidValue;
+    const uint8_t* down = blob + (size_t) ff * (size_t) ((hidden / kBlock) * kBlockBytes);   // the down rows follow the ff up rows
+    const size_t smem = (size_t) ff * sizeof(float);
+    mxfp4_expert_down_kernel<<<(unsigned) ((hidden + kWarps - 1) / kWarps), kThreads, smem, stream>>>(down, ff, hidden,
+                                                                                                       y, z);
+    return cudaGetLastError();
+}
+
+cudaError_t bf16_round_launch(float* v, int64_t n, cudaStream_t stream) {
+    if (!v || n <= 0) return cudaErrorInvalidValue;
+    bf16_round_kernel<<<(unsigned) ((n + kThreads - 1) / kThreads), kThreads, 0, stream>>>(v, n);
+    return cudaGetLastError();
+}
+
+cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
+                                  float eps, float* out, float* workspace, cudaStream_t stream) {
+    // every refusal before the first launch, so a bad geometry queues nothing
+    if (!blob || !x || !out_norm || !out || !workspace || hidden <= 0 || ff <= 0 || hidden % kBlock != 0 ||
+        ff % kBlock != 0 || hidden > kMaxSharedFloats || ff > kMaxSharedFloats)
+        return cudaErrorInvalidValue;
+    float* const y = workspace;       // [ff]
+    float* const z = workspace + ff;  // [hidden]
+    if (const cudaError_t e = mxfp4_expert_up_launch(blob, hidden, ff, x, y, stream); e != cudaSuccess) return e;
+    if (const cudaError_t e = mxfp4_expert_down_launch(blob, hidden, ff, y, z, stream); e != cudaSuccess) return e;
+    if (const cudaError_t e = rms_norm_launch(z, out_norm, 1, hidden, eps, out, stream); e != cudaSuccess) return e;
+    return bf16_round_launch(out, hidden, stream);
+}
+
+}  // namespace basalt::models::ergo
