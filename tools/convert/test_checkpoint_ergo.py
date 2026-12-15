@@ -29,7 +29,7 @@ from model_file import ModelFile  # noqa: E402
 from test_checkpoint import needs_regex  # noqa: E402
 from test_checkpoint_ernie55 import dequant_q8_0, write_safetensors  # noqa: E402
 
-H, FF_DENSE, FF_EXP, FF_SHARED = 64, 128, 32, 64
+H, FF_DENSE, FF_EXP, FF_SHARED = 64, 128, 32, 96   # FF_SHARED != H: an orientation slip changes the shape
 N_EXP, TOP_K, N_LAYERS, N_DENSE = 4, 2, 3, 1
 NH, NKV, HD = 4, 2, 16
 WIN, GLOBAL_EVERY = 8, 2
@@ -167,8 +167,8 @@ def make_mini_checkpoint(root: pathlib.Path, rng: np.random.Generator):
         add_bf16(p + "feed_forward.gate_kernel", (H, N_EXP))
         add_f32(p + "feed_forward.router_bias", (N_EXP,))
         add_f32(p + "feed_forward.expert_output_norm.scale", (N_EXP, H))
-        add_bf16(p + "feed_forward.shared_up_proj", (FF_SHARED, H))
-        add_bf16(p + "feed_forward.shared_down_proj", (H, FF_SHARED))
+        add_bf16(p + "feed_forward.shared_up_proj", (H, FF_SHARED))     # stored [in, out], as the real checkpoint
+        add_bf16(p + "feed_forward.shared_down_proj", (FF_SHARED, H))
         add_f32(p + "feed_forward.shared_expert_output_norm.scale", (H,))
 
     write_safetensors(root / "model-00001-of-00001.safetensors", t)
@@ -202,8 +202,8 @@ def expected_table() -> dict[str, tuple[str, list[int], str, str]]:
             want[b + "ffn_gate_inp.weight"] = ("BF16", [H, N_EXP], p + "feed_forward.gate_kernel", "T")
             want[b + "exp_probs_b.bias"] = ("F32", [N_EXP], p + "feed_forward.router_bias", "id")
             want[b + "exp_out_norm.weight"] = ("F32", [H, N_EXP], p + "feed_forward.expert_output_norm.scale", "id")
-            want[b + "ffn_up_shexp.weight"] = ("BF16", [H, FF_SHARED], p + "feed_forward.shared_up_proj", "proj")
-            want[b + "ffn_down_shexp.weight"] = ("BF16", [FF_SHARED, H], p + "feed_forward.shared_down_proj", "proj")
+            want[b + "ffn_up_shexp.weight"] = ("BF16", [H, FF_SHARED], p + "feed_forward.shared_up_proj", "Tq")
+            want[b + "ffn_down_shexp.weight"] = ("BF16", [FF_SHARED, H], p + "feed_forward.shared_down_proj", "Tq")
             want[b + "ffn_shexp_norm.weight"] = ("F32", [H], p + "feed_forward.shared_expert_output_norm.scale", "id")
     return want
 
@@ -317,7 +317,7 @@ class TestCheckpointErgo(unittest.TestCase):
 
         for name, (typ, ne, src, form) in want.items():
             info = tens[name]
-            is_q8 = core_q8 and form == "proj"
+            is_q8 = core_q8 and form in ("proj", "Tq")   # T: transposed, BF16 always; Tq: transposed, Q8_0 under --core-q8
             self.assertEqual(info["type"], "Q8_0" if is_q8 else typ, name)
             self.assertEqual(info["type_id"], {"F32": 0, "Q8_0": 8, "BF16": 30}[info["type"]], name)
             self.assertEqual(info["shape"], ne, name)
@@ -334,7 +334,7 @@ class TestCheckpointErgo(unittest.TestCase):
                 got = S._bf16_to_f32(np.frombuffer(raw, dtype="<u2"))
             got = got.reshape(rows, cols)
             exp = ref[src]
-            if form == "T":
+            if form in ("T", "Tq"):
                 exp = exp.T
             elif form == "bf16":
                 exp = S._bf16_to_f32(f32_to_bf16_rne(exp))
@@ -693,6 +693,39 @@ class AddedNewlineTokenizer(unittest.TestCase):
         self.assertIn(lf + " " + lf, merges)
         self.assertEqual((tokens[260], ttype[260]), ("<x>", C.USER_DEFINED))
         self.assertEqual((tokens[261], ttype[261]), ("<eos>", C.CONTROL))
+
+
+class TestFormAndNe(unittest.TestCase):
+    """_form_and_ne alone: orientation.py decides what transposes, and Q8_0 is checked on the axis it quantizes."""
+
+    @staticmethod
+    def plan(core_q8):
+        plan = object.__new__(G.Plan)
+        plan.core_q8 = core_q8
+        return plan
+
+    def test_q8_of_an_in_out_tensor_checks_the_axis_it_quantizes(self):
+        # stored [in, out]; transposed to [out, in], so Q8_0 blocks run along in (shape[0]), never out
+        down = "layers.3.feed_forward.shared_down_proj"
+        q8, plain = self.plan(True), self.plan(False)
+        with self.assertRaisesRegex(S.ConvertError, "48 columns"):
+            q8._form_and_ne(down, "proj", [48, 64])
+        self.assertEqual(q8._form_and_ne(down, "proj", [64, 48]), ("q8_t", [64, 48]))
+        self.assertEqual(plain._form_and_ne(down, "proj", [48, 64]), ("bf16_t", [48, 64]))
+        router = "layers.3.feed_forward.gate_kernel"   # BF16 even under --core-q8
+        self.assertEqual(q8._form_and_ne(router, "bf16_t", [64, 4]), ("bf16_t", [64, 4]))
+
+    def test_orientation_py_is_the_one_authority(self):
+        plain = self.plan(False)
+        with self.assertRaisesRegex(S.ConvertError, "cannot transpose"):
+            plain._form_and_ne("layers.3.feed_forward.shared_up_proj", "f32", [64, 64])
+        with self.assertRaisesRegex(S.ConvertError, "does not list"):
+            plain._form_and_ne("layers.3.feed_forward.up_proj", "bf16_t", [64, 64])
+        with self.assertRaisesRegex(S.ConvertError, "cannot transpose"):   # a listed tensor is declared proj or bf16_t
+            plain._form_and_ne("layers.3.feed_forward.shared_up_proj", "bf16", [64, 96])
+        with self.assertRaisesRegex(S.ConvertError, "not one a table may declare"):
+            plain._form_and_ne("layers.3.feed_forward.shared_up_proj", "q8_t", [64, 64])
+
 
 if __name__ == "__main__":
     unittest.main()

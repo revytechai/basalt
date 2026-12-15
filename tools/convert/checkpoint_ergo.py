@@ -13,7 +13,8 @@ layers with a shared expert and MXFP4 routed experts) straight from the Hugging 
   gguf                every other language-model tensor under Basalt's ergo names:
                         - attention (the fused wqkv: q rows, then k, then v), shared-expert and dense-layer projections
                           BF16 (--core-q8: Q8_0, ggml reference rounding)
-                        - the router gate_kernel BF16, transposed from the checkpoint's [in, out] to [out, in]
+                        - the router gate_kernel and the shared expert's up and down projections are stored [in, out]
+                          and transposed to [out, in] (orientation.py, as transformers loads them)
                         - norms, residual gates, router bias and the per-expert / shared output norms F32
                         - token_embd.weight and output.weight BF16 (tok_embeddings is F32 in the checkpoint)
   tokenizer/*, meta   from config.json, generation_config.json, tokenizer.json, tokenizer_config.json and README.md
@@ -50,6 +51,7 @@ import checkpoint_file as CF
 import checkpoint_gemma4 as G4          # its SentencePiece-style tokenizer reader, which Ergo's tokenizer needs
 import checkpoint_qwen35 as Q
 import model_sections as S
+import orientation as O
 import pack_build as P
 import warm_format as WF               # --warm-format: the moe.warm_format key
 from checkpoint_ernie55 import _pread_bytes, mxfp4_dequant  # noqa: F401
@@ -79,6 +81,7 @@ CACHE_BLOCK_KEY = "moe.cache_block_bytes"   # the model-neutral pack key (the lo
 #   "bf16"     BF16 as stored
 #   "bf16_t"   BF16 [in, out] transposed to [out, in]
 #   "f32"      F32 as stored
+#   "q8_t"     (picked, never declared) BF16 [in, out] transposed, then Q8_0 under --core-q8
 FFN_NORM = "ffn_norm.weight"
 OUTPUT_W = "output.weight"
 LAYER = {
@@ -114,10 +117,11 @@ EXPERT_KEYS = frozenset({"feed_forward.up_proj", "feed_forward.up_proj_scale",
                          "feed_forward.down_proj", "feed_forward.down_proj_scale"})
 METHODS = {
     "bf16": "BF16 as stored",
-    "bf16_t": "BF16 transposed [in, out] -> [out, in] (the router)",
+    "bf16_t": "BF16 transposed [in, out] -> [out, in] (the tensors orientation.py lists: the router, the shared expert)",
     "f32": "F32 as stored",
     "f32_bf16": "F32 rounded to the nearest BF16, ties to even (the token embedding)",
     "q8": "BF16 values quantized once to Q8_0 (ggml reference rounding)",
+    "q8_t": "BF16 [in, out] transposed to [out, in], then quantized to Q8_0 (--core-q8 on an orientation.py tensor)",
 }
 
 
@@ -258,12 +262,23 @@ class Experts:
 class Tensor:
     def __init__(self, name: str, form: str, src: str, ne: list[int], src_dtype: str):
         self.name, self.form, self.src, self.ne, self.src_dtype = name, form, src, ne, src_dtype
-        self.type_name = {"f32": "F32", "bf16": "BF16", "bf16_t": "BF16", "f32_bf16": "BF16", "q8": "Q8_0"}[form]
+        self.type_name = {"f32": "F32", "bf16": "BF16", "bf16_t": "BF16", "f32_bf16": "BF16", "q8": "Q8_0",
+                          "q8_t": "Q8_0"}[form]
         self.type_id = TYPE_ID[self.type_name]
 
     def expected_bytes(self) -> int:
         n = int(np.prod(self.ne))
         return {"F32": 4 * n, "BF16": 2 * n, "Q8_0": n // 32 * 34}[self.type_name]
+
+
+def _key_of(src: str) -> str:
+    """A checkpoint tensor's name without its layers.N. prefix: the key orientation.py and the shape table use."""
+    return src.split(".", 2)[2] if src.startswith("layers.") else src
+
+
+def _need_q8_cols(src: str, cols: int):
+    if cols % 32:
+        raise S.ConvertError(f"{src}: {cols} columns are not a multiple of 32 for Q8_0")
 
 
 class Plan:
@@ -306,7 +321,7 @@ class Plan:
             return [g.vocab, h]
         if key == "norm.weight":
             return [h]
-        sub = key.split(".", 2)[2]
+        sub = _key_of(key)
         shapes = {
             "attention.wqkv.weight": ((g.n_heads + 2 * g.n_kv) * g.head_dim, h),
             "attention.wo.weight": (h, g.n_heads * g.head_dim),
@@ -320,33 +335,48 @@ class Plan:
             "post_ffn_residual.scale": (h,),
             "feed_forward.up.weight": (g.dense_ff, h),
             "feed_forward.down.weight": (h, g.dense_ff),
-            "feed_forward.gate_kernel": (h, g.n_expert),
+            "feed_forward.gate_kernel": (g.n_expert, h),
             "feed_forward.router_bias": (g.n_expert,),
             "feed_forward.expert_output_norm.scale": (g.n_expert, h),
-            "feed_forward.shared_up_proj": (g.shared_ff, h),
-            "feed_forward.shared_down_proj": (h, g.shared_ff),
+            "feed_forward.shared_up_proj": (g.shared_ff, h),   # model shapes, [out, in]; orientation.py says how
+            "feed_forward.shared_down_proj": (h, g.shared_ff),   # the checkpoint stores each
             "feed_forward.shared_expert_output_norm.scale": (h,),
         }
         if sub not in shapes:
             raise S.ConvertError(f"no expected shape for {key}")
-        return list(shapes[sub])
+        return list(O.stored_shape(ARCH, sub, shapes[sub]))
+
+    def _form_and_ne(self, src: str, form: str, shape: list):
+        """The stored form and GGUF ne of a tensor of checkpoint shape ``shape``: the declared orientation decides, not
+        the table's form, so an [in, out] tensor becomes bf16_t / q8_t (transposed to [out, in], ne = its own shape)."""
+        key = _key_of(src)
+        in_out = len(shape) == 2 and O.is_in_out(ARCH, key)
+        if form == "q8_t":
+            raise S.ConvertError(f"{src}: q8_t is a stored form this method picks, not one a table may declare")
+        if form == "bf16_t" and not in_out:
+            raise S.ConvertError(f"{src}: form {form} transposes, but orientation.py does not list {key} as stored [in, out]")
+        if in_out:
+            if form not in ("proj", "bf16_t"):
+                raise S.ConvertError(f"{src}: orientation.py lists it as stored [in, out], but form {form} cannot transpose")
+            if form == "proj" and self.core_q8:
+                _need_q8_cols(src, shape[0])   # transposed to [out, in]: Q8_0 blocks run along in = shape[0]
+                return "q8_t", shape
+            return "bf16_t", shape           # stored [out, in] row-major, so ne = [in, out], the checkpoint's own shape
+        ne = list(reversed(shape))           # GGUF order: innermost first
+        if form != "proj":
+            return form, ne
+        if self.core_q8:
+            _need_q8_cols(src, ne[0])
+            return "q8", ne
+        return "bf16", ne
 
     def _add(self, gname: str, form: str, src: str):
         if gname in self.tensors:
             raise S.ConvertError(f"two checkpoint tensors map to {gname}")
         shape = list(self._shape_of(src))
+        form, ne = self._form_and_ne(src, form, shape)
         src_dtype = "F32" if form in ("f32", "f32_bf16") else "BF16"
         self.ck.need(src, src_dtype, shape)
-        if form == "bf16_t":
-            ne = shape                       # stored [out, in] row-major, so ne = [in, out], the checkpoint's own shape
-        else:
-            ne = list(reversed(shape))       # GGUF order: innermost first
-            if form == "proj":
-                form = "bf16"
-                if self.core_q8:
-                    if ne[0] % 32:
-                        raise S.ConvertError(f"{src}: {ne[0]} columns are not a multiple of 32 for Q8_0")
-                    form = "q8"
         self.tensors[gname] = Tensor(gname, form, src, ne, src_dtype)
 
     def _check_complete(self):
@@ -363,10 +393,11 @@ class Plan:
         t = self.tensors[name]
         p, off, _, shape, n = self.ck.t[t.src]
         rows, cols = (shape[0], int(np.prod(shape[1:]))) if len(shape) > 1 else (1, shape[0])
-        if t.form == "bf16_t":
+        if t.form in ("bf16_t", "q8_t"):
             u = np.frombuffer(_pread_bytes(str(p), off, n), dtype="<u2").reshape(shape)
-            _finite(S._bf16_to_f32(u), name)
-            yield np.ascontiguousarray(u.T).tobytes()
+            f = S._bf16_to_f32(u)            # once, for the finite check and for Q8_0
+            _finite(f, name)
+            yield np.ascontiguousarray(u.T).tobytes() if t.form == "bf16_t" else S.q8_0(np.ascontiguousarray(f.T))
             return
         size, dt = (4, "<f4") if t.src_dtype == "F32" else (2, "<u2")
         step = max(1, ROWS_PER_JOB // cols)
