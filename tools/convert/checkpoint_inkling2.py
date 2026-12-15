@@ -35,6 +35,7 @@ import numpy as np
 
 import checkpoint as C
 import model_sections as S
+import pack_build as P
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -749,10 +750,6 @@ LICENSE = {"apache-2.0": "Apache License 2.0"}
 
 
 def build(a, Job, fingerprint, die) -> None:
-    def source_entry(p):
-        return {"path": p.name, "size": p.stat().st_size, "fingerprint_sha256_first_last_64mib_and_size": fingerprint(p)}
-
-    import tokenizer
     out = pathlib.Path(a.out)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
@@ -768,50 +765,38 @@ def build(a, Job, fingerprint, die) -> None:
         kv = model_kv(ck, name, dflash2=dflash2)
     except S.ConvertError as e:
         die(str(e))
-    partial, w = S.stage_pack(out)
-    job = Job(w)
-    ok = False
-    try:
+
+    def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
-            tokenizer.extract_metadata(kv, pathlib.Path(tmp))
             print("writing sections:", flush=True)
-            for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
-                job.file(f"tokenizer/{p.name}", p)
-            job.chunks("experts", experts.chunks(pool))
-            job.bytes("experts.layout", experts.layout_text())
+            P.write_tokenizer_sections(job, kv, pathlib.Path(tmp))
+            P.write_expert_payload(job, experts, pool)
             t = time.time()
-            parts, names = [], []
-            for n, info in plan.tensors.items():
-                parts.append(Stream(info.expected_bytes(), plan.chunks(n, pool)) if info.type_name == "Q8_0" else plan.float_bytes(n))
-                names.append(n)
+            parts, names = P.gguf_parts(plan, pool)
             for n, info in (dflash2.tensors.items() if dflash2 else []):
                 parts.append(Stream(info.expected_bytes(), dflash2.chunks(n, pool)) if info.type_name == "Q8_0" else dflash2.float_bytes(n))
                 names.append(n)
-            offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
-            job._report("gguf", w.entries[-1][2], time.time() - t)
+            offs = job.w.add_parts("gguf", parts, TENSOR_ALIGN)
+            job._report("gguf", job.w.entries[-1][2], time.time() - t)
             mp = pathlib.Path(tmp) / "mmproj.gguf"
             mmproj(ck, mp, name)
             job.file("vision/mmproj", mp)
-            tens = {}
             every = dict(plan.tensors, **(dflash2.tensors if dflash2 else {}))
-            for n, off in zip(names, offs):
-                t_ = every[n]
-                tens[n] = {"type": t_.type_name, "type_id": t_.type_id, "shape": [int(d) for d in t_.ne],
-                           "bytes": t_.expected_bytes(), "offset": off}
+            tens = P.tensor_entries(every, names, offs)
             lic = kv.get("general.license", "")
             mx = [l for l, kind, _, _, _ in experts.layers if kind == "mxfp8"]
             src_files = [p for p in ck.files if not (dflash2 and p.name == "mtp.safetensors")] + (dflash2.files if dflash2 else [])
             meta = {
                 "format": "basalt", "version": 2, "name": name, "arch": ARCH,
                 "converter": {"tool": "tools/convert/convert.py"},
-                "sources": [source_entry(p) for p in src_files],
+                "sources": P.source_records(src_files, fingerprint),
                 "gguf_kv": kv,
                 "tensors": tens,
                 "license": {"name": LICENSE.get(lic, lic)},
                 "hf_config": ck.config,
                 "vision": {"projector": "inkling2v", "source": "the checkpoint's BF16 vision tower"},
                 "dspark": {"source": "mtp.safetensors", "form": "BF16 and F32 as stored"} if (not dflash2 and ck.config.get("mtp_config")) else None,
-                **({"dflash2": {"source": pathlib.Path(dflash2_dir).name, "files": [source_entry(p) for p in dflash2.files],
+                **({"dflash2": {"source": pathlib.Path(dflash2_dir).name, "files": P.source_records(dflash2.files, fingerprint),
                                 "form": "projections Q8_0 from BF16, norms and conv base kernels F32, selector BF16 (padded vocabulary rows dropped)"}}
                    if dflash2 else {}),
                 "checkpoint": {
@@ -827,18 +812,8 @@ def build(a, Job, fingerprint, die) -> None:
                     "transforms": {k: METHODS[k] for k in sorted({t_.how for t_ in every.values()})}},
             }
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        w.close()
-        ok = True
-    except S.ConvertError as e:
-        die(str(e))
-    finally:
-        if not ok:
-            try:
-                w.f.close()
-            except OSError:
-                pass
-            partial.unlink(missing_ok=True)
-    S.publish_pack(partial, out, a.force)
+
+    job = P.write_staged_pack(out, a.force, Job, die, body)
     print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
 
 

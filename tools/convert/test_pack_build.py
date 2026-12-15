@@ -14,6 +14,57 @@ import model_sections as S  # noqa: E402
 import pack_build as P  # noqa: E402
 
 
+class _Tensor:
+    """A tensor the way a converter's plan holds it: a type name, a type id, a shape and its byte count."""
+
+    def __init__(self, type_name, type_id, ne):
+        self.type_name, self.type_id, self.ne = type_name, type_id, ne
+
+    def expected_bytes(self) -> int:
+        return 4 * self.ne[0]
+
+
+class TensorEntriesTest(unittest.TestCase):
+    """pack_build.tensor_entries: the meta's tensor table, one entry per name, in name order."""
+
+    def test_one_entry_per_name_in_name_order(self):
+        tensors = {"blk.0.a": _Tensor("BF16", 30, [4, 8]), "blk.0.b": _Tensor("F32", 0, [3])}
+        got = P.tensor_entries(tensors, ["blk.0.b", "blk.0.a"], [0, 64])
+        self.assertEqual(list(got), ["blk.0.b", "blk.0.a"])
+        self.assertEqual(got["blk.0.b"], {"type": "F32", "type_id": 0, "shape": [3], "bytes": 12, "offset": 0})
+        self.assertEqual(got["blk.0.a"], {"type": "BF16", "type_id": 30, "shape": [4, 8], "bytes": 16, "offset": 64})
+
+    def test_shape_is_the_tensor_shape_as_ints(self):
+        class _Shaped(_Tensor):
+            def __init__(self):
+                super().__init__("F32", 0, [2.0, 3.0])
+
+        got = P.tensor_entries({"t": _Shaped()}, ["t"], [8])
+        self.assertEqual(got["t"]["shape"], [2, 3])
+
+    def test_a_missing_name_is_refused(self):
+        with self.assertRaises(KeyError):
+            P.tensor_entries({}, ["nope"], [0])
+
+
+class SourceRecordsTest(unittest.TestCase):
+    """pack_build.source_records: the meta's source list, one record per file, in file order."""
+
+    def test_one_record_per_file_in_file_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "a.safetensors", Path(d) / "b.json"
+            a.write_bytes(b"abc")
+            b.write_bytes(b"")
+            got = P.source_records([a, b], lambda p: "fp-" + p.name)
+        self.assertEqual(got, [
+            {"path": "a.safetensors", "size": 3, "fingerprint_sha256_first_last_64mib_and_size": "fp-a.safetensors"},
+            {"path": "b.json", "size": 0, "fingerprint_sha256_first_last_64mib_and_size": "fp-b.json"},
+        ])
+
+    def test_no_files_gives_no_records(self):
+        self.assertEqual(P.source_records([], lambda p: "x"), [])
+
+
 class WriteStagedPackTest(unittest.TestCase):
     """pack_build.write_staged_pack / write_tokenizer_sections: the staging, publish and cleanup a checkpoint build shares."""
 
@@ -87,6 +138,119 @@ class WriteStagedPackTest(unittest.TestCase):
             tokenizer.extract_metadata = real
         self.assertEqual(calls, [{"k": 1}])
         self.assertEqual(job.files, [("tokenizer/a.json", b"A"), ("tokenizer/b.json", b"B")])
+
+
+class _Plan:
+    """A plan with one streamed (Q8_0) tensor and one float tensor."""
+
+    def __init__(self):
+        self.tensors = {"q": _Tensor("Q8_0", 8, [2]), "f": _Tensor("F32", 0, [1])}
+
+    def chunks(self, n, pool):
+        def gen():
+            raise AssertionError("a streamed tensor's chunks are read by the writer, not by gguf_parts")
+            yield b""
+        return gen()
+
+    def float_bytes(self, n):
+        return b"\x00" * self.tensors[n].expected_bytes()
+
+
+class GgufPartsTest(unittest.TestCase):
+    """pack_build.gguf_parts: a streamed type as a Stream of its declared size (not read), any other as its bytes."""
+
+    def test_streamed_and_float_parts_in_plan_order(self):
+        from model_file import Stream
+        parts, names = P.gguf_parts(_Plan(), None)
+        self.assertEqual(names, ["q", "f"])
+        self.assertIsInstance(parts[0], Stream)
+        self.assertEqual(parts[0].size, 8)
+        self.assertEqual(parts[1], b"\x00" * 4)
+
+
+class TensorEntriesRefusalTest(unittest.TestCase):
+    """pack_build.tensor_entries refuses a table it cannot build exactly (no silent truncation)."""
+
+    def test_missing_offset_extra_offset_and_duplicate_name(self):
+        ts = {"a": _Tensor("F32", 0, [1]), "b": _Tensor("F32", 0, [1])}
+        with self.assertRaises(ValueError):
+            P.tensor_entries(ts, ["a", "b"], [0])
+        with self.assertRaises(ValueError):
+            P.tensor_entries(ts, ["a"], [0, 4])
+        with self.assertRaises(ValueError):
+            P.tensor_entries(ts, ["a", "a"], [0, 4])
+
+
+class GgufPartsRuleTest(unittest.TestCase):
+    """pack_build.gguf_parts with a caller's streamed rule (gemma4 streams by its source form)."""
+
+    def test_custom_rule(self):
+        from model_file import Stream
+        parts, names = P.gguf_parts(_Plan(), None, streamed=lambda info: info.type_name == "F32")
+        self.assertEqual(names, ["q", "f"])
+        self.assertIsInstance(parts[1], Stream)
+        self.assertNotIsInstance(parts[0], Stream)
+
+
+class WriteExpertPayloadTest(unittest.TestCase):
+    """pack_build.write_expert_payload: experts, then experts.layout; a missing experts object fails loudly."""
+
+    def test_order_and_none(self):
+        calls = []
+
+        class _Job:
+            def chunks(self, name, chunks):
+                calls.append(name)
+
+            def bytes(self, name, data):
+                calls.append(name)
+
+        class _Experts:
+            def chunks(self, pool):
+                return iter(())
+
+            def layout_text(self):
+                return b"layout"
+
+        job = _Job()
+        P.write_expert_payload(job, _Experts(), None)
+        self.assertEqual(calls, ["experts", "experts.layout"])
+        with self.assertRaises(AttributeError):
+            P.write_expert_payload(job, None, None)
+
+
+class GgufPartsSizeTest(unittest.TestCase):
+    """pack_build.gguf_parts refuses a float part whose length differs from its table entry."""
+
+    def test_float_bytes_must_match(self):
+        plan = _Plan()
+        plan.float_bytes = lambda n: b"\x00" * 3
+        with self.assertRaises(S.ConvertError):
+            P.gguf_parts(plan, None)
+
+
+class PublishFailureTest(unittest.TestCase):
+    """pack_build.write_staged_pack: a failed publish removes the staged file and re-raises."""
+
+    def test_failed_publish_cleans_up(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "m.basalt"
+            orig = S.publish_pack
+
+            def boom(partial, out_, force):
+                raise OSError("rename failed")
+
+            S.publish_pack = boom
+            try:
+                class _Job:
+                    def __init__(self, w):
+                        self.w = w
+
+                with self.assertRaises(OSError):
+                    P.write_staged_pack(out, False, _Job, self.fail, lambda j: None)
+            finally:
+                S.publish_pack = orig
+            self.assertEqual([p.name for p in Path(d).iterdir()], [])
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ import numpy as np
 
 import checkpoint as C
 import model_sections as S
+import pack_build as P
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -102,6 +103,19 @@ class Tensor:
     def expected_bytes(self) -> int:
         n = int(np.prod(self.ne))
         return {"F32": 4 * n, "BF16": 2 * n, "Q8_0": n // 32 * 34, "NVFP4_PLANES": n // 64 * 36, "F8_E4M3": n}[self.type_name]
+
+
+class ScaleTensor:
+    """A tensor's scale sidecar (an NVFP4 or FP8 tensor's scale, stored as its own F32 tensor beside it)."""
+
+    def __init__(self, rows: int):
+        self.rows = rows
+        self.type_name = "F32"
+        self.type_id = 0
+        self.ne = [rows]
+
+    def expected_bytes(self) -> int:
+        return 4 * self.rows
 
 
 class Plan:
@@ -855,10 +869,6 @@ LICENSE = {"apache-2.0": "Apache License 2.0"}
 
 
 def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
-    def source_entry(p):
-        return {"path": p.name, "size": p.stat().st_size, "fingerprint_sha256_first_last_64mib_and_size": fingerprint(p)}
-
-    import tokenizer
     out = pathlib.Path(a.out)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
@@ -874,15 +884,11 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
             kv.update(drafter.kv())
     except S.ConvertError as e:
         die(str(e))
-    partial, w = S.stage_pack(out)
-    job = Job(w)
-    ok = False
-    try:
+
+    def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
-            tokenizer.extract_metadata(kv, pathlib.Path(tmp))
             print("writing sections:", flush=True)
-            for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
-                job.file(f"tokenizer/{p.name}", p)
+            P.write_tokenizer_sections(job, kv, pathlib.Path(tmp))
             t = time.time()
             parts, names, scale_n = [], [], {}
             for n, info in plan.tensors.items():
@@ -899,38 +905,32 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
             for n, info in (drafter.tensors.items() if drafter else []):
                 parts.append(Stream(info.expected_bytes(), drafter.chunks(n, pool)) if info.type_name == "Q8_0" else drafter.float_bytes(n))
                 names.append(n)
-            offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
-            job._report("gguf", w.entries[-1][2], time.time() - t)
+            offs = job.w.add_parts("gguf", parts, TENSOR_ALIGN)
+            job._report("gguf", job.w.entries[-1][2], time.time() - t)
             mp = pathlib.Path(tmp) / "mmproj.gguf"
             mmproj(ck, mp, name)
             job.file("vision/mmproj", mp)
             tv = pathlib.Path(tmp) / "text_vocab.gguf"
             text_vocab(kv, tv)
             job.file("vision/text_vocab", tv)
-            extra = plan.write_sections(job, w, pool)
-            tens = {}
+            extra = plan.write_sections(job, job.w, pool)
             every = dict(plan.tensors, **(drafter.tensors if drafter else {}))
-            for n, off in zip(names, offs):
-                if n in every:
-                    t_ = every[n]
-                    tens[n] = {"type": t_.type_name, "type_id": t_.type_id, "shape": [int(d) for d in t_.ne],
-                               "bytes": t_.expected_bytes(), "offset": off}
-                else:
-                    tens[n] = {"type": "F32", "type_id": 0, "shape": [scale_n[n]], "bytes": 4 * scale_n[n], "offset": off}
+            for n, rows in scale_n.items():   # a real plan or drafter tensor wins over a synthesized scale
+                every.setdefault(n, ScaleTensor(rows))
+            tens = P.tensor_entries(every, names, offs)
             used = sorted({t_.how for t_ in plan.tensors.values()})
             lic = kv.get("general.license", "")
             meta = {
                 "format": "basalt", "version": 2, "name": name, "arch": plan.ARCH,
                 "converter": {"tool": "tools/convert/convert.py"},
-                "sources": [{"path": p.name, "size": p.stat().st_size,
-                             "fingerprint_sha256_first_last_64mib_and_size": fingerprint(p)} for p in ck.shards],
+                "sources": P.source_records(ck.shards, fingerprint),
                 "gguf_kv": kv,
                 "tensors": tens,
                 "license": {"name": LICENSE.get(lic, lic)},
                 **extra,
                 "vision": {"projector": "qwen3vl_merger", "source": "the checkpoint's BF16 vision tower"},
                 "mtp": {"layers": int(ck.text.get("mtp_num_hidden_layers", 0)), "source": "the checkpoint's BF16 mtp.*, Q8_0"},
-                **({"dflash": {"source": pathlib.Path(a.drafter).name, "files": [source_entry(p) for p in drafter.files],
+                **({"dflash": {"source": pathlib.Path(a.drafter).name, "files": P.source_records(drafter.files, fingerprint),
                                "form": "projections Q8_0 from BF16, norms and conv base kernels F32, selector BF16"}}
                    if drafter else {}),
                 "checkpoint": {
@@ -954,16 +954,6 @@ def build(a, Job, fingerprint, die, plan_cls=Plan) -> None:
                     "transforms": {k: METHODS[k] for k in used}},
             }
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        w.close()
-        ok = True
-    except S.ConvertError as e:
-        die(str(e))
-    finally:
-        if not ok:
-            try:
-                w.f.close()
-            except OSError:
-                pass
-            partial.unlink(missing_ok=True)
-    S.publish_pack(partial, out, a.force)
+
+    job = P.write_staged_pack(out, a.force, Job, die, body)
     print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
