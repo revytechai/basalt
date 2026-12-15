@@ -158,6 +158,10 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `expert-profile` | engine | file | `data/profiles/<arch>-<layers>x<experts>.prof` | Which experts start in VRAM. |
 | `expert-profile-save` | engine | file | off | Flash-Next only. Save the learned placement on exit and periodically; a start places from it. Needs the adaptive tier. |
 | `expert-profile-save-every` | engine | minutes | 10 (`0` = on exit only) | Flash-Next only. Save period. |
+| `expert-worker` | engine | switch | off | Flash-Next only. Run as an expert worker: load the model, hold the experts of `worker-experts` on this GPU, listen on `worker-listen` and serve one main process until it closes. |
+| `worker-listen` | engine | `HOST:PORT` | none | Flash-Next only. With `expert-worker`: the address the worker listens on for one main process (an IPv6 host in brackets). |
+| `worker-experts` | engine | `LAYERS/EXPERTS` | none | Flash-Next only. With `expert-worker`: the experts the worker holds and serves, as `LAYERS/EXPERTS` (e.g. `*/0-127`, `0-19/%2=1`). |
+| `worker-connect` | engine | `HOST:PORT` | none | Flash-Next only. The main process: connect to the expert worker at this address; the experts it holds are computed there. |
 | `resident-cpu-experts` | engine | switch | off (implied by `resident-experts`) | Flash-Next only. With `mmap-experts`: keep RAM-resident experts in ordinary RAM. |
 | `vram-elastic` | engine | switch | off | Flash-Next only. Hold the expert cache in segments so `POST /v1/vram` can lend VRAM between requests ([queued while a request runs](../running.md#lending-vram-post-v1vram)). |
 | `vram-segment-mib` | engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |

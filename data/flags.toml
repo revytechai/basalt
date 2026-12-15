@@ -342,6 +342,18 @@ expert-profile-save.doc = {type = "file", default = "off", text = "Flash-Next on
 expert-profile-save-every.flag = {value = "F", type = "f64", default = 10.0, models = ["qwen4exp"]}
 expert-profile-save-every.help_in = "expert-profile-save"
 expert-profile-save-every.doc = {type = "minutes", default = "10 (`0` = on exit only)", text = "Flash-Next only. Save period."}
+expert-worker.flag = {models = ["qwen4exp"]}
+expert-worker.help = "run as an expert worker: load the model, hold the\nexperts of --worker-experts on this GPU, listen on\n--worker-listen and serve one main process;\npair with --worker-connect on the main process,\nwhich starts after the worker"
+expert-worker.doc = {type = "switch", default = "off", text = "Flash-Next only. Run as an expert worker: load the model, hold the experts of `worker-experts` on this GPU, listen on `worker-listen` and serve one main process until it closes."}
+worker-listen.flag = {value = "HOST:PORT", type = "string", models = ["qwen4exp"]}
+worker-listen.help = "--expert-worker: the address to listen on (an IPv6\nhost in brackets)"
+worker-listen.doc = {type = "`HOST:PORT`", default = "none", text = "Flash-Next only. With `expert-worker`: the address the worker listens on for one main process (an IPv6 host in brackets)."}
+worker-experts.flag = {value = "LAYERS/EXPERTS", type = "string", models = ["qwen4exp"]}
+worker-experts.help = "--expert-worker: LAYERS/EXPERTS, e.g.\n*/0-127 = all layers, experts 0-127;\n0-19/%2=1 = layers 0-19, odd experts;\neach * or A or A-B, experts also %M=R"
+worker-experts.doc = {type = "`LAYERS/EXPERTS`", default = "none", text = "Flash-Next only. With `expert-worker`: the experts the worker holds and serves, as `LAYERS/EXPERTS` (e.g. `*/0-127`, `0-19/%2=1`)."}
+worker-connect.flag = {value = "HOST:PORT", type = "string", models = ["qwen4exp"]}
+worker-connect.help = "the main process: connect to the expert worker at\nHOST:PORT, which computes the experts it holds"
+worker-connect.doc = {type = "`HOST:PORT`", default = "none", text = "Flash-Next only. The main process: connect to the expert worker at this address; the experts it holds are computed there."}
 expert-cache.flag = {value = "N|auto", type = "custom", default = 0}
 expert-cache.help = "keep N expert blobs resident in VRAM and compute their rows on the\nGPU.  Default auto with an expert profile.  auto = as many as fit in the VRAM\nleft after the weights, the session and --vram-reserve-mib"
 expert-cache.doc = {type = "`auto` or a count", default = "`auto`", text = "Expert blobs kept in VRAM. `auto` takes what fits after weights, session and reserve. A count is honoured exactly or the start is refused with a one-line message (what fits, the free VRAM, the reserve); it is never trimmed."}

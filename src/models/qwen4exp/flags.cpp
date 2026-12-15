@@ -119,6 +119,10 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         break;
     }
     case Flag::adapt_swaps: o.adapt_swaps = (int) value.number; o.adapt_swaps_given = true; break;
+    case Flag::expert_worker: o.expert_worker = true; break;
+    case Flag::worker_listen: o.worker_listen = text; break;
+    case Flag::worker_experts: o.worker_experts = text; break;
+    case Flag::worker_connect: o.worker_connect = text; break;
     case Flag::peer_exclusive: o.peer_exclusive = true; o.peer_exclusive_given = true; break;
     case Flag::peer_adapt_swaps: o.peer_adapt_swaps = (int) value.number; break;
     case Flag::expert_profile_save: o.expert_profile_save = text; break;

@@ -193,7 +193,9 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             unsigned long long ptr = 0;
             if (e >= 0 && e < d.n_expert) {
                 const int32_t slot = d.host_res != nullptr ? d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] : -1;
-                if (slot >= 0) {
+                if (d.peer_first && d.peer != nullptr && d.peer->has(d.layers, e)) {
+                    kd = 2;                        // 2816: the remote worker computes it, resident here or not
+                } else if (slot >= 0) {
                     kd = 0;
                     ptr = (unsigned long long) (d.cache_base + (d.cache_slot_off ? (size_t) d.cache_slot_off[slot]
                                                                                  : (size_t) slot * (size_t) d.cache_blob));
@@ -256,7 +258,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     } else {
         for (int64_t i = 0; i < n; ++i) {
             const int32_t e = ids[i];
-            kind[i] = (e >= 0 && e < d.n_expert && d.host_res != nullptr &&
+            kind[i] = (d.peer_first && e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2
+                    : (e >= 0 && e < d.n_expert && d.host_res != nullptr &&
                        d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) ? 0
                     : (e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2 : -1;
         }

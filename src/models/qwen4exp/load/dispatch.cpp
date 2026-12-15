@@ -79,6 +79,8 @@ int dispatch(Context& context) {
     auto& split_tuner = *context.split_tuner;
     auto& split_stages = *context.split_stages;
 
+    if (context.peer_tier_refusal) return context.peer_tier_refusal;   // 2816: set_peer_tier refused the tier
+
     // Where the routed experts live, fastest tier first, and a warning when any of them is only in the file (decode
     // reads those from the SSD).  Called once the tiers are final.
     basalt::program::ExpertSpill tier_spill;   // the experts only the file holds, once the tiers are final

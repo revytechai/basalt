@@ -126,6 +126,10 @@ struct ExpertDispatch {
     int64_t multi_entries = 0;     ///< routed (token, expert) entries the CPU served in verify windows
     /// Multi-GPU or a remote worker: the peer tier.  Its experts are computed there instead of on the CPU (kind 2).
     ExpertPeer* peer = nullptr;
+    /// 2816: the peer is a remote worker that holds copies of experts this card also holds: its experts go to it
+    /// even when they are resident here (same kernels, same bits).  They read as not resident in the residency
+    /// tables (their slots stay), so prefill may stream them.
+    bool peer_first = false;
     int64_t peer_entries = 0;      ///< routed entries the peer served in verify windows
     /// The server's expert map: the sample's routed entries in verify windows (counted once the server asks for it).
     ExpertMapTally map;

@@ -55,6 +55,11 @@ struct Options : CommonOptions {
     int peer_adapt_swaps = model::flag_default::peer_adapt_swaps;
     /// The peer's experts are held only on the peer, not also in the RAM complement (needs --resident-experts).
     bool peer_exclusive = false;
+    /// 2816 worker mode. --expert-worker: this process serves experts to one main process.
+    bool expert_worker = false;
+    std::string worker_listen;    ///< --worker-listen HOST:PORT (the worker)
+    std::string worker_experts;   ///< --worker-experts LAYERS/EXPERTS (the worker)
+    std::string worker_connect;   ///< --worker-connect HOST:PORT (the main process)
     /// --serve (opt-in): where to save what the adaptive tier learned, as a profile (the resident experts first,
     /// then the routing counted since the start; the format of data/profiles); on QUIT and every
     /// `expert_profile_save_min` minutes between requests.  Empty (the default): nothing is counted or written.
