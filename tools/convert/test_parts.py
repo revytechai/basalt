@@ -41,6 +41,20 @@ def write_pack(path, secs):
         raise
 
 
+class PartsLayout(unittest.TestCase):
+    def test_layout_is_where_add_parts_puts_the_parts(self):
+        """parts_layout (the size pass's plan) gives the offsets and section size add_parts really writes, for parts
+        of sizes that are not multiples of the alignment."""
+        sizes = [1, 4095, 4096, 4097, 3]
+        with tempfile.TemporaryDirectory() as td:
+            w = M.ModelWriter(str(Path(td) / "L.basalt"))
+            offs = w.add_parts("gguf", [b"\x01" * n for n in sizes], M.TENSOR_ALIGN)
+            written = w.entries[-1][2]
+            w.close()
+        self.assertEqual(M.parts_layout(sizes, M.TENSOR_ALIGN), (offs, written))
+        self.assertEqual(M.part_bytes_for(10), M._align(M.HEADER_BYTES) + 10)
+
+
 class Parts(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

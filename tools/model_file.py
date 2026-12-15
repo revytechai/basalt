@@ -44,6 +44,23 @@ def _align(n: int) -> int:
     return (n + SECTION_ALIGN - 1) // SECTION_ALIGN * SECTION_ALIGN
 
 
+def part_bytes_for(size: int) -> int:
+    """The bytes one part needs to hold a section of `size` bytes (its aligned header, then the section): what
+    ModelWriter.section_limit is checked against."""
+    return _align(HEADER_BYTES) + size
+
+
+def parts_layout(sizes, align: int) -> tuple[list[int], int]:
+    """Where add_parts puts parts of these sizes, and the section's size: each part at a multiple of `align` (zero
+    padding before it, none after the last)."""
+    pos, offsets = 0, []
+    for n in sizes:
+        pos += (-pos) % align
+        offsets.append(pos)
+        pos += n
+    return offsets, pos
+
+
 class Stream:
     """A part of `add_parts` produced on the fly: `size` bytes yielded by the iterable `chunks`."""
 
@@ -112,7 +129,7 @@ class ModelWriter:
         self.entries.append((name, off, len(data), hashlib.sha256(data).digest()))
 
     def _check(self, name: str, size: int) -> None:
-        if self.section_limit is not None and _align(HEADER_BYTES) + size > self.section_limit:
+        if self.section_limit is not None and part_bytes_for(size) > self.section_limit:
             raise ValueError(f"section {name}: {size} bytes, more than a part may hold")
 
     def add_file(self, name: str, src: str, offset: int = 0, size: int | None = None) -> None:

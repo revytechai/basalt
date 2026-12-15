@@ -702,13 +702,16 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
                     help="with a gemma4 --checkpoint: the MLP's projections as NVFP4 (the attention's stay FP8)")
     ap.add_argument("--force", action="store_true", help="overwrite --out")
     ap.add_argument("--dry-run", action="store_true",
-                    help="with --gguf (except inkling2): print every section's offset and size without writing the output pack")
+                    help="with --gguf (except inkling2): print every section's offset and size without writing the output pack; "
+                         "with an ergo --checkpoint: the size pass alone (the large sections against --max-part-gb), "
+                         "in seconds, which every real ergo conversion also runs first")
     a = ap.parse_args()
     if a.max_part_gb <= 0:
         ap.error("--max-part-gb must be above 0")
     global _PART_CUT
-    _PART_CUT = (a.out, int(a.max_part_gb * 1e9)) if a.out and not (a.into or a.dry_run or a.verify) else None
-    ModelWriter.section_limit = int(a.max_part_gb * 1e9)
+    a.part_limit_bytes = int(a.max_part_gb * 1e9)   # the one byte limit: the writer, the cut and the ergo size pass
+    _PART_CUT = (a.out, a.part_limit_bytes) if a.out and not (a.into or a.dry_run or a.verify) else None
+    ModelWriter.section_limit = a.part_limit_bytes
     if a.ngram_from_base and not a.exl3:
         ap.error("--ngram-from-base needs --exl3")
     if a.exl3 and (a.verify or a.dspark or a.dfly or a.dmtp or a.into or a.undo_dir or a.roll_back or a.requant_dense_q6k
@@ -726,7 +729,7 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
         a.mtp or a.splice or a.into or a.roll_back or a.undo_dir or a.verify
         or (not a.gguf and not (a.requant_dense_q6k or a.exl3 or a.checkpoint))
     ):
-        ap.error("--dry-run goes with --gguf conversion only")
+        ap.error("--dry-run goes with --gguf conversion or an ergo --checkpoint only")
     if a.mtp:
         if not a.splice or not a.checkpoint or not a.out or a.one_copy or a.ple_q or a.head_i8 or a.hc_fp8 or a.drafter \
                 or a.dense_i8 or a.into or a.undo_dir or a.roll_back or a.dspark or a.dfly or a.gguf or a.sections_from:
@@ -842,13 +845,15 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
                                and (a.sections_from or checkpoint_model_type(Path(a.checkpoint)) in Q4.TEXT_TYPES)):
         ap.error("--dense-i8 goes with a qwen4 --checkpoint")
     if a.checkpoint:
-        qwen4 = Path(a.checkpoint).is_dir() and checkpoint_model_type(Path(a.checkpoint)) in Q4.TEXT_TYPES
         import checkpoint_ergo as EG
-        EG.check_core_q8(a, ap, checkpoint_model_type(Path(a.checkpoint)))
+        model_type = checkpoint_model_type(Path(a.checkpoint))
+        qwen4 = Path(a.checkpoint).is_dir() and model_type in Q4.TEXT_TYPES
+        EG.check_core_q8(a, ap, model_type)
         if a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or (a.dense_q8_0 and not qwen4) \
-                or a.stream_shards or a.dry_run:
+                or a.stream_shards or (a.dry_run and model_type != EG.ARCH):
             ap.error("--checkpoint without --sections-from takes only --out, --name, --drafter, --dflash2, --head, "
-                     "--experts-mxfp8, --mlp-nvfp4, --core-q8, --workers and --force (a Qwen4 checkpoint also "
+                     "--experts-mxfp8, --mlp-nvfp4, --core-q8, --workers and --force (an ergo checkpoint also --dry-run, its size "
+                     "pass; a Qwen4 checkpoint also "
                      "--dense-q8-0, --ple-q, --head-i8, --expert-stats and the --dense-i8 options)")
         if a.head_i8 and not qwen4:
             ap.error("--head-i8 goes with a Qwen4 --checkpoint")
