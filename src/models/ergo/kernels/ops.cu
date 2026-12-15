@@ -386,12 +386,21 @@ cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const
     return bf16_round_launch(out, hidden, stream);
 }
 
+namespace {
+
+/// bf16_matvec_launch's int limits on its dims (the warp-strided column loop and the per-warp row grid), shared
+/// with head_valid so the decode step's precheck can't drift from the kernel.
+bool matvec_dims_ok(int n_out, int n_in) {
+    return n_out > 0 && n_in > 0 && n_in <= INT_MAX - kWarpSize && n_out <= INT_MAX - kWarps + 1;
+}
+
+}  // namespace
+
 cudaError_t bf16_matvec_launch(const uint16_t* w, int n_out, int n_in, const float* x, bool round_bf16, float* out,
                                cudaStream_t stream) {
     // n_in past INT_MAX - kWarpSize would overflow the kernel's lane stride, n_out past INT_MAX - kWarps + 1 the grid
     // sum n_out + kWarps - 1
-    if (!w || !x || !out || n_out <= 0 || n_in <= 0 || n_in > INT_MAX - kWarpSize || n_out > INT_MAX - kWarps + 1)
-        return cudaErrorInvalidValue;
+    if (!w || !x || !out || !matvec_dims_ok(n_out, n_in)) return cudaErrorInvalidValue;
     bf16_matvec_kernel<<<(unsigned) ((n_out + kWarps - 1) / kWarps), kThreads, 0, stream>>>(w, n_out, n_in, x,
                                                                                            round_bf16, out);
     return cudaGetLastError();
@@ -612,11 +621,22 @@ cudaError_t embed_launch(const uint16_t* embd, int hidden, int vocab, int id, fl
     return cudaGetLastError();
 }
 
+namespace {
+
+/// What lm_head_launch checks before it launches: the pointers, a positive hidden and vocab within
+/// bf16_matvec_launch's dims (rms_norm_launch and bf16_round_launch add no limit of their own on one row), and the
+/// workspace length; decode_step_launch calls it before its first launch.
+bool head_valid(const HeadDevice& d, const float* h, const float* logits, const DeviceSpan& workspace) {
+    if (!h || !logits || !d.out_w || !d.norm_w || !workspace.p || d.hidden <= 0 || d.vocab <= 0) return false;
+    if (!matvec_dims_ok(d.vocab, d.hidden)) return false;
+    return workspace.floats >= head_workspace_floats(d);
+}
+
+}  // namespace
+
 cudaError_t lm_head_launch(const HeadDevice& d, const float* h, float* logits, DeviceSpan workspace,
                            cudaStream_t stream) {
-    if (!h || !logits || !d.out_w || !d.norm_w || !workspace.p || d.hidden <= 0 || d.vocab <= 0 ||
-        workspace.floats < head_workspace_floats(d))
-        return cudaErrorInvalidValue;
+    if (!head_valid(d, h, logits, workspace)) return cudaErrorInvalidValue;
     float* const x = workspace.p;
     if (cudaError_t r = rms_norm_launch(h, d.norm_w, 1, d.hidden, d.eps, x, stream); r != cudaSuccess) return r;
     if (cudaError_t r = bf16_round_launch(x, d.hidden, stream); r != cudaSuccess) return r;
@@ -653,7 +673,7 @@ bool model_valid(const ModelDevice& m, int token, int pos, const DeviceSpan& wor
         if (!layer_fits(m, L) || !layer_valid(L, workspace.p, kv_layer_k(m.kv, l), kv_layer_v(m.kv, l), rest, pos, picks))
             return false;
     }
-    return true;
+    return head_valid(m.head, workspace.p, logits, rest);   // the last launch, checked first like the rest
 }
 
 }  // namespace

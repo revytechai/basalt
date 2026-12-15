@@ -165,6 +165,9 @@ void test_guards() {
     expect(!lfu.hit_expert(kLayer, kB, -1, 1.0) && !lfu.hit_expert(kLayer, kB, ergo::kKeyBlocks + 1, 1.0) &&
                !lfu.hit_expert(-1, kB, 2, 1.0) && !lfu.hit_expert(kLayer, kB, 2, std::nan("")),
            "hit_expert refuses bad n_blocks, layer and weight");
+    const double huge_mass[2] = {1e300, 0.5};   // each finite, but 1e300 x 1e300 is infinite
+    expect(!lfu.hit_expert(kLayer, kB, 2, 1e300, huge_mass) && lfu.tracked() == 1,
+           "an infinite weight x block_mass product refuses the whole call");
     const double bad_mass[2] = {0.5, -0.5};
     expect(!lfu.hit_expert(kLayer, kB, 2, 1.0, bad_mass) && lfu.tracked() == 1, "a negative block_mass entry refuses the whole call");
     const uint64_t top = ergo::block_key(ergo::kKeyLayers - 1, ergo::kKeyExperts - 1, ergo::kKeyBlocks - 1);
