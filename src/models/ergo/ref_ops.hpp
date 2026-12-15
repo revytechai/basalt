@@ -232,4 +232,43 @@ inline void moe_branch(const MoeWeights& m, const float* x, float* out, int* idx
         out[j] = bf16_round((double) bf16_round(routed[(size_t) j]) + (double) sh[(size_t) j]);
 }
 
+/// The attention core of ErgoReference.attention for the last of n_pos positions (a decode step): q [n_heads x
+/// head_dim] and the caches k, v [n_pos x n_kv x head_dim], all BF16-rounded (normed and rotated already).  Head h
+/// reads KV head h / (n_heads / n_kv); scores = bf16(bf16(q . k_j) * scale) over the allowed j (all for a global
+/// layer, i - j < window for a local one, window <= 0 meaning global), softmax in double rounded to BF16, and
+/// out = bf16(weights @ v), the dot products in double.
+struct AttnShape {
+    int n_heads = 0, n_kv = 0, head_dim = 0, n_pos = 0, window = 0;   // window <= 0: a global layer
+    double scale = 1.0;
+};
+
+inline void attention_decode(const AttnShape& a, const float* q, const float* k, const float* v, float* out) {
+    const int n_heads = a.n_heads, n_kv = a.n_kv, head_dim = a.head_dim, n_pos = a.n_pos, window = a.window;
+    const double scale = a.scale;
+    const int group = n_heads / n_kv, i = n_pos - 1;
+    const int first = window > 0 && i - window + 1 > 0 ? i - window + 1 : 0;
+    std::vector<double> s((size_t) n_pos);
+    for (int h = 0; h < n_heads; ++h) {
+        const float* qh = q + (size_t) h * (size_t) head_dim;
+        const int kv = h / group;
+        double mx = -INFINITY;
+        for (int j = first; j <= i; ++j) {
+            const float* kj = k + ((size_t) j * (size_t) n_kv + (size_t) kv) * (size_t) head_dim;
+            double acc = 0.0;
+            for (int d = 0; d < head_dim; ++d) acc += (double) qh[d] * (double) kj[d];
+            s[(size_t) j] = bf16_round((double) bf16_round(acc) * scale);
+            if (s[(size_t) j] > mx) mx = s[(size_t) j];
+        }
+        double sum = 0.0;
+        for (int j = first; j <= i; ++j) sum += (s[(size_t) j] = std::exp(s[(size_t) j] - mx));
+        for (int j = first; j <= i; ++j) s[(size_t) j] = bf16_round(s[(size_t) j] / sum);
+        for (int d = 0; d < head_dim; ++d) {
+            double acc = 0.0;
+            for (int j = first; j <= i; ++j)
+                acc += s[(size_t) j] * (double) v[((size_t) j * (size_t) n_kv + (size_t) kv) * (size_t) head_dim + (size_t) d];
+            out[(size_t) h * (size_t) head_dim + (size_t) d] = bf16_round(acc);
+        }
+    }
+}
+
 }  // namespace basalt::models::ergo::ref
