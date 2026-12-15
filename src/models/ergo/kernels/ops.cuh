@@ -66,6 +66,12 @@ inline int expert_workspace_floats(int hidden, int ff) { return hidden + ff; }
 cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
                                   float eps, float* out, float* workspace, cudaStream_t stream);
 
+/// expert_forward_launch straight from an expert's 2-bit copy (q2.hpp, the warm tier): the same up and down kernels
+/// reading Q2 rows (9 bytes per 32 values) instead of MXFP4, no dequantized buffer, against q2_expert_forward.  The
+/// same refusals and workspace (expert_workspace_floats) as expert_forward_launch.
+cudaError_t q2_expert_forward_launch(const uint8_t* q2_blob, int hidden, int ff, const float* x, const float* out_norm,
+                                     float eps, float* out, float* workspace, cudaStream_t stream);
+
 /// ref::bf16_matvec on the device, one warp per output row: out[r] = W_r . x for a BF16 weight W of n_out rows of
 /// n_in values, the dot product accumulated in float over the warp (the reference takes it in double).  With
 /// round_bf16 set, for the projections the reference rounds, it is ref::bf16_matvec followed by ref::bf16_round, to

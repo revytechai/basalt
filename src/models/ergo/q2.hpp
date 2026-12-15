@@ -82,4 +82,11 @@ inline void q2_dequant_row(const uint8_t* q2, int cols, float* out) {
     }
 }
 
+/// One routed expert straight from its 2-bit copy: ref::expert_forward's arithmetic over Q2 rows (the blob is up
+/// [ff x hidden] then down [hidden x ff], each row hidden / 32 or ff / 32 Q2 blocks).
+inline void q2_expert_forward(const uint8_t* q2_blob, int hidden, int ff, const float* x, const float* out_norm,
+                              double eps, float* out) {
+    ref::expert_forward_rows(q2_blob, hidden, ff, {kQ2BlockBytes, q2_dequant_row}, x, out_norm, eps, out);
+}
+
 }  // namespace basalt::models::ergo
