@@ -1,0 +1,32 @@
+# Generic speculative decoding
+
+**Not active yet:** the engine and the Ergo runner do not call this code yet. Until they do, every Ergo result is `spec: none`.
+
+Speculative decoding is optional, and it is used whenever a compatible drafter is available. The code is model-neutral and lives in `src/spec/generic_spec.hpp` and `src/spec/generic_spec.cpp`, with the batched rows of a verify window in `src/spec/verify_rows.hpp`.
+
+## Choosing a drafter
+
+`select_drafter(request, pack_identity, found)` decides:
+
+- **auto** (the default): the first compatible drafter by name. Compatible means the drafter drafts at least one token (`block_size > 0`) and `drafter_tied_to`: the identity the drafter records for its target is set, the pack's identity is set, and the two are equal. A drafter made from other model files is never used.
+- **off**: no drafter.
+- The caller that builds a `DrafterDecl` from a drafter's files sets its `name` and `target` identity; `parse_dspark_config` fills only the method, block size and tap layers.
+- **named**: that drafter, if it is compatible. A named drafter that is missing or tied to another pack is an error, not a silent fallback.
+
+With no compatible drafter the model runs without one and the log line starts `spec: none:` and says why.
+
+## Checking drafts
+
+- `greedy_accept`: the longest prefix of drafts equal to the target's own greedy picks, then the target's pick at the first mismatch (or one bonus token when all match).
+- `sampling_accept`: draft i is accepted with probability min(1, p/q). `residual_distribution` gives the replacement distribution, the normalized positive part of p minus q (p itself when that is all zero).
+- `expert_union`: the router picks of all rows of the window, grouped by expert, so each expert is read once and the rows that use it are listed.
+- `kv_begin` / `kv_commit`: the committed length moves past the anchor row and the accepted drafts; rejected rows are overwritten by the next write.
+- `attention_rows`: the attention branch over the rows of a window, each row causal, computed row by row with the decode-step op as the reference a batched kernel will be held to. It refuses a window that runs past the KV cache. The test checks causality (a row's output does not change when later rows change), the cache rows written, and the refusals.
+
+## Result columns
+
+`spec_csv_header()` is `spec_method,spec_k,spec_acceptance`. A run without a drafter writes `none,0,0`.
+
+## DSpark
+
+`parse_dspark_config` reads a DSpark drafter's `config.json`: the tapped target layers (`target_layer_ids`), `block_size`, the geometry, and the Markov and confidence head settings. Amazon Ergo's drafter taps layers 1, 16, 31, 46 and 61 and drafts 8 tokens per block.

@@ -130,6 +130,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/ergo.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/moe_warm.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/spec_generic.cmake)
 
 # Manual pages (mdoc): installed under CMAKE_INSTALL_MANDIR (default share/man), in man1 and man5, where a FreeBSD port picks them up.
 include(GNUInstallDirs)

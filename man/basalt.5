@@ -267,5 +267,81 @@ The first 2-bit copy format
 9 bytes per 32 values with one power-of-two scale,
 is retired: it lost too much accuracy on real Ergo experts, and nothing writes
 it any more.
+.Sh SPECULATIVE DECODING
+Not active yet: the engine and the Ergo runner do not call this code yet, so
+no run reads
+.Li spec.drafter
+today and every Ergo result is
+.Ql spec: none .
+The rest of this section describes the intended behaviour.
+.Pp
+Speculative decoding is optional, and it is used whenever a compatible drafter
+is available.
+A drafter is a small model or lookup that proposes the next few tokens, which
+the target model then checks in one pass.
+A drafter is compatible with a pack when it drafts at least one token and is
+tied to
+that pack's source-pack
+identity (see
+.Sx SOURCE-PACK IDENTITY ) :
+the identity it records must be set and equal to the loaded pack's.
+A drafter made for other model files, or one that records no identity, is never
+compatible.
+.Bl -tag -width Ds
+.It Li spec.drafter
+Reserved: no run reads this key yet.
+A string.
+.Cm auto
+(the default) uses a compatible drafter when one is found, the first by name
+when several are.
+.Cm off
+turns speculative decoding off.
+Any other value names one drafter: it is used when it is compatible, and the
+run stops with an error when it is not found or not tied to this pack.
+.El
+.Pp
+With no compatible drafter the model runs without one, the log says
+.Ql spec: none
+and why, and the result row reports
+.Ql none .
+.Pp
+Each result row carries three columns:
+.Li spec_method
+(the drafter's method, or
+.Cm none ) ,
+.Li spec_k
+(drafts per round) and
+.Li spec_acceptance
+(accepted drafts over drafted drafts, 0 when nothing was drafted, and
+.Cm nan
+when more drafts were accepted than drafted
+(inconsistent counters)).
+.Pp
+A verify round checks one set of drafts.
+Its window starts from the anchor,
+the last committed token, which the target has not run yet, and holds that
+anchor row followed by the draft rows.
+Each row attends only to the rows before it, so the rows of a window can be
+computed together, the router picks the experts of every row, and each expert
+of the union is read once for the whole window.
+After the check, the rows of rejected drafts are rolled back: the committed
+length moves past the anchor row and the accepted drafts only, and the next
+write overwrites the rest.
+Greedy decoding accepts the longest prefix of drafts that equals the target's
+own picks and then takes the target's pick at the first mismatch, or one more
+token when every draft matches.
+Sampling accepts draft
+.Ar i
+with probability min(1, p/q), where p is the target's probability of the draft
+and q the drafter's, and replaces a rejected draft with a draw from the
+normalized positive part of p minus q.
+.Pp
+The DSpark drafter (for example Amazon Ergo's) declares its tapped target
+layers in
+.Li target_layer_ids
+and its block size in
+.Li block_size
+of its
+.Pa config.json .
 .Sh SEE ALSO
 .Xr basalt-convert 1
