@@ -39,7 +39,7 @@ struct CacheSnapshot {
     uint64_t block_bytes = kCacheBlockBytes;   // the fixed block size it was taken with
     uint64_t clock = 0;                        // the cache clock: the aging state
     uint32_t decay_every = 0;                  // the decay setting it aged under (the clock only means something there)
-    std::vector<BlockState> blocks;
+    std::vector<SnapshotBlock> blocks;         // persisted state only: a snapshot has no pins (they come from code)
 };
 
 /// What a snapshot must have been taken under to be used: this pack, this cache's decay setting and block size.
@@ -81,13 +81,19 @@ inline constexpr size_t kSnapSumBytes = sizeof(uint64_t);   // the FNV-1a64 trai
 /// Named offsets (the tests forge at them): the version after the magic, the block count ending the header, and a
 /// record's count, last use and tier.
 inline constexpr size_t kSnapVersionAt = sizeof kSnapshotMagic;
-inline constexpr size_t kSnapCountAt = sizeof BlockState::key;                       // in a record
-inline constexpr size_t kSnapLastAt = kSnapCountAt + sizeof BlockState::count;      // in a record
-inline constexpr size_t kSnapTierAt = kSnapLastAt + sizeof BlockState::last;        // in a record
+inline constexpr size_t kSnapCountAt = sizeof SnapshotBlock::key;                       // in a record
+inline constexpr size_t kSnapLastAt = kSnapCountAt + sizeof SnapshotBlock::count;      // in a record
+inline constexpr size_t kSnapTierAt = kSnapLastAt + sizeof SnapshotBlock::last;        // in a record
 inline constexpr size_t kSnapNAt = kSnapHeaderBytes - sizeof(uint64_t);
 inline constexpr size_t kSnapBlockBytes =
-    sizeof BlockState::key + sizeof BlockState::count + sizeof BlockState::last + sizeof(uint8_t);
+    sizeof SnapshotBlock::key + sizeof SnapshotBlock::count + sizeof SnapshotBlock::last + sizeof(uint8_t);
 static_assert(kSnapBlockBytes == kSnapTierAt + 1, "a record ends with its tier byte");
+/// Never called: compiling it is the check.  SnapshotBlock has exactly the four fields encode and take_records write
+/// and read, so a fifth field fails the build here ("only 4 names provided for structured binding"): carry it in
+/// the record, encode, take_records and the tests' same() (test_round_trip checks every field with distinct values).
+inline void check_snapshot_block_arity() {
+    [[maybe_unused]] const auto [key, count, last, tier] = SnapshotBlock{};
+}
 
 /// The snapshot's bytes, its checksum last.
 inline std::vector<uint8_t> encode(const CacheSnapshot& snap) {
@@ -98,7 +104,7 @@ inline std::vector<uint8_t> encode(const CacheSnapshot& snap) {
     put(b, snap.clock);
     put(b, snap.decay_every);
     put(b, (uint64_t) snap.blocks.size());
-    for (const BlockState& s : snap.blocks) {
+    for (const SnapshotBlock& s : snap.blocks) {
         put(b, s.key);
         put(b, s.count);
         put(b, s.last);
@@ -160,7 +166,7 @@ inline void sweep_temps(const std::string& path) {
 inline bool take_records(const std::vector<uint8_t>& b, size_t at, CacheSnapshot& s, std::string& err) {
     uint64_t prev = 0;
     for (size_t i = 0; i < s.blocks.size(); ++i) {
-        BlockState& r = s.blocks[i];
+        SnapshotBlock& r = s.blocks[i];
         uint8_t tier = 0;
         const bool read_all = take(b, at, r.key) && take(b, at, r.count) && take(b, at, r.last) && take(b, at, tier);
         if (!read_all) {
@@ -175,7 +181,6 @@ inline bool take_records(const std::vector<uint8_t>& b, size_t at, CacheSnapshot
         }
         prev = r.key;
         r.tier = (Tier) tier;
-        r.pinned = false;   // not in the file: pins come from code
     }
     return true;
 }
@@ -266,13 +271,13 @@ inline bool read_cache_snapshot(const std::string& path, SnapshotMatch want, Cac
 }
 
 /// The blocks to reload after import_state, hottest first: taken from the restored cache, so only what it kept
-/// resident under its own slots (never a block the clamp moved to disk); Full before Low, then by hotter().
-/// Pinned resident blocks are listed first (nothing else is shown to load them; a caller that already holds one
-/// skips it: an extra load fails safe, a missing one would not).
+/// resident under its own slots (never a block the clamp moved to disk; import_state makes every pinned block Full),
+/// plus any block pinned since, still on Disk until the next rebalance; Full before Low, then by hotter().  Pinned
+/// blocks are listed first (a caller that already holds one skips it: an extra load fails safe, a missing one would not).
 inline std::vector<uint64_t> preload_order(const BlockLfu& cache) {
     std::vector<BlockState> r;
     for (const BlockState& b : cache.export_state())
-        if (b.tier != Tier::Disk || b.pinned) r.push_back(b);
+        if (b.pinned || b.tier != Tier::Disk) r.push_back(b);   // pinned: always loaded; else resident only
     std::sort(r.begin(), r.end(), [](const BlockState& x, const BlockState& y) {
         if (x.pinned != y.pinned) return x.pinned;
         if (x.tier != y.tier) return x.tier > y.tier;
@@ -282,6 +287,33 @@ inline std::vector<uint64_t> preload_order(const BlockLfu& cache) {
     keys.reserve(r.size());
     for (const BlockState& x : r) keys.push_back(x.key);
     return keys;
+}
+
+/// The snapshot of cache taken on pack pack_id with blocks of block_bytes: what a clean shutdown writes.  The clock
+/// and the decay setting come from the cache itself, so they cannot disagree.
+inline CacheSnapshot take_snapshot(const BlockLfu& cache, uint64_t pack_id, uint64_t block_bytes = kCacheBlockBytes) {
+    CacheSnapshot s;
+    s.pack_id = pack_id;
+    s.block_bytes = block_bytes;
+    s.clock = cache.clock();
+    s.decay_every = cache.decay_every();
+    s.blocks = cache.snapshot_blocks();
+    return s;
+}
+
+/// The warm-restart entry point a startup calls after pinning its core blocks: reads the snapshot at path taken on
+/// pack pack_id under this cache's decay setting and block_bytes, imports it into cache and sets reload to the blocks
+/// to load, hottest first (preload_order).  False with err when there is no usable snapshot: cache untouched (it
+/// starts cold) and reload empty.
+inline bool restore_cache_snapshot(const std::string& path, uint64_t pack_id, BlockLfu& cache,
+                                   std::vector<uint64_t>& reload, std::string& err,
+                                   uint64_t block_bytes = kCacheBlockBytes) {
+    reload.clear();
+    CacheSnapshot snap;
+    if (!read_cache_snapshot(path, {pack_id, cache.decay_every(), block_bytes}, snap, err)) return false;
+    cache.import_state(snap.blocks, snap.clock);
+    reload = preload_order(cache);
+    return true;
 }
 
 }  // namespace basalt::models::ergo

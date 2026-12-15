@@ -61,27 +61,24 @@ ergo::BlockLfu warmed() {
     return c;
 }
 
-ergo::CacheSnapshot take(const ergo::BlockLfu& c) {
-    ergo::CacheSnapshot s;
-    s.pack_id = kPack;
-    s.clock = c.clock();
-    s.decay_every = 3;
-    s.blocks = c.export_state();
-    return s;
+ergo::CacheSnapshot take(const ergo::BlockLfu& c) { return ergo::take_snapshot(c, kPack); }
+
+bool same(const ergo::SnapshotBlock& a, const ergo::SnapshotBlock& b) {
+    return a.key == b.key && a.count == b.count && a.last == b.last && a.tier == b.tier;
+}
+bool same(const ergo::BlockState& a, const ergo::BlockState& b) {
+    return same(static_cast<const ergo::SnapshotBlock&>(a), static_cast<const ergo::SnapshotBlock&>(b)) && a.pinned == b.pinned;
 }
 
-/// Equal blocks; pins compared only when pins is true (a snapshot file carries none: pins come from code).
-bool same_blocks(const std::vector<ergo::BlockState>& a, const std::vector<ergo::BlockState>& b, bool pins = true) {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i)
-        if (a[i].key != b[i].key || a[i].count != b[i].count || a[i].last != b[i].last || a[i].tier != b[i].tier ||
-            (pins && a[i].pinned != b[i].pinned))
-            return false;
-    return true;
+/// Equal blocks, every field of the type compared (a snapshot's SnapshotBlock has no pin: pins come from code).
+template <class B>
+bool same_blocks(const std::vector<B>& a, const std::vector<B>& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const B& x, const B& y) { return same(x, y); });
 }
 
-/// Write, read back, restore into a fresh cache: the same blocks, counts, tiers, pins and clock, no temp file left,
-/// and the restored cache ages and ranks exactly as the original from there on.
+/// Write, read back, restore into a fresh cache that pins its core block first (pins come from code, not the file):
+/// the same blocks, counts, tiers and clock, no temp file left, and the restored cache ages and ranks exactly as the
+/// original from there on.
 void test_round_trip() {
     ergo::BlockLfu a = warmed();
     const ergo::CacheSnapshot s = take(a);
@@ -91,11 +88,8 @@ void test_round_trip() {
     ergo::CacheSnapshot r;
     expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3}, r, err), "snapshot reads back: " + err);
     expect(r.pack_id == kPack && r.block_bytes == ergo::kCacheBlockBytes && r.clock == s.clock && r.decay_every == 3 &&
-               same_blocks(r.blocks, s.blocks, false) && !r.blocks.empty(),
+               same_blocks(r.blocks, s.blocks) && !r.blocks.empty(),
            "the snapshot round-trips every field");
-    expect(std::none_of(r.blocks.begin(), r.blocks.end(), [](const ergo::BlockState& b) { return b.pinned; }) &&
-               std::any_of(s.blocks.begin(), s.blocks.end(), [](const ergo::BlockState& b) { return b.pinned; }),
-           "the file carries no pins (the writer's pinned core block reads back unpinned)");
     ergo::BlockLfu b({2, 2, 3});
     b.pin(ergo::block_key(0, 0, 0));   // pins come from code: the restarted cache pins its core block first
     b.import_state(r.blocks, r.clock);
@@ -147,7 +141,7 @@ void test_block_size_match() {
     ergo::write_cache_snapshot(snap_path(), other, err);   // and a matching non-default size is accepted
     ergo::CacheSnapshot wide;
     expect(ergo::read_cache_snapshot(snap_path(), {kPack, 3, 2 * ergo::kCacheBlockBytes}, wide, err) &&
-               wide.block_bytes == 2 * ergo::kCacheBlockBytes && same_blocks(wide.blocks, other.blocks, false),
+               wide.block_bytes == 2 * ergo::kCacheBlockBytes && same_blocks(wide.blocks, other.blocks),
            "a snapshot read with its own non-default block size is accepted: " + err);
 }
 
@@ -261,7 +255,7 @@ ergo::BlockLfu big_cache() {
 void test_import_clamps() {
     const ergo::BlockLfu big = big_cache();
     ergo::BlockLfu small({1, 2, 3});
-    small.import_state(big.export_state(), big.clock());
+    small.import_state(big.snapshot_blocks(), big.clock());
     int full = 0, low = 0;
     uint64_t hottest_full = ergo::kNoBlockKey;
     for (const ergo::BlockState& b : small.export_state()) {
@@ -273,11 +267,11 @@ void test_import_clamps() {
            "a bigger cache's snapshot is clamped to 1 Full and 2 Low, the hottest block kept Full");
 }
 
-/// Pins in a snapshot are not trusted: only a block this cache pinned with pin() before the import stays pinned;
-/// the snapshot's other pinned blocks are ranked and clamped like any block.
+/// A snapshot holds no pins (SnapshotBlock has no pin field): only a block this cache pinned with pin() before the
+/// import stays pinned; the snapshot's other blocks are ranked and clamped like any block.
 void test_snapshot_pins() {
-    std::vector<ergo::BlockState> blocks;
-    for (int b = 0; b < 6; ++b) blocks.push_back({ergo::block_key(4, 1, b), 1.0 + b, 1, ergo::Tier::Full, true});
+    std::vector<ergo::SnapshotBlock> blocks;
+    for (int b = 0; b < 6; ++b) blocks.push_back({ergo::block_key(4, 1, b), 1.0 + b, 1, ergo::Tier::Full});
     ergo::BlockLfu c({1, 1, 3});
     const uint64_t core = ergo::block_key(4, 1, 0);
     c.pin(core);
@@ -300,16 +294,18 @@ void test_shared_ranking() {
     ergo::CacheSnapshot s;
     const double counts[5] = {3, 3, 5, 1, 3};
     const uint64_t lasts[5] = {1, 4, 2, 9, 4};
-    for (int b = 0; b < 5; ++b) s.blocks.push_back({ergo::block_key(5, 0, b), counts[b], lasts[b], ergo::Tier::Full, false});
+    for (int b = 0; b < 5; ++b) s.blocks.push_back({ergo::block_key(5, 0, b), counts[b], lasts[b], ergo::Tier::Full});
     s.clock = 10;
     ergo::BlockLfu c({2, 0, 3});
     c.import_state(s.blocks, s.clock);
-    std::vector<uint64_t> kept;
-    for (const ergo::BlockState& b : c.export_state())
+    std::vector<uint64_t> kept;   // {2,0} slots: the clamp keeps 2 Full and moves the rest to Disk (no Low slot)
+    size_t resident = 0;
+    for (const ergo::BlockState& b : c.export_state()) {
         if (b.tier == ergo::Tier::Full) kept.push_back(b.key);
+        resident += b.tier != ergo::Tier::Disk;
+    }
     std::vector<uint64_t> top = ergo::preload_order(c);
-    expect(top.size() == 2, "the reload list holds only what the clamp kept");
-    top.resize(2);
+    expect(resident == 2 && top.size() == resident, "the reload list holds exactly the resident blocks (2 Full, 0 Low)");
     std::sort(top.begin(), top.end());
     const std::vector<uint64_t> want = {ergo::block_key(5, 0, 1), ergo::block_key(5, 0, 2)};
     expect(kept == top && top == want, "the clamp keeps preload_order's top blocks (count, then recency, then key)");
@@ -317,9 +313,9 @@ void test_shared_ranking() {
 
 /// The reload order: Full blocks first, by count then recency, then Low the same way; Disk blocks not at all.
 void test_preload_order() {
-    const std::vector<ergo::BlockState> blocks = {
-        {1, 5.0, 9, Tier::Low, false},  {2, 9.0, 1, Tier::Full, false}, {3, 7.0, 4, Tier::Full, false},
-        {4, 50.0, 9, Tier::Disk, false}, {5, 7.0, 6, Tier::Full, false}, {6, 6.0, 2, Tier::Low, false}};
+    const std::vector<ergo::SnapshotBlock> blocks = {
+        {1, 5.0, 9, Tier::Low},  {2, 9.0, 1, Tier::Full}, {3, 7.0, 4, Tier::Full},
+        {4, 50.0, 9, Tier::Disk}, {5, 7.0, 6, Tier::Full}, {6, 6.0, 2, Tier::Low}};
     ergo::BlockLfu c({10, 10, 3});   // room for all: no clamp
     c.import_state(blocks, 10);
     const std::vector<uint64_t> want = {2, 5, 3, 6, 1};
@@ -331,7 +327,7 @@ void test_preload_order() {
 void test_preload_after_clamp() {
     const ergo::BlockLfu big = big_cache();
     ergo::BlockLfu small({1, 2, 3});
-    small.import_state(big.export_state(), big.clock());
+    small.import_state(big.snapshot_blocks(), big.clock());
     const std::vector<uint64_t> got = ergo::preload_order(small);
     const std::vector<uint64_t> want = {ergo::block_key(2, 3, 9), ergo::block_key(2, 3, 8), ergo::block_key(2, 3, 7)};
     expect(got == want, "the reload list is the restored cache's 3 resident blocks, hottest first (got " +
@@ -344,21 +340,145 @@ void test_preload_lists_pinned() {
     const uint64_t pinned = ergo::block_key(7, 0, 0), plain = ergo::block_key(7, 0, 1);
     ergo::BlockLfu c({4, 4, 3});
     c.pin(pinned);
-    c.import_state({{pinned, 5.0, 1, Tier::Full, false}, {plain, 1.0, 1, Tier::Full, false}}, 2);
+    c.import_state({{pinned, 5.0, 1, Tier::Full}, {plain, 1.0, 1, Tier::Full}}, 2);
     const std::vector<ergo::BlockState> st = c.export_state();
     const std::vector<uint64_t> want = {pinned, plain};
     expect(st.size() == 2 && st[0].key == pinned && st[0].pinned && ergo::preload_order(c) == want,
            "the reload list holds the code-pinned block first, then the unpinned one");
 }
 
-/// A duplicate key passed straight to import_state cannot pin a block: pins are checked against the set the cache
-/// held before the import, not the table the import is filling.
-void test_import_duplicate_no_pin() {
-    const uint64_t k = ergo::block_key(6, 2, 1);
-    ergo::BlockLfu c({2, 2, 3});
-    c.import_state({{k, 2.0, 1, Tier::Full, false}, {k, 3.0, 2, Tier::Full, false}}, 5);
+/// The tier rule outranks heat: an unpinned Low block 100 times hotter than an unpinned Full one is listed after it.
+void test_preload_tier_before_heat() {
+    ergo::BlockLfu c({4, 4, 3});
+    c.import_state({{1, 100.0, 5, Tier::Low}, {2, 1.0, 5, Tier::Full}}, 6);
+    const std::vector<uint64_t> want = {2, 1};
+    expect(ergo::preload_order(c) == want, "a cold Full block is listed before a hot Low block");
+}
+
+/// The pin rule outranks tier and heat: a code-pinned block the snapshot had cold and Low is listed before an
+/// unpinned hot Full block.
+void test_preload_pin_before_heat() {
+    ergo::BlockLfu c({4, 4, 3});
+    c.pin(1);
+    c.import_state({{1, 1.0, 1, Tier::Low}, {2, 100.0, 5, Tier::Full}}, 6);
+    const std::vector<uint64_t> want = {1, 2};
+    expect(ergo::preload_order(c) == want, "a pinned cold block is listed before an unpinned hot Full block");
+}
+
+/// A code-pinned block the snapshot recorded on Disk stays resident (Full, as rebalance places every pinned block),
+/// so the reload list is exactly the resident set and lists it.
+void test_pinned_never_disk() {
+    const uint64_t core = ergo::block_key(8, 0, 0), plain = ergo::block_key(8, 0, 1);
+    ergo::BlockLfu c({4, 4, 3});
+    c.pin(core);
+    c.import_state({{core, 1.0, 1, Tier::Disk}, {plain, 2.0, 1, Tier::Low}}, 2);
+    size_t resident = 0;
+    for (const ergo::BlockState& b : c.export_state()) resident += b.tier != Tier::Disk;
+    const std::vector<uint64_t> want = {core, plain};
+    expect(c.tier(core) == ergo::BlockLfu::kPinnedTier && resident == 2 && ergo::preload_order(c) == want,
+           "a pinned block recorded on Disk is restored to the pinned tier and listed first");
+    c.rebalance();   // the same rule: a rebalance after the restore leaves the pinned block where the import put it
+    expect(c.tier(core) == ergo::BlockLfu::kPinnedTier, "rebalance agrees with import_state on the pinned tier");
+}
+
+/// The snapshot's decay setting and the restore's match come from the cache itself (no hand-copied value that could
+/// disagree): a snapshot of a decay-3 cache records 3, and a decay-5 cache refuses it.
+void test_decay_from_cache() {
+    std::string err;
+    const ergo::CacheSnapshot s = ergo::take_snapshot(warmed(), kPack);
+    expect(s.decay_every == 3 && ergo::write_cache_snapshot(snap_path(), s, err), "the snapshot records the cache's decay 3");
+    ergo::BlockLfu five({2, 2, 5});
+    std::vector<uint64_t> reload;
+    expect(!ergo::restore_cache_snapshot(snap_path(), kPack, five, reload, err) &&
+               err.find("decay setting") != std::string::npos && five.decay_every() == 5,
+           "a decay-5 cache refuses a decay-3 snapshot (err '" + err + "')");
+}
+
+/// A non-default block size goes through both wrappers: taken and restored with 2x blocks it restores; a restore with
+/// the default size refuses it (the cache cold).
+void test_wrappers_block_size() {
+    std::string err;
+    const uint64_t wide = 2 * ergo::kCacheBlockBytes;
+    expect(ergo::write_cache_snapshot(snap_path(), ergo::take_snapshot(big_cache(), kPack, wide), err), "writes: " + err);
+    ergo::BlockLfu a({1, 2, 3}), b({1, 2, 3});
+    std::vector<uint64_t> reload;
+    expect(ergo::restore_cache_snapshot(snap_path(), kPack, a, reload, err, wide) && reload.size() == 3,
+           "a 2x-block snapshot restores with a 2x-block restore: " + err);
+    expect(!ergo::restore_cache_snapshot(snap_path(), kPack, b, reload, err) && err.find("block size") != std::string::npos &&
+               b.tracked() == 0 && reload.empty(),
+           "and a default-size restore refuses it (err '" + err + "')");
+}
+
+/// snapshot_blocks() is export_state() without the pins: a warmed cache (distinct counts, last uses and tiers) gives
+/// the same blocks, field for field, in the same order.
+void test_snapshot_blocks_match_state() {
+    const ergo::BlockLfu c = warmed();
+    const std::vector<ergo::SnapshotBlock> recs = c.snapshot_blocks();
     const std::vector<ergo::BlockState> st = c.export_state();
-    expect(st.size() == 1 && !st[0].pinned, "a duplicate key in the import does not pin the block");
+    bool ok = recs.size() == st.size() && recs.size() > 3;
+    for (size_t i = 0; ok && i < recs.size(); ++i) ok = same(recs[i], static_cast<const ergo::SnapshotBlock&>(st[i]));
+    expect(ok, "snapshot_blocks() holds export_state()'s blocks, every persisted field, in key order");
+}
+
+/// A code-pinned block the snapshot does not hold at all stays pinned and is made Full (resident), first on the list.
+void test_pinned_absent_from_snapshot() {
+    const uint64_t core = ergo::block_key(9, 0, 0), plain = ergo::block_key(9, 0, 1);
+    ergo::BlockLfu c({1, 1, 3});
+    c.pin(core);   // tracked, never rebalanced: Disk until now
+    c.import_state({{plain, 3.0, 1, Tier::Full}}, 2);
+    const std::vector<uint64_t> want = {core, plain};
+    expect(c.tier(core) == Tier::Full && ergo::preload_order(c) == want,
+           "a pinned block the snapshot does not hold is restored Full and listed first");
+}
+
+/// The restart entry point: a saved snapshot of a {4,4} cache restored into a {1,2} cache yields its 3 resident blocks
+/// hottest first; a missing snapshot is false with the reason, the cache left cold and the list empty.
+void test_restore() {
+    const ergo::BlockLfu big = big_cache();
+    std::string err;
+    expect(ergo::write_cache_snapshot(snap_path(), ergo::take_snapshot(big, kPack), err), "snapshot writes: " + err);
+    ergo::BlockLfu small({1, 2, 3});
+    std::vector<uint64_t> reload;
+    const std::vector<uint64_t> want = {ergo::block_key(2, 3, 9), ergo::block_key(2, 3, 8), ergo::block_key(2, 3, 7)};
+    expect(ergo::restore_cache_snapshot(snap_path(), kPack, small, reload, err) && reload == want &&
+               small.clock() == big.clock(),
+           "restore imports the snapshot and returns the 3 resident blocks hottest first: " + err);
+    std::filesystem::remove(snap_path());
+    ergo::BlockLfu cold({1, 2, 3});
+    reload = {42};
+    expect(!ergo::restore_cache_snapshot(snap_path(), kPack, cold, reload, err) && reload.empty() &&
+               cold.tracked() == 0 && err.find("no file") != std::string::npos,
+           "a missing snapshot restores nothing: false, the cache cold, the list empty (err '" + err + "')");
+    ergo::BlockLfu warm = warmed();   // pinned and warm: a refused snapshot (another pack) must leave it exactly as it was
+    expect(ergo::write_cache_snapshot(snap_path(), ergo::take_snapshot(big, kPack), err), "snapshot writes: " + err);
+    const std::vector<ergo::BlockState> before = warm.export_state();
+    reload = {42};
+    expect(!ergo::restore_cache_snapshot(snap_path(), kPack + 1, warm, reload, err) && reload.empty() &&
+               same_blocks(warm.export_state(), before) && err.find("another pack") != std::string::npos,
+           "a refused snapshot leaves a warm, pinned cache untouched and the list empty (err '" + err + "')");
+}
+
+/// A block pinned after the import (still on Disk until the next rebalance) is on the reload list: pinned blocks are
+/// always loaded, since a missing one would not fail safe.
+void test_pin_after_import() {
+    ergo::BlockLfu c({4, 4, 3});
+    c.import_state({{1, 1.0, 1, Tier::Disk}, {2, 5.0, 1, Tier::Full}}, 2);
+    c.pin(1);
+    const std::vector<uint64_t> want = {1, 2};
+    expect(ergo::preload_order(c) == want, "a block pinned after the import is listed, first");
+}
+
+/// Duplicate keys in an import neither add nor drop a pin: pins are read from the table before the import.  A
+/// pinned key k given twice stays pinned and Full; an unpinned key j given twice stays unpinned.
+void test_import_duplicate_no_pin() {
+    const uint64_t k = ergo::block_key(6, 2, 1), j = ergo::block_key(6, 2, 2);
+    ergo::BlockLfu c({2, 2, 3});
+    c.pin(k);
+    c.import_state({{j, 2.0, 1, Tier::Full}, {j, 3.0, 2, Tier::Full}, {k, 2.0, 1, Tier::Low}, {k, 3.0, 2, Tier::Low}}, 5);
+    const std::vector<ergo::BlockState> st = c.export_state();
+    const auto find = [&](uint64_t key) { return std::find_if(st.begin(), st.end(), [&](const ergo::BlockState& b) { return b.key == key; }); };
+    expect(st.size() == 2 && find(k)->pinned && find(k)->tier == Tier::Full && !find(j)->pinned,
+           "a duplicated pinned key stays pinned and Full, a duplicated unpinned key stays unpinned");
 }
 
 /// The snapshot write's failure paths: an output in a missing directory (the open fails) and an output that is a
@@ -390,7 +510,7 @@ void test_write_failures() {
 void test_encode_size() {
     ergo::CacheSnapshot s;
     const size_t empty = ergo::detail::encode(s).size();
-    s.blocks.push_back({ergo::block_key(1, 1, 1), 1.0, 0, Tier::Low, false});
+    s.blocks.push_back({ergo::block_key(1, 1, 1), 1.0, 0, Tier::Low});
     const size_t one = ergo::detail::encode(s).size();
     expect(empty == ergo::detail::kSnapHeaderBytes + ergo::detail::kSnapSumBytes &&
                one == empty + ergo::detail::kSnapBlockBytes,
@@ -417,6 +537,15 @@ int main() {
     test_preload_lists_pinned();
     test_write_failures();
     test_encode_size();
+    test_preload_tier_before_heat();
+    test_preload_pin_before_heat();
+    test_pinned_never_disk();
+    test_restore();
+    test_pin_after_import();
+    test_pinned_absent_from_snapshot();
+    test_decay_from_cache();
+    test_snapshot_blocks_match_state();
+    test_wrappers_block_size();
     std::error_code ec;
     std::filesystem::remove(snap_path(), ec);
     if (g_fail) {
