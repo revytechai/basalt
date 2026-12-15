@@ -302,6 +302,21 @@ __global__ void __launch_bounds__(kThreads) attention_decode_kernel(const float*
     }
 }
 
+/// ref::rope: a thread per (row, pair i), the angle pos * theta^(-2i / head_dim), cos and sin in double rounded to
+/// float, the rotation in double rounded to BF16.
+__global__ void rope_kernel(float* __restrict__ v, int n_rows, int head_dim, int pos, double theta) {
+    const int half = head_dim / 2;
+    const int64_t t = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= (int64_t) n_rows * half) return;
+    const int i = (int) (t % half);
+    float* p = v + (t / half) * (int64_t) head_dim + 2 * i;
+    const double inv = 1.0 / pow(theta, (double) (2 * i) / (double) head_dim);
+    const double c = (double) (float) cos((double) pos * inv), s = (double) (float) sin((double) pos * inv);
+    const double a = p[0], b = p[1];
+    p[0] = __bfloat162float(__double2bfloat16(a * c - b * s));
+    p[1] = __bfloat162float(__double2bfloat16(b * c + a * s));
+}
+
 }  // namespace
 
 cudaError_t rms_norm_launch(const float* x, const float* w, int n_rows, int n, float eps, float* out,
@@ -451,6 +466,55 @@ cudaError_t attention_decode_launch(const AttnDecodeShape& a, const float* q, co
     attention_decode_kernel<<<(unsigned) n_heads, kThreads, 0, stream>>>(q, k, v, n_kv, n_heads / n_kv, head_dim,
                                                                          n_pos, first, scale, out, workspace);
     return cudaGetLastError();
+}
+
+cudaError_t rope_launch(float* v, int n_rows, int head_dim, int pos, double theta, cudaStream_t stream) {
+    if (!v || n_rows <= 0 || head_dim <= 0 || head_dim % 2 != 0) return cudaErrorInvalidValue;
+    const int64_t n = (int64_t) n_rows * (head_dim / 2);
+    if ((n + kThreads - 1) / kThreads > INT_MAX) return cudaErrorInvalidValue;   // past the grid-x limit
+    rope_kernel<<<(unsigned) ((n + kThreads - 1) / kThreads), kThreads, 0, stream>>>(v, n_rows, head_dim, pos, theta);
+    return cudaGetLastError();
+}
+
+cudaError_t attention_branch_launch(const AttnDevice& a, const float* x, float* k_cache, float* v_cache, int pos,
+                                    float* out, float* workspace, cudaStream_t stream) {
+    if (!x || !k_cache || !v_cache || !out || !workspace || !a.qkv || !a.q_norm || !a.k_norm || !a.wo || a.hidden <= 0 ||
+        a.n_heads <= 0 || a.n_kv <= 0 || a.head_dim <= 0 || pos < 0 || pos >= a.n_pos || a.n_heads % a.n_kv != 0 || a.head_dim % 2 != 0)
+        return cudaErrorInvalidValue;
+    if ((int64_t) (a.n_heads + 2LL * a.n_kv) * a.head_dim > INT_MAX) return cudaErrorInvalidValue;   // int counts below
+    const int nq = a.n_heads * a.head_dim, nk = a.n_kv * a.head_dim;
+    float* const qkv = workspace;             // [nq + 2 nk]
+    float* const q = qkv + nq + 2 * nk;       // [nq], normed (and rotated)
+    float* const att = q + nq;                // [nq]
+    float* const scores = att + nq;           // [n_heads x (pos + 1)]
+    float* const kr = k_cache + (size_t) pos * (size_t) nk;
+    float* const vr = v_cache + (size_t) pos * (size_t) nk;
+    if (cudaError_t r = bf16_matvec_launch(a.qkv, nq + 2 * nk, a.hidden, x, true, qkv, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = rms_norm_launch(qkv, a.q_norm, a.n_heads, a.head_dim, a.eps, q, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = bf16_round_launch(q, nq, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = rms_norm_launch(qkv + nq, a.k_norm, a.n_kv, a.head_dim, a.eps, kr, stream); r != cudaSuccess)
+        return r;
+    if (cudaError_t r = bf16_round_launch(kr, nk, stream); r != cudaSuccess) return r;
+    if (cudaError_t r = cudaMemcpyAsync(vr, qkv + nq + nk, sizeof(float) * (size_t) nk, cudaMemcpyDeviceToDevice, stream);
+        r != cudaSuccess)
+        return r;
+    if (a.rope) {   // RoPE on q and the new k row
+        if (cudaError_t r = rope_launch(q, a.n_heads, a.head_dim, pos, a.theta, stream); r != cudaSuccess) return r;
+        if (cudaError_t r = rope_launch(kr, a.n_kv, a.head_dim, pos, a.theta, stream); r != cudaSuccess) return r;
+    }
+    const AttnDecodeShape s{a.n_heads, a.n_kv, a.head_dim, pos + 1, a.window, (float) (1.0 / sqrt((double) a.head_dim))};
+    if (cudaError_t r = attention_decode_launch(s, q, k_cache, v_cache, att, scores, stream); r != cudaSuccess) return r;
+    return bf16_matvec_launch(a.wo, a.hidden, nq, att, true, out, stream);
+}
+
+cudaError_t dense_ffn_launch(const uint16_t* up, const uint16_t* down, int hidden, int dense_ff, const float* x,
+                             float* out, float* workspace, cudaStream_t stream) {
+    if (!up || !down || !x || !out || !workspace || hidden <= 0 || dense_ff <= 0 || dense_ff > INT_MAX - kThreads)
+        return cudaErrorInvalidValue;
+    if (cudaError_t r = bf16_matvec_launch(up, dense_ff, hidden, x, true, workspace, stream); r != cudaSuccess) return r;
+    relu2_bf16_kernel<<<(unsigned) ((dense_ff + kThreads - 1) / kThreads), kThreads, 0, stream>>>(workspace, dense_ff);
+    if (cudaError_t r = cudaGetLastError(); r != cudaSuccess) return r;
+    return bf16_matvec_launch(down, hidden, dense_ff, workspace, true, out, stream);
 }
 
 }  // namespace basalt::models::ergo
