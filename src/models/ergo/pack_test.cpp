@@ -297,6 +297,17 @@ void test_cache_block_key() {
     early.kv.erase("ergo.expert_count");   // refused at the hyperparameters, before the key is read
     expect(open_spec(s, cached, err) && !open_spec(early, cached, err) && cached.cache_block_bytes == 0,
            "a reopen refused early drops the old block size too");
+    Spec late = s;   // has the key, refused afterwards at the expert layout
+    late.layout = "# experts v6: layer gu_type d_type offset blob_bytes\n1 39 39 100 8192\n";
+    expect(open_spec(s, cached, err) && cached.cache_block_bytes == ergo::kCacheBlockBytes, "reopened cache-capable");
+    expect(!open_spec(late, cached, err) && err.find("4096-aligned") != std::string::npos && cached.cache_block_bytes == 0,
+           "a reopen refused at the expert layout, after the key check, keeps no block size (err '" + err + "')");
+    Spec late_tensor = s;   // has the key and a good layout, refused last, at a tensor placed past its section
+    late_tensor.entry["output.weight"] = R"({"type_id":30,"shape":[64,32],"offset":99999999,"bytes":4096})";
+    expect(open_spec(s, cached, err) && cached.cache_block_bytes == ergo::kCacheBlockBytes, "reopened cache-capable again");
+    expect(!open_spec(late_tensor, cached, err) && err.find("past the gguf section") != std::string::npos &&
+               cached.cache_block_bytes == 0,
+           "a reopen refused at the tensors keeps no block size either (err '" + err + "')");
     const std::string other[] = {std::to_string(2 * ergo::kCacheBlockBytes), std::to_string(ergo::kCacheBlockBytes / 17), "0",
                                  std::string(1, '"') + std::to_string(ergo::kCacheBlockBytes) + '"',
                                  "-" + std::to_string(ergo::kCacheBlockBytes), std::to_string(ergo::kCacheBlockBytes) + ".0"};
@@ -306,7 +317,6 @@ void test_cache_block_key() {
 }
 
 }  // namespace
-
 
 int main() {
     test_valid_pack();

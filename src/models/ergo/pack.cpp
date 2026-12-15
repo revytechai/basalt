@@ -276,7 +276,7 @@ std::vector<std::string> expected_tensors(const HParams& hp) {
 }
 
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
-    p.cache_block_bytes = 0;   // first: a Pack opened again, even one refused early, keeps no previous block size
+    p.cache_block_bytes = 0;   // first: a Pack opened again and refused anywhere keeps no previous block size
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
@@ -295,6 +295,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         err = path + ": " + e;
         return false;
     }
+    uint64_t cache_block_bytes = 0;   // recorded only once the whole pack has opened
     if (const Json* cb = kv->get("ergo.cache_block_bytes")) {
         uint64_t v = 0;
         if (!as_u64(*cb, v) || v != kCacheBlockBytes) {
@@ -302,7 +303,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
                   ", this build's fixed cache block size (re-pack the experts for it)";
             return false;
         }
-        p.cache_block_bytes = v;
+        cache_block_bytes = v;
     }
     const core::ModelFile::Section* gguf = p.file.find("gguf");
     if (!gguf || !p.file.find("experts")) {
@@ -312,7 +313,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     p.experts_range = p.file.range("experts");
     // the expert layout needs only the hyperparameters, so it goes first: its checks (the span) then hold for any
     // geometry the hyperparameters allow, before the tensors are held to that geometry
-    return load_experts(p, path, err) && load_tensors(*tj, *gguf, p, path, err);
+    if (!load_experts(p, path, err) || !load_tensors(*tj, *gguf, p, path, err)) return false;
+    p.cache_block_bytes = cache_block_bytes;
+    return true;
 }
 
 }  // namespace basalt::models::ergo
