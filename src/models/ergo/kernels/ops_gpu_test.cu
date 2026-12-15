@@ -1058,6 +1058,145 @@ void test_layer_step() {
     check_layer_refusals(l0, l1, c0, c1, d_h.p, wsp, {gi.data(), gw.data()});
 }
 
+
+/// The decode head's test geometry: hidden 64, an odd vocabulary past one argmax block's stride.
+constexpr int kHVocab = 4099;
+
+/// embed_launch against ref::embed: the first, a middle and the last token, bit-exact (a BF16 widening), and refusals.
+void test_embed() {
+    std::mt19937 gen(kSeed + 601u);
+    const std::vector<uint16_t> embd = seeded_bf16(gen, (size_t) kHVocab * kHidden, 1.0f);
+    Dev<uint16_t> d_embd(embd.size());
+    d_embd.put(embd.data(), embd.size());
+    Dev<float> d_h((size_t) kHidden);
+    std::vector<float> got((size_t) kHidden), want((size_t) kHidden);
+    for (const int id : {0, 7, kHVocab - 1}) {
+        check(ergo::embed_launch(d_embd.p, kHidden, kHVocab, id, d_h.p, nullptr), "embed_launch");
+        d_h.get(got.data(), got.size());
+        ref::embed(embd.data(), kHidden, id, want.data());
+        expect(std::memcmp(got.data(), want.data(), sizeof(float) * got.size()) == 0, "embed id " + std::to_string(id));
+    }
+    // several blocks and a ragged tail, with a sentinel past the end that must stay put
+    constexpr int kWide = 256 * 2 + 3;   // ops.cu's kThreads (256) times two plus a ragged tail
+    const std::vector<uint16_t> wide = seeded_bf16(gen, (size_t) 4 * kWide, 1.0f);
+    Dev<uint16_t> d_wide(wide.size());
+    d_wide.put(wide.data(), wide.size());
+    std::vector<float> wgot((size_t) kWide + 1, 12345.0f), wwant((size_t) kWide);
+    Dev<float> d_wh(wgot.size());
+    d_wh.put(wgot.data(), wgot.size());
+    check(ergo::embed_launch(d_wide.p, kWide, 4, 3, d_wh.p, nullptr), "embed_launch wide");
+    d_wh.get(wgot.data(), wgot.size());
+    ref::embed(wide.data(), kWide, 3, wwant.data());
+    expect(std::memcmp(wgot.data(), wwant.data(), sizeof(float) * kWide) == 0, "embed hidden 515");
+    expect(wgot[(size_t) kWide] == 12345.0f, "embed hidden 515: the sentinel past the row is untouched");
+    expect_refused(ergo::embed_launch(d_embd.p, kHidden, kHVocab, -1, d_h.p, nullptr), "embed_launch(id -1)");
+    expect_refused(ergo::embed_launch(d_embd.p, kHidden, kHVocab, kHVocab, d_h.p, nullptr), "embed_launch(id vocab)");
+    expect_refused(ergo::embed_launch(nullptr, kHidden, kHVocab, 0, d_h.p, nullptr), "embed_launch(null embd)");
+    expect_refused(ergo::embed_launch(d_embd.p, kHidden, kHVocab, 0, nullptr, nullptr), "embed_launch(null h)");
+    expect_refused(ergo::embed_launch(d_embd.p, 0, kHVocab, 0, d_h.p, nullptr), "embed_launch(hidden 0)");
+}
+
+/// argmax_launch on v, read back.
+int device_argmax(const std::vector<float>& v) {
+    Dev<float> d_v(v.size());
+    Dev<int32_t> d_out(1);
+    d_v.put(v.data(), v.size());
+    check(ergo::argmax_launch(d_v.p, (int) v.size(), d_out.p, nullptr), "argmax_launch");
+    int32_t got = -7;
+    d_out.get(&got, 1);
+    return got;
+}
+
+/// argmax_launch on crafted vectors against ref::argmax: ties inside a thread's stride and across threads, NaNs,
+/// all NaN, one value, the winner last.
+void test_argmax() {
+    const float nan = std::nanf("");
+    std::vector<float> big((size_t) 5000, -1.0f);
+    big.back() = 3.0f;
+    std::vector<float> ties((size_t) 3000, 0.0f);
+    ties[1500] = ties[2500] = 0.5f;   // two threads' strides: the reduction must keep the lower index
+    constexpr int kA = ergo::kArgmaxThreads;
+    std::vector<float> lanes((size_t) 2 * kA, -2.0f);
+    lanes[kA - 1] = lanes[3] = 9.0f;          // two lanes of the first stride
+    std::vector<float> lanes_rev((size_t) 2 * kA, -2.0f);
+    lanes_rev[kA + 3] = lanes_rev[kA - 1] = 9.0f;   // thread 3's second element against thread kA-1's first
+    const std::vector<std::vector<float>> cases = {
+        {1.0f}, {2.0f, 2.0f, 1.0f}, {nan, 1.0f, 3.0f, 3.0f}, {nan, nan}, {-INFINITY, -5.0f}, big, ties, lanes, lanes_rev};
+    for (size_t c = 0; c < cases.size(); ++c) {
+        const int got = device_argmax(cases[c]), want = ref::argmax(cases[c].data(), (int) cases[c].size());
+        expect(got == want, "argmax case " + std::to_string(c) + " is " + std::to_string(got) + ", want " + std::to_string(want));
+    }
+    expect(ref::argmax(cases[3].data(), 2) == -1, "ref argmax all NaN");
+    expect(ref::argmax(ties.data(), (int) ties.size()) == 1500, "ref argmax tie goes to the lower index");
+    expect(device_argmax(ties) == 1500 && device_argmax(lanes) == 3 && device_argmax(lanes_rev) == kA - 1, "device argmax ties");
+    Dev<float> d_v(4);
+    Dev<int32_t> d_out(1);
+    expect_refused(ergo::argmax_launch(nullptr, 4, d_out.p, nullptr), "argmax_launch(null v)");
+    expect_refused(ergo::argmax_launch(d_v.p, 4, nullptr, nullptr), "argmax_launch(null out)");
+    expect_refused(ergo::argmax_launch(d_v.p, 0, d_out.p, nullptr), "argmax_launch(n 0)");
+    expect_refused(ergo::argmax_launch(d_v.p, INT_MAX, d_out.p, nullptr), "argmax_launch(n INT_MAX)");
+    expect_refused(ergo::argmax_launch(d_v.p, INT_MAX - ergo::kArgmaxThreads + 1, d_out.p, nullptr), "argmax_launch(n one past the bound)");
+}
+
+/// lm_head_launch against ref::lm_head on a seeded head (hidden 64, vocab 4099): every logit within kUlpTol BF16
+/// ulps (the device sums in float, the reference in double), and greedy picks the same token on the device logits
+/// as the reference's argmax of them.
+void test_lm_head() {
+    std::mt19937 gen(kSeed + 602u);
+    const std::vector<uint16_t> out_w = seeded_bf16(gen, (size_t) kHVocab * kHidden, 0.2f);
+    const std::vector<float> norm_w = seeded_floats(gen, kHidden, 1.0f, 0.5f), h = seeded_floats(gen, kHidden, 0.0f, 3.0f);
+    Dev<uint16_t> d_w(out_w.size());
+    Dev<float> d_n(norm_w.size()), d_h(h.size()), d_logits((size_t) kHVocab), d_ws((size_t) kHidden);
+    Dev<int32_t> d_pick(1);
+    d_w.put(out_w.data(), out_w.size()); d_n.put(norm_w.data(), norm_w.size()); d_h.put(h.data(), h.size());
+    ergo::HeadDevice hd;
+    hd.hidden = kHidden; hd.vocab = kHVocab; hd.eps = kEps; hd.out_w = d_w.p; hd.norm_w = d_n.p;
+    const ergo::DeviceSpan ws{d_ws.p, ergo::head_workspace_floats(hd)};
+    check(ergo::lm_head_launch(hd, d_h.p, d_logits.p, ws, nullptr), "lm_head_launch");
+    check(ergo::argmax_launch(d_logits.p, kHVocab, d_pick.p, nullptr), "argmax_launch logits");
+    std::vector<float> got((size_t) kHVocab), want((size_t) kHVocab);
+    d_logits.get(got.data(), got.size());
+    int32_t pick = -7;
+    d_pick.get(&pick, 1);
+    ref::lm_head(out_w.data(), norm_w.data(), kHidden, kHVocab, kEps, h.data(), want.data());
+    expect_ulps(got, want, "lm_head");
+    expect(pick == ref::argmax(got.data(), kHVocab), "greedy pick on the device logits");
+    expect(pick == ref::argmax(want.data(), kHVocab), "greedy pick matches the reference's logits");
+    std::printf("lm_head vocab %d: greedy pick %d (reference %d)\n", kHVocab, pick, ref::argmax(want.data(), kHVocab));
+    expect_refused(ergo::lm_head_launch(hd, nullptr, d_logits.p, ws, nullptr), "lm_head_launch(null h)");
+    expect_refused(ergo::lm_head_launch(hd, d_h.p, nullptr, ws, nullptr), "lm_head_launch(null logits)");
+    expect_refused(ergo::lm_head_launch(hd, d_h.p, d_logits.p, {d_ws.p, kHidden - 1}, nullptr), "lm_head_launch(workspace one short)");
+    ergo::HeadDevice bad = hd;
+    bad.norm_w = nullptr;
+    expect_refused(ergo::lm_head_launch(bad, d_h.p, d_logits.p, ws, nullptr), "lm_head_launch(null norm)");
+    bad = hd;
+    bad.vocab = 0;
+    expect_refused(ergo::lm_head_launch(bad, d_h.p, d_logits.p, ws, nullptr), "lm_head_launch(vocab 0)");
+}
+
+/// KvCache: layer slices are contiguous and disjoint, out-of-range layers and unset caches give null, and the
+/// size helper refuses non-positive counts and int64 overflow.
+void test_kv_cache() {
+    constexpr int kLayers = 3, kPos = 5, kRow = 32;
+    const int64_t n = ergo::kv_cache_floats(kLayers, kPos, kRow);
+    expect(n == (int64_t) kLayers * kPos * kRow, "kv_cache_floats");
+    expect(ergo::kv_cache_floats(0, kPos, kRow) == 0 && ergo::kv_cache_floats(kLayers, -1, kRow) == 0, "kv_cache_floats refuses");
+    expect(ergo::kv_cache_floats(INT_MAX, INT_MAX, INT_MAX) == 0, "kv_cache_floats overflow");
+    std::vector<float> k((size_t) n), v((size_t) n);
+    const ergo::KvCache c{k.data(), v.data(), kLayers, kPos, kRow};
+    for (int l = 0; l < kLayers; ++l) {
+        expect(ergo::kv_layer_k(c, l) == k.data() + (size_t) l * kPos * kRow, "kv_layer_k " + std::to_string(l));
+        expect(ergo::kv_layer_v(c, l) == v.data() + (size_t) l * kPos * kRow, "kv_layer_v " + std::to_string(l));
+    }
+    expect(ergo::kv_layer_k(c, kLayers - 1) + (size_t) kPos * kRow == k.data() + n, "last layer ends at the cache end");
+    expect(!ergo::kv_layer_k(c, -1) && !ergo::kv_layer_k(c, kLayers) && !ergo::kv_layer_v(c, kLayers), "out-of-range layer");
+    expect(!ergo::kv_layer_k(ergo::KvCache{}, 0) && !ergo::kv_layer_v(ergo::KvCache{}, 0), "unset cache");
+    const ergo::KvCache no_rows{k.data(), v.data(), kLayers, 0, kRow};
+    expect(!ergo::kv_layer_k(no_rows, 0) && ergo::kv_layer_offset(no_rows, 0) == -1, "a cache of 0 positions");
+    const ergo::KvCache huge{k.data(), v.data(), INT_MAX, INT_MAX, INT_MAX};
+    expect(ergo::kv_layer_offset(huge, 1) == -1 && !ergo::kv_layer_v(huge, 1), "a cache past int64");
+}
+
 }  // namespace
 
 int main() {
@@ -1082,6 +1221,10 @@ int main() {
     test_attention_branch();
     test_dense_ffn();
     test_layer_step();
+    test_embed();
+    test_argmax();
+    test_lm_head();
+    test_kv_cache();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

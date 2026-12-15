@@ -4,6 +4,7 @@
 
 #include <cuda_runtime.h>
 
+#include <climits>
 #include <cstdint>
 
 namespace basalt::models::ergo {
@@ -213,4 +214,69 @@ inline int64_t layer_workspace_floats(const LayerDevice& L) {
 /// launch error) earlier launches may be queued: synchronize the stream and treat h and the caches as undefined.
 cudaError_t layer_step_launch(const LayerDevice& L, float* h, float* k_cache, float* v_cache, int pos,
                               DeviceSpan workspace, MoePicks picks, cudaStream_t stream);
+
+/// ref::embed on the device: h = token_embd[id] ([hidden] floats) from embd [vocab x hidden] BF16.
+/// A null pointer, a non-positive hidden or vocab, or an id outside 0..vocab-1 launches nothing and returns
+/// cudaErrorInvalidValue.
+cudaError_t embed_launch(const uint16_t* embd, int hidden, int vocab, int id, float* h, cudaStream_t stream);
+
+/// The model's head (output_norm and output), device memory: out_w [vocab x hidden] BF16, norm_w [hidden].
+struct HeadDevice {
+    int hidden = 0, vocab = 0;
+    float eps = 1e-6f;
+    const uint16_t* out_w = nullptr;
+    const float* norm_w = nullptr;
+};
+
+/// The floats lm_head_launch needs as device scratch: the normed, rounded input.
+inline int64_t head_workspace_floats(const HeadDevice& d) { return d.hidden; }
+
+/// ref::lm_head on the stream: rms_norm_launch, BF16 rounding, bf16_matvec_launch unrounded into logits [vocab].
+/// A null pointer, a non-positive hidden or vocab, or a workspace shorter than head_workspace_floats launches
+/// nothing and returns cudaErrorInvalidValue.
+cudaError_t lm_head_launch(const HeadDevice& d, const float* h, float* logits, DeviceSpan workspace,
+                           cudaStream_t stream);
+
+/// argmax_launch's block width: one block covers any n by striding.
+inline constexpr int kArgmaxThreads = 1024;
+
+/// ref::argmax on the device, one block: the index of the largest of v [n] into *out (device), the lower index on a
+/// tie, a NaN never winning, -1 when every value is NaN.  A null pointer, a non-positive n or an n past
+/// INT_MAX - 1024 (the stride would overflow the int index) launches nothing and returns cudaErrorInvalidValue.
+cudaError_t argmax_launch(const float* v, int n, int32_t* out, cudaStream_t stream);
+
+/// Every layer's K and V caches in two allocations: layer l's rows are [n_pos x row_floats] at l * n_pos *
+/// row_floats, contiguous and disjoint, so a layer's slice is what layer_step_launch takes as k_cache and v_cache.
+struct KvCache {
+    float* k = nullptr;
+    float* v = nullptr;
+    int n_layers = 0, n_pos = 0, row_floats = 0;   // row_floats = n_kv * head_dim
+};
+
+/// The floats each of KvCache's k and v needs; 0 for a non-positive count or a size past int64.
+inline int64_t kv_cache_floats(int n_layers, int n_pos, int row_floats) {
+    if (n_layers <= 0 || n_pos <= 0 || row_floats <= 0) return 0;
+    const int64_t per_layer = (int64_t) n_pos * row_floats;
+    if (per_layer > INT64_MAX / n_layers) return 0;
+    return per_layer * n_layers;
+}
+
+/// Layer l's offset into either of KvCache's arrays, or -1 for a layer outside 0..n_layers-1, a non-positive count,
+/// or a cache whose size would overflow int64 (both the cases where kv_cache_floats returns 0).
+inline int64_t kv_layer_offset(const KvCache& c, int layer) {
+    if (layer < 0 || layer >= c.n_layers || kv_cache_floats(c.n_layers, c.n_pos, c.row_floats) == 0) return -1;
+    return (int64_t) layer * c.n_pos * c.row_floats;
+}
+
+/// Layer l's K rows, or null for an unset cache or an offset kv_layer_offset refuses.
+inline float* kv_layer_k(const KvCache& c, int layer) {
+    const int64_t at = kv_layer_offset(c, layer);
+    return c.k && at >= 0 ? c.k + at : nullptr;
+}
+
+/// Layer l's V rows, or null for an unset cache or an offset kv_layer_offset refuses.
+inline float* kv_layer_v(const KvCache& c, int layer) {
+    const int64_t at = kv_layer_offset(c, layer);
+    return c.v && at >= 0 ? c.v + at : nullptr;
+}
 }  // namespace basalt::models::ergo
