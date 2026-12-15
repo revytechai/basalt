@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE.parent))   # for model_file, gguf_reader, tokenizer
 import arch as A  # noqa: E402
 import hc8 as H  # noqa: E402
 import model_sections as S  # noqa: E402
+import pack_build as P  # noqa: E402
 import qwen4moe_spec as Q4  # noqa: E402
 from model_file import TENSOR_ALIGN, ModelFile, ModelWriter, Stream  # noqa: E402
 from convert_job import (Job, MTP_LAYER_SECTIONS, die, fingerprint, mtp_lost_matrices, mtp_lost_note,  # noqa: E402
@@ -25,6 +26,19 @@ from convert_job import (Job, MTP_LAYER_SECTIONS, die, fingerprint, mtp_lost_mat
 
 
 QWEN = A.for_architecture("qwen4exp")
+
+
+class PleTensor:
+    """The n-gram table's tensor in the shape the meta's tensor table wants: its type, its shape and its byte count."""
+
+    def __init__(self, ple):
+        self.type_name = ple.type_name
+        self.type_id = ple.type_id
+        self.ne = [ple.dim, ple.rows]
+        self.nbytes = ple.nbytes
+
+    def expected_bytes(self) -> int:
+        return self.nbytes
 
 
 def model_license(kv: dict) -> dict:
@@ -86,7 +100,6 @@ def from_checkpoint(a) -> None:
             import checkpoint_gemma4 as G4
             mx8 = C.ExpertsMxfp8(ck, G4.parse_layers(a.experts_mxfp8))
         head_i8 = C.HeadInt8(ck) if a.head_i8 else None
-        dflash2 = None
         if a.drafter:
             import dflash2_attach as DF
             dsrc, dcfg = Path(a.drafter) / "model.safetensors", Path(a.drafter) / "config.json"
@@ -130,24 +143,19 @@ def from_checkpoint(a) -> None:
         import checkpoint_qwen35 as Q35
         if not (ck.dir / "preprocessor_config.json").is_file():
             die(f"{ck.dir} has a vision tower and no preprocessor_config.json (its image mean and std); --no-vision leaves the tower out")
-    partial, w = S.stage_pack(out)
-    job = Job(w)
-    ok = False
-    try:
+    # #lizard forgives -- from_checkpoint's write steps, moved unchanged into the staged-pack body (the function was over the limits before)
+    def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool, contextlib.ExitStack() as stack:
-            import tokenizer
-            tokenizer.extract_metadata(kv, Path(tmp))
             print("writing sections:", flush=True)
-            for p in sorted(q for q in (Path(tmp) / "tokenizer").iterdir() if q.is_file()):
-                job.file(f"tokenizer/{p.name}", p)
+            P.write_tokenizer_sections(job, kv, Path(tmp))
             job.chunks("dense", dense.chunks())
             job.bytes("dense.index", dense.index_text())
             if mx8 is not None:
                 t0 = time.time()
-                w.add_parts("experts", list(mx8.parts(pool)), 16)
-                if w.entries[-1][2] != mx8.total:
-                    die(f"the experts section is {w.entries[-1][2]} bytes, its layout {mx8.total}")
-                job._report("experts", w.entries[-1][2], time.time() - t0)
+                job.w.add_parts("experts", list(mx8.parts(pool)), 16)
+                if job.w.entries[-1][2] != mx8.total:
+                    die(f"the experts section is {job.w.entries[-1][2]} bytes, its layout {mx8.total}")
+                job._report("experts", job.w.entries[-1][2], time.time() - t0)
                 job.bytes("experts.layout", mx8.layout_text())
             elif experts is not None:
                 job.chunks("experts", experts.chunks(pool))
@@ -163,13 +171,12 @@ def from_checkpoint(a) -> None:
                     parts.append(dense_src.bytes(n).tobytes())
             for ple in ples:
                 parts.append(Stream(ple.nbytes, ple.chunks(pool)))
-            offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
-            job._report("gguf", w.entries[-1][2], time.time() - t)
+            offs = job.w.add_parts("gguf", parts, TENSOR_ALIGN)
+            job._report("gguf", job.w.entries[-1][2], time.time() - t)
             if dense_i8 is not None:
                 job.chunks(dense_i8.SECTION, dense_i8.chunks(pool), dense_i8.total)
             ple_names = ["per_layer_token_embd.weight"] + [f"per_layer_token_embd.{k}.weight" for k in range(1, len(ples))]
             names = [n for n in dense_src.tensors if n not in dropped] + ple_names[:len(ples)]
-            tensor_offsets = dict(zip(names, offs))
             tuned_sha = None
             for name in (base.names() if base is not None else ()):
                 if name.startswith(("mtp/", "vision/")):
@@ -206,30 +213,27 @@ def from_checkpoint(a) -> None:
                 job.chunks(head_i8.SECTION, head_i8.chunks(pool), head_i8.total)
             if a.drafter:
                 kvd = kv
-                dflash2 = DF.dflash2_record(dsrc, json.loads(dcfg.read_text()), int(kvd["qwen4exp.embedding_length"]),
-                                            len(kvd["tokenizer.ggml.tokens"]), int(kvd["qwen4exp.block_count"]))
+                df2 = DF.dflash2_record(dsrc, json.loads(dcfg.read_text()), int(kvd["qwen4exp.embedding_length"]),
+                                        len(kvd["tokenizer.ggml.tokens"]), int(kvd["qwen4exp.block_count"]))
                 dtmp = stack.enter_context(DF.staged_file(out.parent, ".dflash2-"))
-                DF.write_section(dsrc, dflash2["tensors"], dtmp)
-                dflash2["bytes"] = dtmp.tell()
+                DF.write_section(dsrc, df2["tensors"], dtmp)
+                df2["bytes"] = dtmp.tell()
                 dtmp.close()   # the job reads it by name
-                job.file("dflash2", Path(dtmp.name), 0, dflash2["bytes"])
-            for name, _, _, digest in w.entries:
+                job.file("dflash2", Path(dtmp.name), 0, df2["bytes"])
+            for name, _, _, digest in job.w.entries:
                 if base is not None and name in base.sections and name.startswith(("mtp/", "vision/")) \
                         and not (name == "mtp/dense" and a.mtp_dense) \
                         and digest != base.sections[name][2]:
                     die(f"section {name}: the copy's SHA-256 differs from {src}'s")
-            tens = {n: {"type": t.type_name, "type_id": t.type_id, "shape": [int(d) for d in t.ne],
-                        "bytes": t.expected_bytes(), "offset": tensor_offsets[n]} for n, t in dense_src.tensors.items()
-                    if n not in dropped}
+            every = {n: t for n, t in dense_src.tensors.items() if n not in dropped}
             for pn, ple in zip(ple_names, ples):
-                tens[pn] = {"type": ple.type_name, "type_id": ple.type_id, "shape": [ple.dim, ple.rows],
-                            "bytes": ple.nbytes, "offset": tensor_offsets[pn]}
+                every[pn] = PleTensor(ple)
+            tens = P.tensor_entries(every, names, offs)
             ck_files = sorted(set(ck.shards) | {p for ple in ples for p in ple.paths})
             meta = {
                 "format": "basalt", "version": 2, "name": a.name or base_meta.get("name") or ck.dir.name,
                 "converter": {"tool": "tools/convert/convert.py"},
-                "sources": [{"path": p.name, "size": p.stat().st_size,
-                             "fingerprint_sha256_first_last_64mib_and_size": fingerprint(p)} for p in ck_files],
+                "sources": P.source_records(ck_files, fingerprint),
                 "gguf_kv": kv,
                 "tensors": tens,
                 "conversions": {"compat_bf16": False,
@@ -244,8 +248,8 @@ def from_checkpoint(a) -> None:
                 meta["vision"] = vision_meta
             if head_i8 is not None:
                 meta["head_i8"] = head_i8.record()
-            if dflash2 is not None:
-                meta["dflash2"] = dflash2
+            if a.drafter:
+                meta["dflash2"] = df2
                 meta["sources"].append(source_record(dsrc))
             if ck_mtp is not None:
                 meta["mtp"] = {"source_sha256": ck_mtp.source_sha256(), "expert_format": "q2_0",
@@ -277,18 +281,8 @@ def from_checkpoint(a) -> None:
                     "fingerprint_sha256_first_last_64mib_and_size": fingerprint(src),
                     "copied": [n for n in base.names() if n.startswith(("mtp/", "vision/"))]}}
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        w.close()
-        ok = True
-    except S.ConvertError as e:
-        die(str(e))
-    finally:
-        if not ok:
-            try:
-                w.f.close()
-            except OSError:
-                pass
-            partial.unlink(missing_ok=True)
-    S.publish_pack(partial, out, a.force)
+
+    job = P.write_staged_pack(out, a.force, Job, die, body)
     print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
 
 

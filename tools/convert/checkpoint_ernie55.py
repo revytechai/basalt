@@ -33,11 +33,12 @@ import numpy as np
 
 import checkpoint as C
 import model_sections as S
+import pack_build as P
 from checkpoint_experts import mxfp4_experts_job
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from model_file import TENSOR_ALIGN, Stream  # noqa: E402
+from model_file import TENSOR_ALIGN  # noqa: E402
 
 ARCH = "ernie55"
 MXFP4 = 39
@@ -196,7 +197,7 @@ def _pread_bytes(path: str, off: int, n: int) -> bytearray:
         got = 0
         while got < n:
             if hasattr(os, "preadv"):
-                k = os.preadv(fd, [mv[got:]], off + got)
+                k = os.preadv(fd, [mv[got:]], off + got)  # nosemgrep: home.box..config.scan-tools.rules.semgrep.python.lang.compatibility.python37.python37-compatibility-os1 -- basalt needs Python 3.10+
             else:
                 os.lseek(fd, off + got, os.SEEK_SET)
                 k = os.read(fd, n - got)
@@ -717,7 +718,6 @@ LICENSE = {"apache-2.0": "Apache License 2.0"}
 
 
 def build(a, Job, fingerprint, die) -> None:
-    import tokenizer
     out = pathlib.Path(a.out)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
@@ -729,37 +729,17 @@ def build(a, Job, fingerprint, die) -> None:
         kv = model_kv(ck, name)
     except S.ConvertError as e:
         die(str(e))
-    partial, w = S.stage_pack(out)
-    job = Job(w)
-    ok = False
-    try:
+
+    def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
-            tokenizer.extract_metadata(kv, pathlib.Path(tmp))
             print("writing sections:", flush=True)
-            for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
-                job.file(f"tokenizer/{p.name}", p)
-            job.chunks("experts", experts.chunks(pool))
-            job.bytes("experts.layout", experts.layout_text())
+            P.write_tokenizer_sections(job, kv, pathlib.Path(tmp))
+            P.write_expert_payload(job, experts, pool)
             t = time.time()
-            parts, names = [], []
-            for n, info in plan.tensors.items():
-                if info.type_name == "Q8_0":
-                    parts.append(Stream(info.expected_bytes(), plan.chunks(n, pool)))
-                else:
-                    parts.append(plan.float_bytes(n))
-                names.append(n)
-            offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
-            job._report("gguf", w.entries[-1][2], time.time() - t)
-            tens = {}
-            for n, off in zip(names, offs):
-                t_ = plan.tensors[n]
-                tens[n] = {
-                    "type": t_.type_name,
-                    "type_id": t_.type_id,
-                    "shape": [int(d) for d in t_.ne],
-                    "bytes": t_.expected_bytes(),
-                    "offset": off,
-                }
+            parts, names = P.gguf_parts(plan, pool)
+            offs = job.w.add_parts("gguf", parts, TENSOR_ALIGN)
+            job._report("gguf", job.w.entries[-1][2], time.time() - t)
+            tens = P.tensor_entries(plan.tensors, names, offs)
             lic = kv.get("general.license", "apache-2.0")
             meta = {
                 "format": "basalt",
@@ -767,14 +747,7 @@ def build(a, Job, fingerprint, die) -> None:
                 "name": name,
                 "arch": ARCH,
                 "converter": {"tool": "tools/convert/convert.py"},
-                "sources": [
-                    {
-                        "path": p.name,
-                        "size": p.stat().st_size,
-                        "fingerprint_sha256_first_last_64mib_and_size": fingerprint(p),
-                    }
-                    for p in ck.files
-                ],
+                "sources": P.source_records(ck.files, fingerprint),
                 "gguf_kv": kv,
                 "tensors": tens,
                 "license": {"name": LICENSE.get(lic, lic)},
@@ -789,16 +762,6 @@ def build(a, Job, fingerprint, die) -> None:
                 },
             }
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        w.close()
-        ok = True
-    except S.ConvertError as e:
-        die(str(e))
-    finally:
-        if not ok:
-            try:
-                w.f.close()
-            except OSError:
-                pass
-            partial.unlink(missing_ok=True)
-    S.publish_pack(partial, out, a.force)
+
+    job = P.write_staged_pack(out, a.force, Job, die, body)
     print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")

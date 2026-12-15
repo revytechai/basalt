@@ -43,11 +43,12 @@ import numpy as np
 import checkpoint as C
 import checkpoint_qwen35 as Q
 import model_sections as S
+import pack_build as P
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from gguf_writer import GGUFWriter  # noqa: E402
-from model_file import TENSOR_ALIGN, Stream  # noqa: E402
+from model_file import TENSOR_ALIGN  # noqa: E402
 
 ARCH = "gemma4"
 TYPE_ID = {"F32": 0, "BF16": 30, "NVFP4": 40, "F8_E4M3": 44, "NVFP4_PLANES": 45}
@@ -74,6 +75,7 @@ def pad_to(n: int, m: int = PAD) -> int:
 class Tensor:
     def __init__(self, name, form, src, how, ne, extra=None):
         self.name, self.form, self.src, self.how, self.ne, self.extra = name, form, src, how, ne, extra or {}
+        self.type_name = form
         self.type_id = TYPE_ID[form]
 
     def expected_bytes(self) -> int:
@@ -719,8 +721,15 @@ def parse_layers(text: str | None) -> list[int]:
     return out
 
 
+STREAMED_FORMS = ("F8_E4M3", "NVFP4_PLANES")
+
+
+def is_streamed(info) -> bool:
+    """gemma4's streamed-tensor rule for the gguf section: FP8 and NVFP4 planes are streamed from their chunks."""
+    return info.form in STREAMED_FORMS
+
+
 def build(a, Job, fingerprint, die) -> None:
-    import tokenizer
     out = pathlib.Path(a.out)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
@@ -738,44 +747,27 @@ def build(a, Job, fingerprint, die) -> None:
                       flush=True)
     except S.ConvertError as e:
         die(str(e))
-    partial, w = S.stage_pack(out)
-    job = Job(w)
-    ok = False
-    try:
+
+    def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
-            tokenizer.extract_metadata(kv, pathlib.Path(tmp))
             print("writing sections:", flush=True)
-            for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
-                job.file(f"tokenizer/{p.name}", p)
+            P.write_tokenizer_sections(job, kv, pathlib.Path(tmp))
             if experts:
-                job.chunks("experts", experts.chunks(pool))
-                job.bytes("experts.layout", experts.layout_text())
+                P.write_expert_payload(job, experts, pool)
             t = time.time()
-            parts, names = [], []
-            for n, info in plan.tensors.items():
-                if info.form in ("F8_E4M3", "NVFP4_PLANES"):
-                    parts.append(Stream(info.expected_bytes(), plan.chunks(n, pool)))
-                else:
-                    parts.append(plan.float_bytes(n))
-                names.append(n)
-            offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
-            job._report("gguf", w.entries[-1][2], time.time() - t)
+            parts, names = P.gguf_parts(plan, pool, streamed=is_streamed)
+            offs = job.w.add_parts("gguf", parts, TENSOR_ALIGN)
+            job._report("gguf", job.w.entries[-1][2], time.time() - t)
             if vision:
                 mp = pathlib.Path(tmp) / "mmproj.gguf"
                 mmproj(ck, mp, name)
                 job.file("vision/mmproj", mp)
-            tens = {}
-            for n, off in zip(names, offs):
-                t_ = plan.tensors[n]
-                tens[n] = {"type": t_.form, "type_id": t_.type_id, "shape": [int(x) for x in t_.ne],
-                           "bytes": t_.expected_bytes(), "offset": off}
+            tens = P.tensor_entries(plan.tensors, names, offs)
             lic = kv.get("general.license", "")
             meta = {
                 "format": "basalt", "version": 2, "name": name, "arch": ARCH,
                 "converter": {"tool": "tools/convert/convert.py"},
-                "sources": [{"path": p.name, "size": p.stat().st_size,
-                             "fingerprint_sha256_first_last_64mib_and_size": fingerprint(p)}
-                            for p in ck.files + (dr.files if dr else [])],
+                "sources": P.source_records(ck.files + (dr.files if dr else []), fingerprint),
                 "gguf_kv": kv,
                 "tensors": tens,
                 "license": {"name": LICENSE.get(lic, lic)},
@@ -798,16 +790,6 @@ def build(a, Job, fingerprint, die) -> None:
                     "router": "proj x scale / sqrt(hidden) in float64, rounded once to FP32"},
             }
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        w.close()
-        ok = True
-    except S.ConvertError as e:
-        die(str(e))
-    finally:
-        if not ok:
-            try:
-                w.f.close()
-            except OSError:
-                pass
-            partial.unlink(missing_ok=True)
-    S.publish_pack(partial, out, a.force)
+
+    job = P.write_staged_pack(out, a.force, Job, die, body)
     print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
