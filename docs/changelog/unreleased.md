@@ -19,8 +19,12 @@ Changes on `main` since [0.7.3](0.7.3.md), for the next release.
   it. `--dry-run` with an Ergo `--checkpoint` runs only this pass ([pull request 37](https://github.com/revytechai/basalt/pull/37): the Ergo size pass).
 - **Size pass for every model family.** The pack writer refuses a section larger than one part of `--max-part-gb` before it
   reads any of it when the converter declares the section's size; a section of undeclared size is refused as it is
-  written, before the bytes that do not fit, and the dry run lists it as not checked. `--dry-run` works with every `--checkpoint`
-  family: the converter runs in a size pass that writes nothing (`tools/convert/size_pass.py`). A design for splitting a
+  written, before the bytes that do not fit, and the dry run lists it as not checked. `--dry-run` runs the converter in a
+  size pass that writes nothing (`tools/convert/size_pass.py`). Besides an Inkling 2 GGUF, two cases refuse `--dry-run` with
+  an error: a DeepSeek-V4.1 `--checkpoint` (no dry run exists; the real run refuses an oversized section as it reaches
+  it), and `--sections-from` combined with `--checkpoint` (drop `--dry-run` or one of the two). A size pass that
+  records no section is refused ("no sections recorded"), not reported as a fit, and an oversized section in a real
+  conversion run as a command ends with `convert: section ...` and exit code 1, not a traceback. A design for splitting a
   section across parts (for Hugging Face's 500 GB file limit) is in `tools/convert/SIZE_PASS.md`.
 - **Shared builder steps.** The checkpoint converters share staging, tokenizer sections, expert writing, atomic publishing
   and the metadata tables in `tools/convert/pack_build.py` ([pull request 39](https://github.com/revytechai/basalt/pull/39): shared builder steps).

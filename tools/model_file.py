@@ -50,6 +50,12 @@ def part_bytes_for(size: int) -> int:
     return _align(HEADER_BYTES) + size
 
 
+class SectionTooLarge(ValueError):
+    """A section one part of --max-part-gb cannot hold (the message is part_refusal's). convert.py's entry point turns
+    it into its normal error line ("convert: ...", exit code 1) for every converter run as a command, never a
+    traceback."""
+
+
 def part_refusal(name: str, size: int, limit: int, when: str = "before writing it") -> str:
     """The refusal for a section of `size` bytes that a part of `limit` bytes cannot hold: the section, its size, when
     it was refused and the --max-part-gb that would hold it. A section is never split across parts."""
@@ -186,7 +192,7 @@ class ModelWriter:
         if self.sizes_only:
             return
         if self.section_limit is not None and part_bytes_for(size) > self.section_limit:
-            raise ValueError(part_refusal(name, size, self.section_limit, when))
+            raise SectionTooLarge(part_refusal(name, size, self.section_limit, when))
 
     def add_file(self, name: str, src: str, offset: int = 0, size: int | None = None) -> None:
         """Copy `size` bytes of `src` from `offset` (the whole rest of the file by default)."""
@@ -255,7 +261,6 @@ class ModelWriter:
             self.f.write(b)
             pos += len(b)
 
-        sizes = part_sizes(parts)
         for i, part in enumerate(parts):
             pad = (-pos) % align
             if pad:

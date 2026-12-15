@@ -189,11 +189,4 @@ def build(a, Job, source_record, size_pass=None) -> None:
                 partial.unlink(missing_ok=True)
 
     S.publish_pack(partial, out, a.force, size_pass)
-    print(_done_line(len(w.entries), out, size_pass), flush=True)
-
-
-def _done_line(n_sections: int, out: pathlib.Path, size_pass=None) -> str:
-    """The last line of a glm5next build: a size pass planned the sections and wrote no pack."""
-    if size_pass is not None:
-        return f"done: {n_sections} sections planned (a size pass writes no pack)"
-    return f"done: {n_sections} sections, {out.stat().st_size / (1 << 30):.3f} GiB -> {out}"
+    print(S.sections_done_line(len(w.entries), out, size_pass), flush=True)

@@ -192,7 +192,7 @@ import arch as A  # noqa: E402
 import model_sections as S  # noqa: E402
 import qwen4moe_spec as Q4  # noqa: E402
 import tiktoken_tokenizer as TT  # noqa: E402
-from model_file import TENSOR_ALIGN, ModelFile, ModelWriter  # noqa: E402
+from model_file import TENSOR_ALIGN, ModelFile, ModelWriter, SectionTooLarge  # noqa: E402
 from convert_job import (DryWriter, Job, MTP_LAYER_SECTIONS, die, fingerprint, mtp_lost_matrices,  # noqa: E402
                          mtp_lost_note, source_record)
 from convert_splice import (add_dense_i8, add_dspark, check_dspark, dspark_record, splice_dense_i8,  # noqa: E402
@@ -594,7 +594,8 @@ def plan_only(build, a, die) -> None:
         stray.unlink()
         die("internal error: the converter wrote a pack during --dry-run (it was removed)")
     refusal = sp.refusal()
-    if error and not refusal:          # the pass stopped early: what it recorded is no plan, so no verdict
+    # The pass stopped early: what it recorded is no plan, so no verdict (an empty pass refuses, so check it too).
+    if error and (not refusal or sp.empty()):
         die(f"size plan incomplete: {error}")
     size_pass.print_size_plan(size_pass.large_sections(list(sp.sizes)), sp.limit, refusal, sp.unknown)
     if refusal:
@@ -999,5 +1000,8 @@ def cut_into_parts() -> list[str]:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SectionTooLarge as e:   # every converter's oversized section: the normal error line, not a traceback
+        die(str(e))
     cut_into_parts()

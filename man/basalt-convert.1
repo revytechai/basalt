@@ -93,14 +93,26 @@ and whether each fits a part of
 Every real Ergo conversion runs the same size pass first.
 With any other
 .Fl -checkpoint
-it runs the converter in a size pass: the writer records every section's size
+(except DeepSeek-V4.1, below) it runs the converter in a size pass: the writer records every section's size
 from what the converter declares, reads no expert or tensor payload it can
 stream, writes nothing, prints the large sections and refuses one that does not
 fit a part of
 .Fl -max-part-gb .
-With an Inkling 2 GGUF,
+A size pass that records no section at all is refused with
+.Dq no sections recorded ,
+never reported as a fit.
+Three cases refuse
 .Fl -dry-run
-is refused with an error and nothing is written.
+with an error and write nothing: an Inkling 2 GGUF; a DeepSeek-V4.1
+.Fl -checkpoint
+(no dry run exists; the real run refuses an oversized section as it reaches
+it); and
+.Fl -sections-from
+combined with
+.Fl -checkpoint
+(drop
+.Fl -dry-run
+or one of the two).
 .It Fl -core-q8
 With an Ergo
 .Fl -checkpoint :

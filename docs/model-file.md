@@ -106,9 +106,12 @@ python3 tools/convert/convert.py --checkpoint ERGO_DIR --out ERGO.basalt --dry-r
   of `--max-part-gb`. A section larger than one part is refused, and the message names the section, its size and the
   `--max-part-gb` value that would hold it. Every real Ergo conversion runs this pass first.
 - **`--dry-run`** plans without writing the output pack. With `--gguf` (except GGUF files of [Inkling 2](model-file/inkling2.md), a model family) it prints every section's offset
-  and size. With an Ergo `--checkpoint` it runs only the size pass. With any other `--checkpoint` it runs that converter
+  and size. With an Ergo `--checkpoint` it runs only the size pass. With any other `--checkpoint` (except DeepSeek-V4.1, below) it runs that converter
   in a size pass: the writer records each section's declared size, writes nothing, prints the large sections and refuses one
-  larger than a part. With an Inkling 2 GGUF it is refused with an error and nothing is written.
+  larger than a part; a size pass that records no section at all is refused ("no sections recorded"), never reported as a
+  fit. Three cases refuse `--dry-run` with an error and write nothing: an Inkling 2 GGUF; a DeepSeek-V4.1 `--checkpoint`
+  (no dry run exists; the real run refuses an oversized section as it reaches it); and `--sections-from` combined with
+  `--checkpoint` (drop `--dry-run` or one of the two).
 - **Every family refuses an oversized section.** The pack writer checks each section's declared size against
   `--max-part-gb` before it reads the first byte of that section, with the same message as the size pass; a section the
   converter does not size up front is checked as it is written. The dry run lists such a section as not checked and gives
