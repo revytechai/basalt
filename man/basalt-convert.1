@@ -1,0 +1,169 @@
+.\" man/basalt-convert.1 - the .basalt pack converter (tools/convert/convert.py)
+.Dd December 15, 2026
+.Dt BASALT-CONVERT 1
+.Os
+.Sh NAME
+.Nm basalt-convert
+.Nd build a .basalt model pack from a checkpoint or GGUF files
+.Sh SYNOPSIS
+.Nm python3 tools/convert/convert.py
+.Fl -checkpoint Ar DIR
+.Fl -out Ar PACK.basalt
+.Op Fl -dry-run
+.Op Fl -max-part-gb Ar GB
+.Op Fl -core-q8
+.Op Fl -workers Ar N
+.Op Fl -force
+.Nm python3 tools/convert/convert.py
+.Fl -gguf Ar FILE
+.Op Fl -mmproj Ar FILE
+.Fl -out Ar PACK.basalt
+.Op Fl -dry-run
+.Op Fl -max-part-gb Ar GB
+.Nm python3 tools/convert/convert.py
+.Fl -verify Ar PACK.basalt
+.Fl -gguf Ar FILE
+.Sh DESCRIPTION
+The converter writes a
+.Pa .basalt
+pack, the single model file the
+.Nm basalt
+engine loads (see
+.Xr basalt 5 ) .
+It is a Python script in the basalt source tree (all paths on this page are
+relative to it),
+.Pa tools/convert/convert.py ;
+there is no installed program named
+.Nm .
+It reads either a model's checkpoint directory
+.Pq Fl -checkpoint
+or its GGUF files
+.Pq Fl -gguf ,
+and picks the model family from the checkpoint's
+.Va model_type
+or the GGUF's architecture.
+.Pp
+The pack is written to a hidden partial file beside the output,
+.Pa .NAME.<id>.partial ,
+and renamed to the output name only when every section is written.
+A failed or interrupted run therefore leaves no half-written pack.
+.Pp
+The options below cover size, checking and the Ergo core format.
+.Fl -help
+lists every option, and
+.Xr basalt 5
+and
+.Pa docs/model-file.md
+describe the per-model inputs.
+.Bl -tag -width Ds
+.It Fl -checkpoint Ar DIR
+A checkpoint directory in the Hugging Face safetensors layout.
+.It Fl -gguf Ar FILE
+The model's GGUF file, or shard 1 of a split model (the other shards are
+found beside it). The option can also be repeated once per shard.
+.It Fl -out Ar PACK.basalt
+The pack to write.
+.It Fl -max-part-gb Ar GB
+The largest file a pack may have, in GB of 1,000,000,000 bytes (default 480,
+under Hugging Face's
+500 GB file limit).
+A larger pack is cut at section boundaries into parts
+.Pa NAME-01.basalt ,
+.Pa NAME-02.basalt ,
+and so on.
+A section is never split across parts, so one section larger than this limit
+is an error.
+.It Fl -dry-run
+Plan without writing the output pack.
+With
+.Fl -gguf
+(except GGUF files of Inkling 2, a model family) it prints every section's
+offset and size.
+With an Ergo
+.Fl -checkpoint
+it runs only the size pass, in seconds: it prints the size of the large sections
+.Pq Li experts No and Li gguf
+and whether each fits a part of
+.Fl -max-part-gb .
+Every real Ergo conversion runs the same size pass first.
+With any other
+.Fl -checkpoint ,
+or with an Inkling 2 GGUF,
+.Fl -dry-run
+is refused with an error and nothing is written.
+.It Fl -core-q8
+With an Ergo
+.Fl -checkpoint :
+store the attention, shared-expert and dense-layer projections as Q8_0 instead
+of BF16.
+.It Fl -verify Ar PACK.basalt
+Read
+.Ar PACK.basalt
+back against its source
+.Fl -gguf
+and report; writes nothing.
+.It Fl -workers Ar N
+Converter processes for a
+.Fl -checkpoint
+conversion (default 16).
+.It Fl -force
+Overwrite an existing
+.Fl -out
+file.
+.El
+.Sh THE SIZE PASS
+A conversion of a very large model can run for hours.
+The Ergo size pass works out the size of the two large sections from the
+checkpoint's plan alone,
+before any weight is read or written.
+If a section is larger than one part, the conversion stops at once and names
+the section, its size
+and the
+.Fl -max-part-gb
+value that would hold it.
+Without this check, a run could stream for hours and only then fail at that
+section.
+.Pp
+Run the size pass before any conversion that takes more than a few minutes:
+.Bd -literal -offset indent
+python3 tools/convert/convert.py --checkpoint ERGO_DIR \e
+    --out ERGO.basalt --dry-run
+.Ed
+.Pp
+Also check that the output disk has room for the whole pack: at least the
+sum of the two large section sizes the size pass prints, plus the 64 KiB
+header and
+up to 2 MiB of alignment per section.
+.Sh SHARED BUILDER STEPS
+The checkpoint converters for the model families share their common steps in
+.Pa tools/convert/pack_build.py :
+staging the pack beside its destination, writing the tokenizer sections,
+writing the expert
+payload, publishing the finished pack atomically, removing the staged file on
+any failure, and
+building the metadata's tensor table and source list.
+This is internal to the converter and adds no option.
+.Sh EXIT STATUS
+The converter exits 0 on success and with a non-zero status on an error.
+.Sh EXAMPLES
+Check an Ergo checkpoint's sizes without writing anything:
+.Bd -literal -offset indent
+python3 tools/convert/convert.py --checkpoint /models/ergo \e
+    --out /models/ergo.basalt --dry-run
+.Ed
+.Pp
+Convert an Ergo checkpoint for local use.
+The limit must hold the largest
+section, or the conversion is refused; to get one file rather than parts, it
+must also be larger than the whole pack.
+A limit equal to the largest
+section only lets the pack be written, possibly in parts.
+700 is an example only.
+A pack written with a limit above 500 is for local
+use only: Hugging Face needs every file under 500 GB:
+.Bd -literal -offset indent
+python3 tools/convert/convert.py --checkpoint /models/ergo \e
+    --out /models/ergo.basalt --max-part-gb 700
+.Ed
+.Sh SEE ALSO
+.Xr basalt 5

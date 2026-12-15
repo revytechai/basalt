@@ -1,0 +1,26 @@
+# Unreleased
+
+Changes on `main` since [0.7.3](0.7.3.md), for the next release.
+
+## Documentation
+
+- **Manual pages.** `man/basalt-convert.1` describes the converter, `tools/convert/convert.py`, with `--max-part-gb`,
+  `--dry-run` and the size pass. `man/basalt.5` describes the `.basalt` pack format, the expert cache metadata key and the
+  warm restart snapshot. CMake installs them under `CMAKE_INSTALL_MANDIR` (default `share/man`).
+- **Size check before a long conversion.** [The model file](../model-file.md#check-the-sizes-before-a-long-conversion) explains
+  the Ergo size pass, `--dry-run` and `--max-part-gb`.
+- **MoE expert block cache.** [The design note](../architecture/moe-cache.md) explains the blocks, the ranking with aging,
+  the hot, warm and cold tiers, and warm restart.
+
+## Converter
+
+- **Ergo size pass before writing.** An Ergo conversion works out the size of its `experts` and `gguf` sections before it
+  reads or writes weights, and refuses a section larger than one part of `--max-part-gb`, naming the limit that would hold
+  it. `--dry-run` with an Ergo `--checkpoint` runs only this pass ([pull request 37](https://github.com/revytechai/basalt/pull/37): the Ergo size pass).
+- **Shared builder steps.** The checkpoint converters share staging, tokenizer sections, expert writing, atomic publishing
+  and the metadata tables in `tools/convert/pack_build.py` ([pull request 39](https://github.com/revytechai/basalt/pull/39): shared builder steps).
+
+## Expert cache
+
+- **Warm restart.** The expert cache can save its state to a snapshot file and reload it hottest first on the next start. A
+  snapshot that does not match the pack is refused, and the cache starts cold ([pull request 38](https://github.com/revytechai/basalt/pull/38): warm restart).

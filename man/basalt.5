@@ -1,0 +1,154 @@
+.\" man/basalt.5 - the .basalt pack format and its metadata keys
+.Dd December 15, 2026
+.Dt BASALT 5
+.Os
+.Sh NAME
+.Nm basalt
+.Nd the .basalt model pack format
+.Sh DESCRIPTION
+A
+.Pa .basalt
+pack is one file that holds everything the
+.Nm
+engine and its server load for a model: the weights, the tokenizer and chat
+template, any drafter (a small model that guesses ahead to speed up decoding),
+the vision projector, and the model's metadata.
+A pack too large for one file comes in parts,
+.Pa NAME-01.basalt ,
+.Pa NAME-02.basalt ,
+and so on.
+.Pp
+This page describes the container briefly and then the metadata keys and side
+files of the expert cache.
+The full layout is in
+.Pa include/basalt/core/model_format.hpp ,
+and
+.Pa docs/model-file.md
+describes each model's sections.
+.Xr basalt-convert 1
+builds packs.
+.Sh CONTAINER LAYOUT
+All numbers are little-endian.
+.Bl -bullet
+.It
+A 64 KiB header starts with the magic
+.Ql BASALTMF
+and a 32-bit version.
+Every pack written now is version 3; the engine also reads version 2 packs,
+which are always one file.
+.It
+The header holds up to 511 section entries, each with a name, offset, size and
+SHA-256 hash.
+In a pack of parts, part 1 holds the whole table, and each entry also names its
+part.
+.It
+Sections follow, each starting at a multiple of 2 MiB.
+A section is never split across parts.
+.El
+.Pp
+The
+.Li meta
+section is JSON.
+Its
+.Li gguf_kv
+object holds the model's metadata keys, named as in GGUF, for example
+.Li general.architecture
+and
+.Li ergo.block_count .
+.Sh EXPERT CACHE METADATA
+A Mixture-of-Experts (MoE) model sends each token to a few of its many
+.Dq expert
+weight blocks.
+A very large MoE model does not fit in memory, so the engine keeps only some
+expert weights in memory, in a cache.
+The cache works on fixed-size
+.Em blocks
+of an expert, not whole experts, and places each block in one of three tiers:
+.Bl -tag -width Ds
+.It hot
+full precision, for the most-used blocks;
+.It warm
+a smaller, lower-precision copy;
+.It cold
+on disk, read when needed.
+.El
+.Pp
+Blocks are ranked by a use count that routing feeds, and the counts are halved
+from time to time, so a block that was hot once and went quiet ages out
+(least-frequently-used with aging).
+.Bl -tag -width Ds
+.It Li ergo.cache_block_bytes
+The cache block size in bytes, a positive integer.
+It is fixed when the pack is written and is the same on every machine; it is
+never tuned per system.
+For Ergo a block is 69,632 bytes (17 pages of 4 KiB): 16 up-projection rows or
+32 down-projection rows of MXFP4 weights, one contiguous, 4 KiB-aligned read.
+The loader refuses a pack whose value is not this build's fixed block size,
+and its message says to re-pack the experts for this block size.
+No tool writes this key yet, so a pack whose key differs cannot use the block
+cache with this build.
+A pack without the key is served by whole experts only.
+.El
+.Sh WARM RESTART SNAPSHOT
+On a clean shutdown the expert cache can save its state beside the pack, so the
+next start reloads the blocks that were in memory instead of starting empty.
+The file is little-endian:
+.Bl -tag -width Ds
+.It Header, 48 bytes
+the 8-byte magic
+.Ql ERGOSNP2 ,
+a 32-bit version (2), the 64-bit pack id, the 64-bit block size, the 64-bit
+cache clock, the 32-bit decay setting, and the 64-bit number of records.
+.It Records, 25 bytes each
+one per tracked block: the 64-bit block key, the 64-bit use count (a double),
+the 64-bit last use, and a 1-byte tier.
+Records are stored with strictly ascending keys.
+A record does not store whether the block was pinned: pins come from the
+code of the build that loads the snapshot.
+.It Trailer, 8 bytes
+the FNV-1a 64-bit checksum of everything before it.
+.El
+.Pp
+The snapshot is written to a uniquely named temporary file, synced and renamed
+over the old one, so a crash during the write leaves the previous snapshot
+whole.
+A file larger than 256 MiB is refused.
+.Pp
+On start the snapshot is refused, and the cache starts cold, when it is
+missing, truncated or damaged, has another magic or version, fails its
+checksum, or was taken on another pack, with another decay setting or with
+another block size.
+The reader returns the reason as an error message, and the caller starts the
+cache cold.
+.Pp
+The blocks to reload are listed hottest first: the blocks the code has pinned,
+then the hot
+(full-precision) blocks, then the warm (low-precision) blocks, each by use
+count and then by recency.
+Blocks on disk are not reloaded.
+.Sh 2-BIT COPY FILE
+This format is provisional: the first 2-bit format lost too much accuracy on
+real Ergo experts, and a selectable replacement is being built.
+.Pp
+The warm tier's 2-bit copies of the Ergo experts are kept in a separate file
+beside the pack, written by a copy pass that only reads the pack.
+The file starts with a 4 KiB text header whose first line is
+.Ql basalt-ergo-q2 v1 ,
+followed by
+.Li moe_layers ,
+.Li experts ,
+.Li source_bytes ,
+.Li q2_bytes ,
+.Li slot_bytes ,
+.Li slot_align
+and
+.Li cache_block_q2_bytes .
+After it come the MoE layers in order, and in each layer the experts in order,
+each in a slot aligned to 4 KiB.
+An expert's Q2 blob stores 9 bytes per 32 values: one E8M0 scale byte and 32
+two-bit codes.
+The copy is written through a
+.Pa .tmp
+file and renamed, so a failed run leaves no partial copy.
+.Sh SEE ALSO
+.Xr basalt-convert 1
