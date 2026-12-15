@@ -91,3 +91,32 @@ The NVFP4 pack: [Hy4-flash packs](model-file/hy4-flash.md#hy4-flash-nvfp4-pack).
 ## ERNIE-5.5-Flash pack
 
 [ERNIE-5.5-Flash pack](model-file/ernie55.md).
+
+## Check the sizes before a long conversion
+
+A conversion of a very large model can run for hours. Run the size check first, so a pack that cannot fit fails in seconds
+instead of after hours of streaming:
+
+```sh
+python3 tools/convert/convert.py --checkpoint ERGO_DIR --out ERGO.basalt --dry-run   # the size pass alone, writes nothing
+```
+
+- **The size pass.** With an Ergo `--checkpoint`, the converter works out the size of the two large sections, `experts` and
+  `gguf`, from the checkpoint's plan, before it reads or writes any weight. It prints each size, then whether they fit a part
+  of `--max-part-gb`. A section larger than one part is refused, and the message names the section, its size and the
+  `--max-part-gb` value that would hold it. Every real Ergo conversion runs this pass first.
+- **`--dry-run`** plans without writing the output pack. With `--gguf` (except GGUF files of [Inkling 2](model-file/inkling2.md), a model family) it prints every section's offset
+  and size. With an Ergo `--checkpoint` it runs only the size pass. With any other `--checkpoint`, or with an Inkling 2 GGUF,
+  it is refused with an error and nothing is written.
+- **`--max-part-gb N`** (default 480, in GB of 10^9 bytes) is the largest file a pack may have; see
+  [packs in parts](#packs-in-parts). A section is never split across parts. The size pass checks each section, not the pack total, so a local pack stays in one file only when the limit is also
+  larger than the whole pack; the format's offsets are 64-bit. A pack for Hugging Face needs every file under 500 GB.
+- **Disk space.** Also check that the output disk has room for the whole pack: at least the sum of the two large section sizes
+  the size pass prints, plus the 64 KiB header and up to 2 MiB of alignment per section.
+
+The checkpoint converters share their common steps in `tools/convert/pack_build.py`: staging the pack beside its destination,
+writing the tokenizer sections, writing the expert payload, publishing the finished pack atomically, and removing the staged file on
+any failure. This is internal and adds no option.
+
+Manual pages, in mdoc format in the source tree: `basalt-convert(1)` in `man/basalt-convert.1` (the converter) and
+`basalt(5)` in `man/basalt.5` (the pack format and its metadata keys). Read them with `man ./man/basalt.5`.
