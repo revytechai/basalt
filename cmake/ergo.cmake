@@ -22,6 +22,12 @@ if(BUILD_TESTING)
   target_compile_definitions(ergo_pack_test PRIVATE ERGO_TESTDATA_DIR="${CMAKE_CURRENT_LIST_DIR}/../src/models/ergo/testdata")
   basalt_cpu_test(NAME ergo_pack_test COMMAND ergo_pack_test)
   set_tests_properties(ergo_pack_test PROPERTIES TIMEOUT 30)
+  # the expert block cache: block LFU with aging, the precision tiers, pins; red cases where whole-expert LRU differs
+  add_executable(ergo_expert_cache_test src/models/ergo/expert_cache_test.cpp)
+  target_include_directories(ergo_expert_cache_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(ergo_expert_cache_test PRIVATE warnings)
+  basalt_cpu_test(NAME ergo_expert_cache_test COMMAND ergo_expert_cache_test)
+  set_tests_properties(ergo_expert_cache_test PROPERTIES TIMEOUT 30)
 endif()
 if(BASALT_CUDA)
   # the ops of src/models/ergo/ref_ops.hpp on the device (kernels/ops.cu): the RMS norm, the residual gate, the sigmoid
