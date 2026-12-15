@@ -39,7 +39,13 @@ const moe::ExpertLayout kDeepSeek{61, 257, 4, kQwenBlockBytes};
 /// The snapshot format this model writes: its own magic and version.
 const moe::SnapshotFormat kFormat{{'M', 'O', 'E', 'S', 'N', 'P', '2'}, 1};
 
-constexpr uint64_t kPack = 0xfeedfaceull;
+/// Two source-pack identities: the pack the snapshots are taken on, and other model files.
+basalt::moe::PackIdentity identity_of(uint8_t fill) {
+    basalt::moe::PackIdentity id;
+    id.fill(fill);
+    return id;
+}
+const basalt::moe::PackIdentity kPack = identity_of(0x5e), kOtherPack = identity_of(0x5f);
 
 /// A name of this run's own (two runs sharing a temp dir don't race on one file).
 std::string snap_path() {
@@ -69,7 +75,7 @@ void test_round_trip() {
     expect(moe::write_cache_snapshot(snap_path(), s, kFormat, err), "the snapshot writes: " + err);
     moe::CacheSnapshot r;
     expect(moe::read_cache_snapshot(snap_path(), {kPack, 3, kQwenBlockBytes}, kFormat, r, err), "the snapshot reads back: " + err);
-    expect(r.pack_id == kPack && r.block_bytes == kQwenBlockBytes && r.clock == s.clock && r.decay_every == 3 &&
+    expect(r.identity == kPack && r.block_bytes == kQwenBlockBytes && r.clock == s.clock && r.decay_every == 3 &&
                r.blocks.size() == s.blocks.size() &&
                std::equal(r.blocks.begin(), r.blocks.end(), s.blocks.begin(),
                           [](const moe::SnapshotBlock& x, const moe::SnapshotBlock& y) {
@@ -97,8 +103,8 @@ void test_refusals() {
     moe::CacheSnapshot out;
     out.clock = 4242;
     expect(moe::write_cache_snapshot(snap_path(), good, kFormat, err), "the snapshot writes: " + err);
-    expect(!moe::read_cache_snapshot(snap_path(), {kPack + 1, 3, kQwenBlockBytes}, kFormat, out, err) &&
-               err.find("another pack") != std::string::npos && out.clock == 4242,
+    expect(!moe::read_cache_snapshot(snap_path(), {kOtherPack, 3, kQwenBlockBytes}, kFormat, out, err) &&
+               err.find("another source identity") != std::string::npos && out.clock == 4242,
            "a snapshot of another pack is refused (err '" + err + "')");
     moe::CacheSnapshot other = good;
     other.block_bytes = 2 * kQwenBlockBytes;
@@ -154,7 +160,7 @@ void test_restore_other_layout() {
 /// caller gave none, with a message that says so (not "block size N, not 0").
 void test_no_block_size() {
     moe::CacheSnapshot s;
-    s.pack_id = kPack;
+    s.identity = kPack;
     s.decay_every = 3;
     std::string err;
     expect(!moe::write_cache_snapshot(snap_path(), s, kFormat, err) && err.find("no block size") != std::string::npos,
@@ -169,9 +175,27 @@ void test_no_block_size() {
     std::filesystem::remove(snap_path());
 }
 
+/// A format whose magic does not end in a version digit never gets older or newer, only bad magic.
+void test_magic_without_digit() {
+    std::vector<uint8_t> b(200, 0);
+    std::memcpy(b.data(), "MOESNP25", 8);
+    const std::string path = snap_path() + ".digit";
+    {
+        std::ofstream o(path, std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(b.data()), (std::streamsize) b.size());
+    }
+    moe::CacheSnapshot out;
+    std::string err;
+    expect(!moe::read_cache_snapshot(path, {kPack, 3, kQwenBlockBytes}, kFormat, out, err) &&
+               err.find("bad magic") != std::string::npos && err.find("newer") == std::string::npos,
+           "a format without a version digit says bad magic, not newer (err '" + err + "')");
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int main() {
+    test_magic_without_digit();
     test_round_trip();
     test_no_block_size();
     test_restore_other_layout();

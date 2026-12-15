@@ -4,6 +4,7 @@
 #include "basalt/platform/file.hpp"
 #include "models/ergo/pack.hpp"
 #include "models/ergo/warm_pack.hpp"
+#include "moe/pack_identity.hpp"
 #include "models/ergo/ref_ops.hpp"
 
 #include <algorithm>
@@ -127,6 +128,9 @@ std::string meta_json(const Spec& s) {
     return m + "}}";
 }
 
+/// Whether write_pack records each section's SHA-256 in the table, as the converter does (off: an old pack).
+bool g_record_digests = true;
+
 /// The .basalt container (core/model_format.hpp): a header naming each section, each section on its own alignment.
 bool write_pack(const std::string& path, const Spec& s, const std::vector<uint8_t>& experts) {
     using namespace basalt::core;
@@ -149,6 +153,10 @@ bool write_pack(const std::string& path, const Spec& s, const std::vector<uint8_
         std::strncpy(se.name, body[i].first.c_str(), sizeof(se.name) - 1);
         se.offset = at;
         se.bytes = body[i].second.size();
+        if (g_record_digests) {   // the converter records every section's SHA-256; a pack written before that has none
+            const basalt::moe::PackIdentity d = basalt::moe::sha256(body[i].second.data(), body[i].second.size());
+            std::memcpy(se.sha256, d.data(), sizeof se.sha256);
+        }
         std::memcpy(file.data() + sizeof(FileHeader) + i * sizeof(SectionEntry), &se, sizeof(se));
         file.insert(file.end(), body[i].second.begin(), body[i].second.end());
     }
@@ -574,8 +582,10 @@ void check_warm_format(const ergo::Pack& p, const std::vector<uint8_t>& experts,
     expect(!std::filesystem::exists(out + ".tmp"), "warm copy: no .tmp left after a good run");
     const std::vector<uint8_t> got = file_of(out);
     expect(got.size() == ergo::kWarmCopyHeaderBytes + (size_t) kExperts * c.slot_bytes, "warm copy: header and 4 slots (" + name + ")");
-    const std::string header = ergo::warm_copy_header(p, f);
-    const std::string text = "basalt-warm v1\nformat " + name + "\nmoe_layers 1\nexperts 4\nsource_bytes 6528\nwarm_bytes " +
+    moe::PackIdentity id{};
+    expect(ergo::source_identity(p, f, id, err), "the pack has a source identity: " + err);
+    const std::string header = ergo::warm_copy_header(p, f, id);
+    const std::string text = "basalt-warm v2\nformat " + name + "\nsource_identity " + moe::identity_hex(id) + "\nmoe_layers 1\nexperts 4\nsource_bytes 6528\nwarm_bytes " +
                              std::to_string(c.warm_bytes) + "\nup_row_bytes " + std::to_string(ur) + "\ndown_row_bytes " +
                              std::to_string(dr) + "\nslot_bytes " + std::to_string(c.slot_bytes) + "\nslot_align " + std::to_string(ergo::kWarmSlotAlign) + "\n";
     expect(got.size() >= header.size() && std::equal(header.begin(), header.end(), got.begin()) &&
@@ -610,6 +620,168 @@ void test_warm_copy_range_refusal(const Spec& s, std::vector<uint8_t> experts, c
            "warm copy: with the key set, the range refusal says to remove the key (err '" + err + "')");
 }
 
+/// The source-pack identity in the warm copy: a copy matches only the exact files it was written from.  Other
+/// weights in the same layout, a changed pack size, an older copy without an identity and a pack without recorded
+/// digests are all refused, and open_warm_tier then runs with no warm tier and says to rebuild.
+void test_warm_copy_identity(const Spec& s, const std::vector<uint8_t>& experts, const std::string& out) {
+    const moe::WarmFormat f = moe::WarmFormat::Q2aG32Fp8;
+    std::string err, why;
+    ergo::Pack p;
+    expect(open_spec(s, p, err, &experts) && ergo::write_warm_copy(p, out, f, err), "identity: the copy writes: " + err);
+    expect(ergo::warm_copy_matches(p, out, f, why), "identity: the copy matches the pack it was written from: " + why);
+    moe::PackIdentity id{};
+    const std::vector<uint8_t> written = file_of(out);
+    expect(ergo::source_identity(p, f, id, err) && written.size() > ergo::kWarmCopyHeaderBytes &&
+               std::string(written.begin(), written.begin() + (std::ptrdiff_t) ergo::kWarmCopyHeaderBytes).find("\nsource_identity " + moe::identity_hex(id) + "\n") !=
+                   std::string::npos,
+           "identity: the header carries the pack's source identity");
+    Spec keyed = s;
+    keyed.kv["moe.warm_format"] = "\"q2a-g32-fp8\"";
+    ergo::Pack kp;
+    expect(open_spec(keyed, kp, err, &experts), "identity: the keyed pack opens: " + err);
+    std::string log;
+    expect(ergo::open_warm_tier(kp, out, nullptr, log) == moe::WarmFormat::None && log.find("other model files") != std::string::npos &&
+               log.find("rebuild") != std::string::npos,
+           "identity: a pack whose metadata changed (another identity) gets no warm tier and is told to rebuild (log '" + log + "')");
+    expect(ergo::write_warm_copy(kp, out, f, err) && ergo::open_warm_tier(kp, out, nullptr, log) == f,
+           "identity: once rebuilt from this pack, the warm tier opens: " + err + log);
+    expect(log.empty(), "identity: an open after a refusal leaves log empty (log '" + log + "')");
+    std::vector<uint8_t> other = experts;   // the same layout, other weights: one code byte differs
+    other[3 * kBlob + 40] ^= 0x11;
+    ergo::Pack op;
+    expect(open_spec(keyed, op, err, &other) && !ergo::warm_copy_matches(op, out, f, why) &&
+               why.find("other model files") != std::string::npos,
+           "identity: the same layout from different weights is refused (why '" + why + "')");
+    expect(ergo::open_warm_tier(op, out, nullptr, log) == moe::WarmFormat::None, "identity: other weights run with no warm tier");
+    Spec bigger = keyed;
+    bigger.gguf_bytes += 4096;   // a changed pack size (and so a changed gguf digest)
+    ergo::Pack bp;
+    expect(open_spec(bigger, bp, err, &experts) && !ergo::warm_copy_matches(bp, out, f, why) &&
+               why.find("other model files") != std::string::npos,
+           "identity: a changed pack size is refused (why '" + why + "')");
+}
+
+/// Rewrites the version digit of the warm copy at path ("basalt-warm v<digit>") to digit.
+void set_warm_version(const std::string& path, char digit) {
+    std::vector<uint8_t> b = file_of(path);
+    b[sizeof ergo::kWarmMagicPrefix - 1] = (uint8_t) digit;
+    std::ofstream o(path, std::ios::binary | std::ios::trunc);
+    o.write(reinterpret_cast<const char*>(b.data()), (std::streamsize) b.size());
+}
+
+void test_warm_copy_foreign(const ergo::Pack& kp, const std::string& out);
+
+/// Damaged or foreign warm copies of the keyed pack: an older copy, a newer one, an incomplete header, and (through
+/// test_warm_copy_foreign) a truncated one, another format, an unrelated file and a missing one.
+void test_warm_copy_damaged(const Spec& s, const std::vector<uint8_t>& experts, const std::string& out) {
+    const moe::WarmFormat f = moe::WarmFormat::Q2aG32Fp8;
+    std::string err, why;
+    Spec keyed = s;
+    keyed.kv["moe.warm_format"] = "\"q2a-g32-fp8\"";
+    ergo::Pack kp;
+    expect(open_spec(keyed, kp, err, &experts) && ergo::write_warm_copy(kp, out, f, err), "identity: rewrite for the next cases: " + err);
+    set_warm_version(out, '1');   // "basalt-warm v1": an older copy, which has no identity line
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("older copy") != std::string::npos,
+           "identity: an older copy without a source identity is refused (why '" + why + "')");
+    expect(ergo::warm_copy_matches(kp, out, f, why) == false && ergo::write_warm_copy(kp, out, f, err) &&
+               ergo::warm_copy_matches(kp, out, f, why) && why.empty(),
+           "identity: a match after a refusal leaves why empty (why '" + why + "')");
+    set_warm_version(out, '9');   // a copy from a newer build
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("newer build") != std::string::npos &&
+               why.find("older") == std::string::npos && why.find("not a basalt warm copy") == std::string::npos,
+           "identity: a newer copy is called newer, not older or foreign (why '" + why + "')");
+    expect(why.find("rebuild the warm copy from this pack") == std::string::npos && why.find("newer build, or remove") != std::string::npos,
+           "identity: a newer copy is not told to rebuild from this older build (why '" + why + "')");
+    {
+        std::vector<uint8_t> b = file_of(out);   // version 10: a number, not a digit
+        const size_t n = sizeof ergo::kWarmMagicPrefix - 1;
+        b.insert(b.begin() + (std::ptrdiff_t) n, '1');
+        b[n + 1] = '0';
+        std::ofstream o(out, std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(b.data()), (std::streamsize) b.size());
+    }
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("version 10") != std::string::npos,
+           "identity: a v10 copy is called newer (why '" + why + "')");
+    {
+        std::ofstream o(out, std::ios::binary | std::ios::trunc);   // a 7-digit version is past the cap: not a warm copy
+        std::string h = std::string(ergo::kWarmMagicPrefix) + "1234567\n";
+        h.resize(8192, '\0');
+        o << h;
+    }
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("not a basalt warm copy") != std::string::npos,
+           "identity: a 7-digit version is not a warm copy (why '" + why + "')");
+    {
+        std::ofstream o(out, std::ios::binary | std::ios::trunc);
+        std::string h = "basalt-warm v2\nformat q2a-g32-fp8\n";
+        h.resize(8192, '\0');
+        o << h;
+    }
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("incomplete header") != std::string::npos &&
+               why.find("not a basalt warm copy") == std::string::npos &&
+               why.find("..., this pack") == std::string::npos,
+           "identity: a header cut after its format line is called incomplete (why '" + why + "')");
+    expect(ergo::write_warm_copy(kp, out, f, err), "identity: rewrite: " + err);
+    test_warm_copy_foreign(kp, out);
+}
+
+/// Truncated, another format, unrelated and missing copies of the keyed pack kp, and the rebuild advice.
+void test_warm_copy_foreign(const ergo::Pack& kp, const std::string& out) {
+    const moe::WarmFormat f = moe::WarmFormat::Q2aG32Fp8;
+    std::string err, why;
+    expect(ergo::write_warm_copy(kp, out, f, err), "identity: rewrite: " + err);
+    std::filesystem::resize_file(out, std::filesystem::file_size(out) - 4096);
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("truncated") != std::string::npos,
+           "identity: a truncated copy is refused (why '" + why + "')");
+    expect(ergo::write_warm_copy(kp, out, f, err), "identity: rewrite: " + err);
+    expect(!ergo::warm_copy_matches(kp, out, moe::WarmFormat::Q3aG32Fp8, why) && why.find("written in format q2a-g32-fp8") != std::string::npos &&
+               why.find("other model files") == std::string::npos,
+           "identity: a copy in another format from the same files says another format, not other files (why '" + why + "')");
+    {
+        std::ofstream o(out, std::ios::binary | std::ios::trunc);
+        o << std::string(8192, 'z');
+    }
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("not a basalt warm copy") != std::string::npos &&
+               why.find("older") == std::string::npos,
+           "identity: an unrelated file is not called an older copy (why '" + why + "')");
+    expect(!ergo::warm_copy_matches(kp, out + ".nope", f, why) && why.find("missing") != std::string::npos,
+           "identity: a missing copy is refused (why '" + why + "')");
+    std::string log;
+    expect(ergo::open_warm_tier(kp, out, "q9-bogus", log) == moe::WarmFormat::None && log.find("no warm tier") != std::string::npos,
+           "identity: a bad requested format gets no warm tier, with a log (log '" + log + "')");
+    expect(ergo::open_warm_tier(kp, out, "none", log) == moe::WarmFormat::None,
+           "identity: requested none gets no warm tier");
+    {
+        std::ofstream o(out, std::ios::binary | std::ios::trunc);
+        o << std::string(100, 'b');
+    }
+    expect(!ergo::warm_copy_matches(kp, out, f, why) && why.find("shorter than its header") != std::string::npos &&
+               why.find("missing") == std::string::npos,
+           "identity: a 100-byte file is shorter than its header (why '" + why + "')");
+    expect(why.find("WARM COPY in basalt(5)") != std::string::npos,
+           "identity: the rebuild advice names how (why '" + why + "')");
+}
+
+/// A pack written before digests were recorded has no identity: no warm copy, no warm tier, told to re-convert.
+void test_warm_copy_no_digests(const Spec& s, const std::vector<uint8_t>& experts, const std::string& out) {
+    const moe::WarmFormat f = moe::WarmFormat::Q2aG32Fp8;
+    std::string err, why;
+    Spec keyed = s;
+    keyed.kv["moe.warm_format"] = "\"q2a-g32-fp8\"";
+    struct NoDigests {   // a pack written before digests were recorded has no identity; restored however this ends
+        NoDigests() { g_record_digests = false; }
+        ~NoDigests() { g_record_digests = true; }
+        NoDigests(const NoDigests&) = delete;
+        NoDigests& operator=(const NoDigests&) = delete;
+    } no_digests;
+    ergo::Pack np;
+    expect(open_spec(keyed, np, err, &experts) && !ergo::write_warm_copy(np, out, f, err) &&
+               err.find("no recorded SHA-256") != std::string::npos,
+           "identity: a pack without recorded digests gets no warm copy (err '" + err + "')");
+    expect(!ergo::warm_copy_matches(np, out, f, why) && why.find("no recorded SHA-256") != std::string::npos &&
+               why.find("rebuild the warm copy") == std::string::npos && why.find("re-convert the pack") != std::string::npos,
+           "identity: and no warm tier (why '" + why + "')");
+}
+
 /// The warm copy pass on the synthetic pack, for every format; then the refusals and a damaged slot.
 void test_warm_copy() {
     const std::vector<uint8_t> blob = golden_blob();
@@ -626,6 +798,9 @@ void test_warm_copy() {
     expect(ergo::write_warm_copy(p, out, moe::WarmFormat::Q2aG32Fp8, err), "warm copy rewrites q2a-g32-fp8: " + err);
     warm_copy_refusals(s, p, experts, out, file_of(out));
     test_warm_copy_range_refusal(s, experts, out);
+    test_warm_copy_identity(s, experts, out);
+    test_warm_copy_damaged(s, experts, out);
+    test_warm_copy_no_digests(s, experts, out);
     expect(!ergo::write_warm_copy(p, out, moe::WarmFormat::None, err) && err.find("name a format") != std::string::npos &&
                err.find("none", err.find("name a format")) == std::string::npos,
            "warm copy: format none is refused, and the formats it offers leave none out (err '" + err + "')");

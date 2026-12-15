@@ -51,11 +51,17 @@ On real Ergo experts (layers 1, 32 and 63, 12 tokens), comparing each expert's o
 ## Warm restart
 
 On a clean shutdown the cache can save a snapshot of its state beside the pack: each tracked block's key, count, last use and
-tier (not whether it was pinned; pins come from the code), the cache clock (the step counter the aging uses) and decay setting, the pack's id and the block size. The file format (magic `ERGOSNP2`) is described in the manual page `basalt(5)`, file `man/basalt.5`. It is written to a temporary file and renamed into place, so a crash leaves the previous
+tier (not whether it was pinned; pins come from the code), the cache clock (the step counter the aging uses) and decay setting, the source-pack identity and the block size. The file format (magic `ERGOSNP3`) is described in the manual page `basalt(5)`, file `man/basalt.5`. It is written to a temporary file and renamed into place, so a crash leaves the previous
 snapshot whole.
 
 On the next start, a snapshot that matches the pack restores the counts and lists the blocks to reload hottest first: the blocks the code has pinned, then hot blocks, then warm blocks, each by count and then by recency. A snapshot that is missing, damaged, or taken on
-another pack, decay setting or block size is refused with a reason, and the cache starts cold.
+another pack, decay setting or block size is refused with a reason, and the cache starts cold. A snapshot with no identity (an older `ERGOSNP2` file) is always refused.
+
+## Source-pack identity
+
+A warm copy and a snapshot are only good for the exact model files they were made from: an updated model can keep every name and shape and change every weight. Both carry the source-pack identity from `src/moe/pack_identity.hpp` (any model): a SHA-256 over the pack's sections sorted by name, each name with the SHA-256 the section table records, plus the size of all the pack's files, the cache block size and the warm format. A pack name or id alone is not enough. The digests are already in the table, so the identity reads no weights; it is only as true as the table, which the converter writes from the bytes it writes (a pack edited in place without its table is not caught: re-convert instead). `pack_identity_of` (`src/moe/pack_identity_file.hpp`) builds it from an open pack. A pack with no recorded digest for a section has no identity, so nothing is warmed from it.
+
+The loading rule is `open_warm_tier` (the engine does not serve Ergo yet, so no startup calls it today); it uses the warm copy only when its header, identity included, is the one this pack would get and its size adds up; otherwise it runs with no warm tier and logs why, saying the copy must be rebuilt. A snapshot whose identity differs starts the cache cold, with the reason logged. The snapshot is bound to the warm format and block size on purpose (one identity for both files): changing `moe.warm_format` changes the hit pattern the snapshot recorded, so the next start is cold once. The writer never writes a snapshot without an identity. A snapshot or warm copy from a newer build is refused with a "newer build" reason (and the warm copy is not to be rebuilt from the older build), an older one with an "older" reason.
 
 ## Measuring
 

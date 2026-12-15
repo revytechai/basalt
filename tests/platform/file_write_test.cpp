@@ -39,6 +39,13 @@ const basalt::platform::DirFile* find(const std::vector<basalt::platform::DirFil
         if (f.name == name) return &f;
     return nullptr;
 }
+/// fd_size gives the size of the file open on fd, and refuses a bad descriptor.
+void check_fd_size(int fd, uint64_t want) {
+    uint64_t size = 0;
+    check(basalt::platform::fd_size(fd, size) && size == want, "fd_size gives the open file's size");
+    check(!basalt::platform::fd_size(-1, size), "fd_size refuses a bad descriptor");
+}
+
 }  // namespace
 
 int main() {
@@ -73,6 +80,7 @@ int main() {
     std::vector<uint8_t> back(data.size());
     fd = open_fd_utf8(a);
     check(fd >= 0 && pread_all(fd, back.data(), back.size(), 0) && back == data, "they read back the same");
+    check_fd_size(fd, data.size());
     {
         // concurrent positional reads across threads, EOF short-read, and non-overlapped file_fd(FILE*) fallback
         std::atomic<bool> ok{true};

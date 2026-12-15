@@ -11,6 +11,7 @@
 #pragma once
 
 #include "moe/block_cache.hpp"
+#include "moe/pack_identity.hpp"
 
 #include "basalt/platform/file.hpp"
 
@@ -43,7 +44,7 @@ struct SnapshotFormat {
 inline constexpr uint64_t kMaxSnapshotBytes = 256ull << 20;
 
 struct CacheSnapshot {
-    uint64_t pack_id = 0;                    // the pack it was taken on (a hash of its metadata and experts section)
+    PackIdentity identity{};                 // the source-pack identity it was taken on (pack_identity.hpp)
     uint64_t block_bytes = 0;                // the fixed block size it was taken with (the model's)
     uint64_t clock = 0;                      // the cache clock: the aging state
     uint32_t decay_every = 0;                // the decay setting it aged under (the clock only means something there)
@@ -53,7 +54,7 @@ struct CacheSnapshot {
 /// What a snapshot must have been taken under to be used: this pack, this cache's decay setting and the block size
 /// it was taken with.  A block size of 0 is no block size: the model's own layer fills in its own.
 struct SnapshotMatch {
-    uint64_t pack_id = 0;
+    PackIdentity identity{};
     uint32_t decay_every = 0;
     uint64_t block_bytes = 0;
 };
@@ -81,9 +82,9 @@ bool take(const std::vector<uint8_t>& in, size_t& at, T& v) {
     return true;
 }
 
-/// Bytes of the header (magic, version, pack id, block bytes, clock, decay, count) and of one block record, from the
+/// Bytes of the header (magic, version, source-pack identity, block bytes, clock, decay, count) and of one block record, from the
 /// field types the writer puts and the reader takes.
-inline constexpr size_t kSnapHeaderBytes = SnapshotFormat::kMagicBytes + sizeof(uint32_t) + sizeof CacheSnapshot::pack_id +
+inline constexpr size_t kSnapHeaderBytes = SnapshotFormat::kMagicBytes + sizeof(uint32_t) + sizeof CacheSnapshot::identity +
                                            sizeof CacheSnapshot::block_bytes + sizeof CacheSnapshot::clock +
                                            sizeof CacheSnapshot::decay_every + sizeof(uint64_t);
 inline constexpr size_t kSnapSumBytes = sizeof(uint64_t);   // the FNV-1a64 trailer
@@ -108,7 +109,7 @@ inline void check_snapshot_block_arity() {
 inline std::vector<uint8_t> encode(const CacheSnapshot& snap, const SnapshotFormat& fmt) {
     std::vector<uint8_t> b(fmt.magic, fmt.magic + SnapshotFormat::kMagicBytes);
     put(b, fmt.version);
-    put(b, snap.pack_id);
+    put(b, snap.identity);
     put(b, snap.block_bytes);
     put(b, snap.clock);
     put(b, snap.decay_every);
@@ -121,6 +122,30 @@ inline std::vector<uint8_t> encode(const CacheSnapshot& snap, const SnapshotForm
     }
     put(b, fnv1a64(b.data(), b.size()));
     return b;
+}
+
+/// True when b starts with fmt's magic.  A file whose magic differs only in its last byte, the version digit, is
+/// another version of this model's snapshot: a lower digit is older (no source-pack identity, never used), a higher
+/// one was written by a newer build.  Checked before the size, so an older, shorter file gets that reason and not
+/// "truncated"; a file shorter than the magic is truncated.
+inline bool check_magic(const std::vector<uint8_t>& b, const SnapshotFormat& fmt, std::string& err) {
+    constexpr size_t n = SnapshotFormat::kMagicBytes;
+    if (b.size() < n) {
+        err = "cache snapshot: truncated";
+        return false;
+    }
+    if (std::memcmp(b.data(), fmt.magic, n) == 0) return true;
+    const char v = (char) b[n - 1], mine = fmt.magic[n - 1];
+    // only a format whose magic ends in a version digit (Ergo's ERGOSNP3; versions stop at 9, then the magic changes)
+    // gets older or newer; any other is bad magic
+    const bool digit = mine >= '0' && mine <= '9' && v >= '0' && v <= '9';
+    if (digit && std::memcmp(b.data(), fmt.magic, n - 1) == 0 && v < mine)
+        err = "cache snapshot: an older snapshot (it carries no source-pack identity and is never used); starting cold";
+    else if (digit && std::memcmp(b.data(), fmt.magic, n - 1) == 0)
+        err = "cache snapshot: written by a newer build (version " + std::string(1, v) + "); starting cold";
+    else
+        err = "cache snapshot: not this model's snapshot (bad magic); starting cold";
+    return false;
 }
 
 /// The whole file at path when it is a regular file of at most kMaxSnapshotBytes; false with err otherwise.  The
@@ -205,6 +230,11 @@ inline bool write_cache_snapshot(const std::string& path, const CacheSnapshot& s
         err = "cache snapshot: internal error, the snapshot has no block size; not written, the old snapshot is kept";
         return false;
     }
+    if (is_unset(snap.identity)) {   // a reader always refuses it, so it is never written
+        err = "cache snapshot: this pack has no recorded section digests, so no snapshot is written and warm restart stays "
+              "off; re-convert the pack";
+        return false;
+    }
     const std::vector<uint8_t> b = detail::encode(snap, fmt);
     detail::sweep_temps(path);
     std::random_device rd;
@@ -236,14 +266,15 @@ inline bool read_cache_snapshot(const std::string& path, const SnapshotMatch& wa
         err = "cache snapshot: internal error, caller gave no block size; starting cold";
         return false;
     }
-    std::vector<uint8_t> b;
-    if (!detail::read_bounded(path, b, err)) return false;
-    if (b.size() < detail::kSnapHeaderBytes + detail::kSnapSumBytes) {
-        err = "cache snapshot: truncated";
+    if (is_unset(want.identity)) {
+        err = "cache snapshot: this pack has no source identity (no recorded section digests); starting cold; re-convert the pack to enable warm restart";
         return false;
     }
-    if (std::memcmp(b.data(), fmt.magic, SnapshotFormat::kMagicBytes) != 0) {
-        err = "cache snapshot: bad magic";
+    std::vector<uint8_t> b;
+    if (!detail::read_bounded(path, b, err)) return false;
+    if (!detail::check_magic(b, fmt, err)) return false;
+    if (b.size() < detail::kSnapHeaderBytes + detail::kSnapSumBytes) {
+        err = "cache snapshot: truncated";
         return false;
     }
     uint64_t sum = 0;
@@ -257,17 +288,23 @@ inline bool read_cache_snapshot(const std::string& path, const SnapshotMatch& wa
     uint32_t version = 0;
     uint64_t n = 0;
     detail::take(b, at, version);
-    detail::take(b, at, s.pack_id);
+    detail::take(b, at, s.identity);
     detail::take(b, at, s.block_bytes);
     detail::take(b, at, s.clock);
     detail::take(b, at, s.decay_every);
     detail::take(b, at, n);
     if (version != fmt.version) {
-        err = "cache snapshot: version " + std::to_string(version);
+        err = "cache snapshot: version " + std::to_string(version) + (version < fmt.version ? ", an older snapshot" : ", written by a newer build") +
+              " (this build reads " + std::to_string(fmt.version) + "); starting cold";
         return false;
     }
-    if (s.pack_id != want.pack_id) {
-        err = "cache snapshot: taken on another pack";
+    if (is_unset(s.identity)) {
+        err = "cache snapshot: no source-pack identity in the file; starting cold";
+        return false;
+    }
+    if (s.identity != want.identity) {
+        err = "cache snapshot: the pack files, block size or warm format changed since it was taken (another source "
+              "identity); starting cold; the next clean shutdown writes a new snapshot";
         return false;
     }
     if (s.decay_every != want.decay_every) {
@@ -308,11 +345,11 @@ inline std::vector<uint64_t> preload_order(const BlockLfu& cache) {
     return keys;
 }
 
-/// The snapshot of cache taken on pack pack_id with blocks of block_bytes: what a clean shutdown writes.  The clock
+/// The snapshot of cache taken on the pack with source identity identity, with blocks of block_bytes: what a clean shutdown writes.  The clock
 /// and the decay setting come from the cache itself, so they cannot disagree.
-inline CacheSnapshot take_snapshot(const BlockLfu& cache, uint64_t pack_id, uint64_t block_bytes) {
+inline CacheSnapshot take_snapshot(const BlockLfu& cache, const PackIdentity& identity, uint64_t block_bytes) {
     CacheSnapshot s;
-    s.pack_id = pack_id;
+    s.identity = identity;
     s.block_bytes = block_bytes;
     s.clock = cache.clock();
     s.decay_every = cache.decay_every();
@@ -321,15 +358,15 @@ inline CacheSnapshot take_snapshot(const BlockLfu& cache, uint64_t pack_id, uint
 }
 
 /// The warm-restart entry point a startup calls after pinning its core blocks: reads the snapshot at path taken on
-/// pack pack_id under this cache's decay setting and block_bytes, imports it into cache and sets reload to the blocks
+/// the pack with source identity identity under this cache's decay setting and block_bytes, imports it into cache and sets reload to the blocks
 /// to load, hottest first (preload_order).  False with err when there is no usable snapshot: cache untouched (it
 /// starts cold) and reload empty.
-inline bool restore_cache_snapshot(const std::string& path, uint64_t pack_id, BlockLfu& cache,
+inline bool restore_cache_snapshot(const std::string& path, const PackIdentity& identity, BlockLfu& cache,
                                    std::vector<uint64_t>& reload, const SnapshotFormat& fmt, uint64_t block_bytes,
                                    std::string& err) {
     reload.clear();
     CacheSnapshot snap;
-    if (!read_cache_snapshot(path, {pack_id, cache.decay_every(), block_bytes}, fmt, snap, err)) return false;
+    if (!read_cache_snapshot(path, {identity, cache.decay_every(), block_bytes}, fmt, snap, err)) return false;
     const auto outside = std::count_if(snap.blocks.begin(), snap.blocks.end(),
                                        [&cache](const SnapshotBlock& b) { return !cache.holds(b.key); });
     if (outside) {   // taken under another expert layout: none of it is trusted, the cache starts cold

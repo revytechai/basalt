@@ -8,6 +8,7 @@
 
 #include "models/ergo/pack.hpp"
 #include "models/ergo/ref_ops.hpp"
+#include "moe/pack_identity.hpp"
 #include "moe/warm_format.hpp"
 
 #include <cstdint>
@@ -16,6 +17,10 @@
 namespace basalt::models::ergo {
 
 inline constexpr uint64_t kWarmCopyHeaderBytes = 4096;
+/// The first line of a warm copy: kWarmMagicPrefix, the decimal version kWarmVersion, a newline.  Another number is
+/// another version of the warm copy (lower: older, with no source identity; higher: written by a newer build).
+inline constexpr char kWarmMagicPrefix[] = "basalt-warm v";
+inline constexpr unsigned kWarmVersion = 2;
 /// Every slot starts on this boundary (the page size, so a slot reads aligned); the header records it.
 inline constexpr uint64_t kWarmSlotAlign = 4096;
 /// warm_copy_offset's answer for a layer that is not an MoE layer of the pack, an expert out of range or no layout.
@@ -35,9 +40,26 @@ WarmCopyLayout warm_copy_layout(const HParams& hp, moe::WarmFormat f);
 /// e is not one of its experts, or there is no layout.
 uint64_t warm_copy_offset(const Pack& p, moe::WarmFormat f, int64_t l, int64_t e);
 
-/// The header text the copy starts with (zero-padded to kWarmCopyHeaderBytes): magic, format name, MoE layers,
+/// The source-pack identity (src/moe/pack_identity.hpp) of p used with warm format f and this model's cache block
+/// size: what the warm copy's header and the warm-restart snapshot carry.  False with err when p records no digest
+/// for a section (such a pack is never warmed from).
+bool source_identity(const Pack& p, moe::WarmFormat f, moe::PackIdentity& out, std::string& err);
+
+/// True when the warm copy at path was written from exactly p's files in format f: its header (with the source
+/// identity) is the one write_warm_copy would write for p and its size is the header plus every slot.  False with
+/// why naming the cause (missing, short, an older copy, built from other model files, another format or layout) and
+/// saying the copy must be rebuilt; the caller then runs with no warm tier.
+bool warm_copy_matches(const Pack& p, const std::string& path, moe::WarmFormat f, std::string& why);
+
+/// The warm tier to run with: the format resolve_warm_format gives for p and requested, when the warm copy at path
+/// matches p (warm_copy_matches); otherwise None, with log saying why and that the copy must be rebuilt.  Never
+/// uses a copy that does not match.
+moe::WarmFormat open_warm_tier(const Pack& p, const std::string& path, const char* requested, std::string& log);
+
+/// The header text the copy starts with (zero-padded to kWarmCopyHeaderBytes): magic, format name, the source
+/// identity, MoE layers,
 /// experts and the layout's sizes.  Empty when there is no layout.
-std::string warm_copy_header(const Pack& p, moe::WarmFormat f);
+std::string warm_copy_header(const Pack& p, moe::WarmFormat f, const moe::PackIdentity& id);
 
 /// True when every expert row (hidden and expert_ff wide) is whole 32-value groups, as the warm formats need.
 bool rows_whole_groups(const HParams& hp);

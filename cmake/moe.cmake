@@ -15,3 +15,13 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME moe_cache_snapshot_test COMMAND moe_cache_snapshot_test)
   set_tests_properties(moe_cache_snapshot_test PROPERTIES TIMEOUT 30)
 endif()
+
+# the source-pack identity (sha256 of the sorted section digests, pack size, block size, warm format) that the warm
+# copy and the warm-restart snapshot carry, so neither is ever used with other model files
+if(BUILD_TESTING)
+  add_executable(moe_pack_identity_test src/moe/pack_identity_test.cpp)
+  target_include_directories(moe_pack_identity_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_link_libraries(moe_pack_identity_test PRIVATE warnings)
+  basalt_cpu_test(NAME moe_pack_identity_test COMMAND moe_pack_identity_test)
+  set_tests_properties(moe_pack_identity_test PROPERTIES TIMEOUT 60)
+endif()

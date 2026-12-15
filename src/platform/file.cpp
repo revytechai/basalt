@@ -231,6 +231,18 @@ bool file_size(const std::string& path, uint64_t& out) {
     return true;
 }
 
+bool fd_size(int fd, uint64_t& out) {
+    if (fd < 0) return false;
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) return false;
+    out = (uint64_t) sz.QuadPart;
+    return true;
+}
+
 int fseek64(std::FILE* f, int64_t off, int whence) {
     return _fseeki64(f, (long long) off, whence);
 }
@@ -372,6 +384,13 @@ int64_t pread(int fd, void* dst, size_t n, uint64_t off) {
 bool file_size(const std::string& path, uint64_t& out) {
     struct stat st{};
     if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
+    out = (uint64_t) st.st_size;
+    return true;
+}
+
+bool fd_size(int fd, uint64_t& out) {
+    struct stat st{};
+    if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
     out = (uint64_t) st.st_size;
     return true;
 }
