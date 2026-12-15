@@ -312,4 +312,8 @@ inline int64_t decode_workspace_floats(const ModelDevice& m) {
 /// outputs as undefined.
 cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceSpan workspace, MoePicks picks,
                                float* logits, int32_t* pick, cudaStream_t stream);
+/// q2.hpp's q2_dequant_row on the device: n values (a whole number of 32-value Q2 blocks, 9 bytes each) of q2 into
+/// out, level * 2^(s - 127) exactly as the CPU reference.  A null pointer, an n that is not positive or not whole
+/// blocks, or an n past INT_MAX launches nothing and returns cudaErrorInvalidValue.
+cudaError_t q2_dequant_launch(const uint8_t* q2, int64_t n, float* out, cudaStream_t stream);
 }  // namespace basalt::models::ergo

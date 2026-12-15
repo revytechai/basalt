@@ -4,6 +4,7 @@
 #include "models/ergo/kernels/ops.cuh"
 
 #include "models/ergo/ref_ops.hpp"
+#include "models/ergo/q2.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
@@ -691,5 +692,27 @@ cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceS
     }
     if (cudaError_t r = lm_head_launch(m.head, h, logits, rest, stream); r != cudaSuccess) return r;
     return argmax_launch(logits, m.vocab, pick, stream);
+}
+namespace {
+
+/// One thread per value: the code of value j of its 32-value block sits in byte 1 + j / 4 at bit 2 (j % 4); the
+/// level times 2^(s - 127) is exact in float, as in q2_dequant_row.
+__global__ void __launch_bounds__(kThreads) q2_dequant_kernel(const uint8_t* __restrict__ q2, int n,
+                                                              float* __restrict__ out) {
+    const int i = (int) blockIdx.x * kThreads + (int) threadIdx.x;
+    if (i >= n) return;
+    const uint8_t* blk = q2 + (size_t) (i / kBlock) * (size_t) kQ2BlockBytes;
+    const int j = i % kBlock;
+    const unsigned c = (blk[1 + j / 4] >> (2 * (j % 4))) & 3u;
+    out[i] = ldexpf((float) c - 1.5f, (int) blk[0] - 127);
+}
+
+}  // namespace
+
+cudaError_t q2_dequant_launch(const uint8_t* q2, int64_t n, float* out, cudaStream_t stream) {
+    // n <= INT_MAX - kThreads keeps blockIdx.x * kThreads + threadIdx.x, the kernel's int index, from overflowing
+    if (!q2 || !out || n <= 0 || n % kBlock != 0 || n > INT_MAX - kThreads) return cudaErrorInvalidValue;
+    q2_dequant_kernel<<<(unsigned) ((n + kThreads - 1) / kThreads), kThreads, 0, stream>>>(q2, (int) n, out);
+    return cudaGetLastError();
 }
 }  // namespace basalt::models::ergo
