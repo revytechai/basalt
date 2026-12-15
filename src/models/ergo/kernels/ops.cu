@@ -186,33 +186,63 @@ __device__ __forceinline__ float mxfp4_row_dot(const uint8_t* row, int cols, con
     return warp_sum(acc);
 }
 
+// One Q2 row (q2.hpp's q2_dequant_row) of cols values dotted with xs, a warp at a time as mxfp4_row_dot: the
+// code of value j of a block sits in byte 1 + j / 4 at bit 2 (j % 4), its value (c - 1.5) * 2^(s - 127) exact.
+__device__ __forceinline__ float q2_row_dot(const uint8_t* row, int cols, const float* xs, int lane) {
+    float acc = 0.0f;
+    for (int c = lane; c < cols; c += 32) {
+        const uint8_t* blk = row + (size_t) (c / kBlock) * (size_t) kQ2BlockBytes;
+        const int j = c % kBlock;
+        const unsigned code = (blk[1 + j / 4] >> (2 * (j % 4))) & 3u;
+        const float v = ldexpf((float) code - 1.5f, (int) blk[0] - 127);
+        acc = __fadd_rn(acc, __fmul_rn(v, xs[c]));
+    }
+    return warp_sum(acc);
+}
+
+/// The expert kernels' row formats: bytes per 32-value block and the warp's row dot product.
+struct Mxfp4Rows {
+    static constexpr int kBytes = kBlockBytes;
+    __device__ static float dot(const uint8_t* row, int cols, const float* xs, int lane) {
+        return mxfp4_row_dot(row, cols, xs, lane);
+    }
+};
+struct Q2Rows {
+    static constexpr int kBytes = kQ2BlockBytes;
+    __device__ static float dot(const uint8_t* row, int cols, const float* xs, int lane) {
+        return q2_row_dot(row, cols, xs, lane);
+    }
+};
+
 /// ref::expert_forward's up half: y[i] = relu^2(bf16(up_row_i . x)), a warp per up row with x in shared memory.
-__global__ void __launch_bounds__(kThreads) mxfp4_expert_up_kernel(const uint8_t* __restrict__ blob, int hidden,
-                                                                  int ff, const float* __restrict__ x,
-                                                                  float* __restrict__ y) {
+template <class Rows>
+__global__ void __launch_bounds__(kThreads) expert_up_kernel(const uint8_t* __restrict__ blob, int hidden,
+                                                            int ff, const float* __restrict__ x,
+                                                            float* __restrict__ y) {
     extern __shared__ float xs[];
     const int tid = threadIdx.x;
     for (int c = tid; c < hidden; c += kThreads) xs[c] = x[c];
     __syncthreads();
     const int row = blockIdx.x * kWarps + (tid >> 5);
     if (row >= ff) return;
-    const uint8_t* up = blob + (size_t) row * (size_t) ((hidden / kBlock) * kBlockBytes);
-    const float v = relu_nan(bf16_round(mxfp4_row_dot(up, hidden, xs, tid & 31)));
+    const uint8_t* up = blob + (size_t) row * (size_t) ((hidden / kBlock) * Rows::kBytes);
+    const float v = relu_nan(bf16_round(Rows::dot(up, hidden, xs, tid & 31)));
     if ((tid & 31) == 0) y[row] = bf16_round(__fmul_rn(v, v));
 }
 
 /// ref::expert_forward's down half: z[j] = bf16(down_row_j . y), a warp per down row with y in shared memory.
-__global__ void __launch_bounds__(kThreads) mxfp4_expert_down_kernel(const uint8_t* __restrict__ down, int ff,
-                                                                    int hidden, const float* __restrict__ y,
-                                                                    float* __restrict__ z) {
+template <class Rows>
+__global__ void __launch_bounds__(kThreads) expert_down_kernel(const uint8_t* __restrict__ down, int ff,
+                                                              int hidden, const float* __restrict__ y,
+                                                              float* __restrict__ z) {
     extern __shared__ float ys[];
     const int tid = threadIdx.x;
     for (int c = tid; c < ff; c += kThreads) ys[c] = y[c];
     __syncthreads();
     const int row = blockIdx.x * kWarps + (tid >> 5);
     if (row >= hidden) return;
-    const uint8_t* dn = down + (size_t) row * (size_t) ((ff / kBlock) * kBlockBytes);
-    const float acc = mxfp4_row_dot(dn, ff, ys, tid & 31);   // the whole warp: the reduction shuffles across it
+    const uint8_t* dn = down + (size_t) row * (size_t) ((ff / kBlock) * Rows::kBytes);
+    const float acc = Rows::dot(dn, ff, ys, tid & 31);   // the whole warp: the reduction shuffles across it
     if ((tid & 31) == 0) z[row] = bf16_round(acc);
 }
 
@@ -346,25 +376,41 @@ cudaError_t router_topk_launch(const float* logits, const float* bias, int n_tok
     return cudaGetLastError();
 }
 
-cudaError_t mxfp4_expert_up_launch(const uint8_t* blob, int hidden, int ff, const float* x, float* y,
-                                   cudaStream_t stream) {
+namespace {
+
+template <class Rows>
+cudaError_t expert_up_rows_launch(const uint8_t* blob, int hidden, int ff, const float* x, float* y,
+                                  cudaStream_t stream) {
     if (!blob || !x || !y || ff <= 0 || hidden <= 0 || hidden % kBlock != 0 || hidden > kMaxSharedFloats)
         return cudaErrorInvalidValue;
     const size_t smem = (size_t) hidden * sizeof(float);
-    mxfp4_expert_up_kernel<<<(unsigned) ((ff + kWarps - 1) / kWarps), kThreads, smem, stream>>>(blob, hidden, ff, x, y);
+    expert_up_kernel<Rows><<<(unsigned) ((ff + kWarps - 1) / kWarps), kThreads, smem, stream>>>(blob, hidden, ff, x, y);
     return cudaGetLastError();
+}
+
+template <class Rows>
+cudaError_t expert_down_rows_launch(const uint8_t* blob, int hidden, int ff, const float* y, float* z,
+                                    cudaStream_t stream) {
+    if (!blob || !y || !z || ff <= 0 || hidden <= 0 || hidden % kBlock != 0 || ff % kBlock != 0 ||
+        ff > kMaxSharedFloats)
+        return cudaErrorInvalidValue;
+    const uint8_t* down = blob + (size_t) ff * (size_t) ((hidden / kBlock) * Rows::kBytes);   // the down rows follow the ff up rows
+    const size_t smem = (size_t) ff * sizeof(float);
+    expert_down_kernel<Rows><<<(unsigned) ((hidden + kWarps - 1) / kWarps), kThreads, smem, stream>>>(down, ff, hidden,
+                                                                                                       y, z);
+    return cudaGetLastError();
+}
+
+}  // namespace
+
+cudaError_t mxfp4_expert_up_launch(const uint8_t* blob, int hidden, int ff, const float* x, float* y,
+                                   cudaStream_t stream) {
+    return expert_up_rows_launch<Mxfp4Rows>(blob, hidden, ff, x, y, stream);
 }
 
 cudaError_t mxfp4_expert_down_launch(const uint8_t* blob, int hidden, int ff, const float* y, float* z,
                                      cudaStream_t stream) {
-    if (!blob || !y || !z || ff <= 0 || hidden <= 0 || hidden % kBlock != 0 || ff % kBlock != 0 ||
-        ff > kMaxSharedFloats)
-        return cudaErrorInvalidValue;
-    const uint8_t* down = blob + (size_t) ff * (size_t) ((hidden / kBlock) * kBlockBytes);   // the down rows follow the ff up rows
-    const size_t smem = (size_t) ff * sizeof(float);
-    mxfp4_expert_down_kernel<<<(unsigned) ((hidden + kWarps - 1) / kWarps), kThreads, smem, stream>>>(down, ff, hidden,
-                                                                                                       y, z);
-    return cudaGetLastError();
+    return expert_down_rows_launch<Mxfp4Rows>(blob, hidden, ff, y, z, stream);
 }
 
 cudaError_t bf16_round_launch(float* v, int64_t n, cudaStream_t stream) {
@@ -373,18 +419,33 @@ cudaError_t bf16_round_launch(float* v, int64_t n, cudaStream_t stream) {
     return cudaGetLastError();
 }
 
-cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
-                                  float eps, float* out, float* workspace, cudaStream_t stream) {
+namespace {
+
+template <class Rows>
+cudaError_t expert_forward_rows_launch(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
+                                       float eps, float* out, float* workspace, cudaStream_t stream) {
     // every refusal before the first launch, so a bad geometry queues nothing
     if (!blob || !x || !out_norm || !out || !workspace || hidden <= 0 || ff <= 0 || hidden % kBlock != 0 ||
         ff % kBlock != 0 || hidden > kMaxSharedFloats || ff > kMaxSharedFloats)
         return cudaErrorInvalidValue;
     float* const y = workspace;       // [ff]
     float* const z = workspace + ff;  // [hidden]
-    if (const cudaError_t e = mxfp4_expert_up_launch(blob, hidden, ff, x, y, stream); e != cudaSuccess) return e;
-    if (const cudaError_t e = mxfp4_expert_down_launch(blob, hidden, ff, y, z, stream); e != cudaSuccess) return e;
+    if (const cudaError_t e = expert_up_rows_launch<Rows>(blob, hidden, ff, x, y, stream); e != cudaSuccess) return e;
+    if (const cudaError_t e = expert_down_rows_launch<Rows>(blob, hidden, ff, y, z, stream); e != cudaSuccess) return e;
     if (const cudaError_t e = rms_norm_launch(z, out_norm, 1, hidden, eps, out, stream); e != cudaSuccess) return e;
     return bf16_round_launch(out, hidden, stream);
+}
+
+}  // namespace
+
+cudaError_t expert_forward_launch(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
+                                  float eps, float* out, float* workspace, cudaStream_t stream) {
+    return expert_forward_rows_launch<Mxfp4Rows>(blob, hidden, ff, x, out_norm, eps, out, workspace, stream);
+}
+
+cudaError_t q2_expert_forward_launch(const uint8_t* q2_blob, int hidden, int ff, const float* x, const float* out_norm,
+                                     float eps, float* out, float* workspace, cudaStream_t stream) {
+    return expert_forward_rows_launch<Q2Rows>(q2_blob, hidden, ff, x, out_norm, eps, out, workspace, stream);
 }
 
 namespace {

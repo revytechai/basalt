@@ -1,6 +1,7 @@
 // src/models/ergo/q2_test.cpp - Amazon Ergo (2823): the 2-bit warm tier on synthetic MXFP4 blocks: the block-aligned
 // layout, the half-step round-trip bound, the nearest level, the code order, and the refusals.
 #include "models/ergo/q2.hpp"
+#include "models/ergo/q2_fixtures.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -138,6 +139,57 @@ void test_refusals() {
            "and comes back within 2^-127 of zero");
 }
 
+/// An MXFP4 expert whose every value is already a Q2 level (codes +-0.5 and +-1.5 only, so each block's step is its
+/// scale) converts losslessly, so the 2-bit expert must give ref::expert_forward's output bit for bit.
+void test_lossless_expert() {
+    constexpr int kHidden = 64, kFf = 96;
+    const size_t blocks = (size_t) (kFf * kHidden + kHidden * kFf) / ref::kBlock;
+    std::mt19937 rng(11u);
+    const std::vector<uint8_t> mx = ergo::fixtures::lossless_mx_expert(blocks, 11u);
+    expect(ergo::fixtures::lossless_round_trips(mx), "the lossless fixture round-trips every block exactly");
+    std::vector<uint8_t> q2(blocks * (size_t) ergo::kQ2BlockBytes);
+    expect(ergo::mxfp4_to_q2(mx.data(), blocks, q2.data()), "lossless expert converts");
+    std::vector<float> x((size_t) kHidden), norm((size_t) kHidden), want((size_t) kHidden), got((size_t) kHidden, -9.0f);
+    std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
+    for (float& v : x) v = dist(rng);
+    for (float& v : norm) v = dist(rng);
+    ref::expert_forward(mx.data(), kHidden, kFf, x.data(), norm.data(), 1e-6, want.data());
+    ergo::q2_expert_forward(q2.data(), kHidden, kFf, x.data(), norm.data(), 1e-6, got.data());
+    expect(got == want, "a lossless 2-bit expert gives the MXFP4 expert's output bit for bit");
+}
+
+/// What the 2-bit copy costs one expert on random MXFP4 weights (every code, scales 110..130): the output's relative
+/// L2 change and cosine against the MXFP4 expert, printed.  The seeds are fixed, so the measured 0.514 and 0.868 are
+/// deterministic; the floors (rel < 0.57, cosine > 0.83, about 10% from the measured values) guard the quantiser's
+/// rounding (layout bugs already fail test_lossless_expert, which is exact).  Real experts
+/// are measured on the converted pack.
+void test_q2_expert_cost() {
+    constexpr int kHidden = 256, kFf = 512;
+    const size_t blocks = (size_t) (2 * kFf * kHidden) / ref::kBlock;
+    const std::vector<uint8_t> mx = random_blocks(blocks, 110, 130, 13u);
+    std::vector<uint8_t> q2(blocks * (size_t) ergo::kQ2BlockBytes);
+    expect(ergo::mxfp4_to_q2(mx.data(), blocks, q2.data()), "random expert converts");
+    std::mt19937 rng(17u);
+    std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
+    std::vector<float> x((size_t) kHidden), norm((size_t) kHidden, 1.0f), a((size_t) kHidden), b((size_t) kHidden);
+    for (float& v : x) v = dist(rng);
+    ref::expert_forward(mx.data(), kHidden, kFf, x.data(), norm.data(), 1e-6, a.data());
+    ergo::q2_expert_forward(q2.data(), kHidden, kFf, x.data(), norm.data(), 1e-6, b.data());
+    double dd = 0.0, aa = 0.0, bb = 0.0, ab = 0.0;
+    for (int i = 0; i < kHidden; ++i) {
+        dd += ((double) a[i] - b[i]) * ((double) a[i] - b[i]);
+        aa += (double) a[i] * a[i];
+        bb += (double) b[i] * b[i];
+        ab += (double) a[i] * b[i];
+    }
+    const double rel = std::sqrt(dd / aa), cosine = ab / std::sqrt(aa * bb);
+    expect(std::isfinite(rel) && rel > 0.0 && rel < 0.57 && cosine > 0.83,
+           "the 2-bit expert's change is measurable and inside its floors (rel " + std::to_string(rel) + ", cosine " +
+               std::to_string(cosine) + ")");
+    std::printf("q2 expert cost (random weights, hidden %d, ff %d): relative L2 change %.4f, cosine %.4f\n", kHidden, kFf,
+                rel, cosine);
+}
+
 }  // namespace
 
 int main() {
@@ -145,6 +197,8 @@ int main() {
     test_round_trip();
     test_known_block();
     test_refusals();
+    test_lossless_expert();
+    test_q2_expert_cost();
     if (g_fail) {
         std::printf("ergo_q2_test: %d failures\n", g_fail);
         return 1;

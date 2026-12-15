@@ -6,6 +6,7 @@
 
 #include "models/ergo/ref_ops.hpp"
 #include "models/ergo/q2.hpp"
+#include "models/ergo/q2_fixtures.hpp"
 
 #include <cuda_runtime.h>
 
@@ -1374,6 +1375,84 @@ void test_q2_dequant() {
                    "q2_dequant_launch(n past INT_MAX - kThreads)");
 }
 
+/// q2_expert_forward_launch against q2_expert_forward within one BF16 ulp, on the golden expert blob converted to
+/// Q2, and its refusals.
+void test_q2_expert_forward() {
+    const std::vector<uint8_t> blob = load_blob();
+    expect(!blob.empty(), "q2 expert: the golden blob reads back");
+    if (blob.empty()) return;
+    const size_t blocks = blob.size() / (size_t) ref::kBlockBytes;
+    std::vector<uint8_t> q2(blocks * (size_t) ergo::kQ2BlockBytes);
+    expect(ergo::mxfp4_to_q2(blob.data(), blocks, q2.data()), "q2 expert: the golden blob converts");
+    std::mt19937 gen(kSeed + 3u);
+    std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
+    std::vector<float> x((size_t) kHidden), out_norm((size_t) kHidden);
+    for (float& v : x) v = dist(gen);
+    for (float& v : out_norm) v = dist(gen);
+    Dev<uint8_t> d_q2(q2.size());
+    Dev<float> d_x(x.size()), d_norm(out_norm.size()), d_out((size_t) kHidden);
+    Dev<float> d_ws((size_t) ergo::expert_workspace_floats(kHidden, kFf));
+    d_q2.put(q2.data(), q2.size());
+    d_x.put(x.data(), x.size());
+    d_norm.put(out_norm.data(), out_norm.size());
+    const cudaError_t r = ergo::q2_expert_forward_launch(d_q2.p, kHidden, kFf, d_x.p, d_norm.p, kEps, d_out.p, d_ws.p, nullptr);
+    expect(r == cudaSuccess, std::string("q2_expert_forward_launch: ") + cudaGetErrorString(r));
+    check(cudaDeviceSynchronize(), "q2 expert sync");
+    std::vector<float> got((size_t) kHidden), want((size_t) kHidden);
+    d_out.get(got.data(), got.size());
+    ergo::q2_expert_forward(q2.data(), kHidden, kFf, x.data(), out_norm.data(), kEps, want.data());
+    int exact = 0;
+    double worst = 0.0;
+    for (int i = 0; i < kHidden; ++i) {
+        const double u = ulps(got[i], want[i], kBf16MantBits);
+        if (u == 0.0) ++exact;
+        if (u > worst) worst = u;
+        expect(u <= kUlpTol, where("q2_expert_forward", i) + " is " + num(u) + " BF16 ulps out");
+    }
+    std::printf("q2_expert_forward: %d of %d outputs exact, worst %s BF16 ulp\n", exact, kHidden, num(worst).c_str());
+    expect_refused(ergo::q2_expert_forward_launch(nullptr, kHidden, kFf, d_x.p, d_norm.p, kEps, d_out.p, d_ws.p, nullptr),
+                   "q2_expert_forward_launch(null blob)");
+    expect_refused(ergo::q2_expert_forward_launch(d_q2.p, kHidden + 1, kFf, d_x.p, d_norm.p, kEps, d_out.p, d_ws.p, nullptr),
+                   "q2_expert_forward_launch(hidden not whole blocks)");
+    expect_refused(ergo::q2_expert_forward_launch(d_q2.p, kHidden, kFf, d_x.p, d_norm.p, kEps, d_out.p, nullptr, nullptr),
+                   "q2_expert_forward_launch(null workspace)");
+}
+
+/// The kernel's 2-bit layout against the MXFP4 reference itself: an expert whose every value is already a Q2 level
+/// (q2_fixtures.hpp, shared with q2_test) converts losslessly, so q2_expert_forward_launch on its Q2
+/// copy must match ref::expert_forward on the MXFP4 blob.  A kernel byte, bit or offset drift from q2.hpp fails here.
+void test_q2_lossless_device() {
+    const size_t blocks = (size_t) (2 * kHidden * kFf) / (size_t) ref::kBlock;
+    std::mt19937 gen(kSeed + 5u);
+    const std::vector<uint8_t> mx = ergo::fixtures::lossless_mx_expert(blocks, kSeed + 7u);
+    expect(ergo::fixtures::lossless_round_trips(mx), "q2 lossless: the fixture round-trips every block exactly");
+    std::vector<uint8_t> q2(blocks * (size_t) ergo::kQ2BlockBytes);
+    expect(ergo::mxfp4_to_q2(mx.data(), blocks, q2.data()), "q2 lossless: the expert converts");
+    std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
+    std::vector<float> x((size_t) kHidden), out_norm((size_t) kHidden);
+    for (float& v : x) v = dist(gen);
+    for (float& v : out_norm) v = dist(gen);
+    Dev<uint8_t> d_q2(q2.size());
+    Dev<float> d_x(x.size()), d_norm(out_norm.size()), d_out((size_t) kHidden);
+    Dev<float> d_ws((size_t) ergo::expert_workspace_floats(kHidden, kFf));
+    d_q2.put(q2.data(), q2.size());
+    d_x.put(x.data(), x.size());
+    d_norm.put(out_norm.data(), out_norm.size());
+    const cudaError_t r = ergo::q2_expert_forward_launch(d_q2.p, kHidden, kFf, d_x.p, d_norm.p, kEps, d_out.p, d_ws.p, nullptr);
+    expect(r == cudaSuccess, std::string("q2 lossless launch: ") + cudaGetErrorString(r));
+    check(cudaDeviceSynchronize(), "q2 lossless sync");
+    std::vector<float> got((size_t) kHidden), want((size_t) kHidden);
+    d_out.get(got.data(), got.size());
+    ref::expert_forward(mx.data(), kHidden, kFf, x.data(), out_norm.data(), kEps, want.data());
+    int exact = 0;
+    for (int i = 0; i < kHidden; ++i) {
+        const double u = ulps(got[i], want[i], kBf16MantBits);
+        if (u == 0.0) ++exact;
+        expect(u <= kUlpTol, where("q2 lossless vs MXFP4 reference", i) + " is " + num(u) + " BF16 ulps out");
+    }
+    std::printf("q2 lossless vs MXFP4 reference: %d of %d outputs exact\n", exact, kHidden);
+}
+
 }  // namespace
 
 int main() {
@@ -1404,6 +1483,8 @@ int main() {
     test_kv_cache();
     test_decode_step();
     test_q2_dequant();
+    test_q2_expert_forward();
+    test_q2_lossless_device();
     if (g_fail) {
         std::printf("ergo_ops_gpu_test: %d failures\n", g_fail);
         return 1;

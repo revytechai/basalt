@@ -128,24 +128,31 @@ inline void mxfp4_dequant_row(const uint8_t* blocks, int cols, float* out) {
     }
 }
 
-/// One routed expert as ErgoReference.moe runs it: the blob is up [ff x hidden] then down [hidden x ff], both
-/// MXFP4 rows; y = relu^2(bf16(up @ x)) per up row, z = bf16(down @ y) per down row and
+/// A row format of 32-value blocks: bytes per block and the dequantizer giving a row's floats (mxfp4_dequant_row
+/// here; q2.hpp's q2_dequant_row for the 2-bit warm tier).
+struct RowFormat {
+    int block_bytes;
+    void (*dequant_row)(const uint8_t* row, int cols, float* out);
+};
+
+/// One routed expert as ErgoReference.moe runs it: the blob is up [ff x hidden] then down [hidden x ff], both rows
+/// in fmt; y = relu^2(bf16(up @ x)) per up row, z = bf16(down @ y) per down row and
 /// out = bf16(rms_norm(z, out_norm)).  The dot products accumulate in double.
-inline void expert_forward(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
-                           double eps, float* out) {
-    const int up_row = hidden / kBlock * kBlockBytes;
-    const int dn_row = ff / kBlock * kBlockBytes;
+inline void expert_forward_rows(const uint8_t* blob, int hidden, int ff, RowFormat fmt, const float* x,
+                                const float* out_norm, double eps, float* out) {
+    const int up_row = hidden / kBlock * fmt.block_bytes;
+    const int dn_row = ff / kBlock * fmt.block_bytes;
     const uint8_t* down = blob + (size_t) ff * (size_t) up_row;
     std::vector<float> row((size_t) (hidden > ff ? hidden : ff));
     std::vector<float> y((size_t) ff), z((size_t) hidden);
     for (int i = 0; i < ff; ++i) {
-        mxfp4_dequant_row(blob + (size_t) i * (size_t) up_row, hidden, row.data());
+        fmt.dequant_row(blob + (size_t) i * (size_t) up_row, hidden, row.data());
         double acc = 0.0;
         for (int c = 0; c < hidden; ++c) acc += (double) row[(size_t) c] * (double) x[c];
         y[(size_t) i] = relu2(bf16_round(acc));
     }
     for (int j = 0; j < hidden; ++j) {
-        mxfp4_dequant_row(down + (size_t) j * (size_t) dn_row, ff, row.data());
+        fmt.dequant_row(down + (size_t) j * (size_t) dn_row, ff, row.data());
         double acc = 0.0;
         for (int i = 0; i < ff; ++i) acc += (double) row[(size_t) i] * (double) y[(size_t) i];
         z[(size_t) j] = bf16_round(acc);
@@ -155,6 +162,12 @@ inline void expert_forward(const uint8_t* blob, int hidden, int ff, const float*
     for (int j = 0; j < hidden; ++j) sum += (double) z[(size_t) j] * (double) z[(size_t) j];
     const double s = std::sqrt(sum / (double) hidden + eps);
     for (int j = 0; j < hidden; ++j) out[j] = bf16_round((double) z[(size_t) j] / s * (double) out_norm[j]);
+}
+
+/// expert_forward_rows over MXFP4 rows: the expert as the converted pack stores it.
+inline void expert_forward(const uint8_t* blob, int hidden, int ff, const float* x, const float* out_norm,
+                           double eps, float* out) {
+    expert_forward_rows(blob, hidden, ff, {kBlockBytes, mxfp4_dequant_row}, x, out_norm, eps, out);
 }
 
 /// One BF16 value (the high 16 bits of a float) as a float.
