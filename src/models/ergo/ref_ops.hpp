@@ -430,4 +430,32 @@ inline int argmax(const float* v, int n) {
     return best;
 }
 
+
+/// A whole model for decoding, host memory: the embedding, n_layers layers and the head (output_norm, output).
+struct ModelWeights {
+    int hidden = 0, vocab = 0;
+    double eps = 1e-6;
+    const uint16_t* embd = nullptr;        // [vocab x hidden] BF16
+    const LayerWeights* layers = nullptr;  // [n_layers]
+    int n_layers = 0;
+    const uint16_t* out_w = nullptr;       // [vocab x hidden] BF16
+    const float* out_norm = nullptr;       // [hidden]
+};
+
+/// One decode step of ErgoReference.forward for token at position pos: embed, every layer_step (layer l's caches are
+/// k_caches[l] and v_caches[l], rows 0..pos-1 filled), lm_head into logits [vocab]; returns the greedy pick.
+inline int decode_step(const ModelWeights& m, int token, int pos, float* const* k_caches, float* const* v_caches,
+                       float* logits) {
+    std::vector<float> h((size_t) m.hidden);
+    embed(m.embd, m.hidden, token, h.data());
+    for (int l = 0; l < m.n_layers; ++l) {
+        const int top_k = m.layers[l].dense_ff > 0 ? 1 : m.layers[l].moe.top_k;
+        std::vector<int> idx((size_t) top_k);
+        std::vector<float> weight((size_t) top_k);
+        layer_step(m.layers[l], h.data(), k_caches[l], v_caches[l], pos, idx.data(), weight.data());
+    }
+    lm_head(m.out_w, m.out_norm, m.hidden, m.vocab, m.eps, h.data(), logits);
+    return argmax(logits, m.vocab);
+}
+
 }  // namespace basalt::models::ergo::ref
