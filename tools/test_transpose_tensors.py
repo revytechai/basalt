@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import struct
 import sys
 import tempfile
@@ -355,6 +356,83 @@ class Transpose(unittest.TestCase):
         self.assertNotIn("Traceback", stderr.getvalue())
         self.assertIn("offset", stderr.getvalue())
         self.assertEqual(pack.read_bytes(), before)
+
+    def test_a_refusal_says_what_to_do_next(self):
+        with self.assertRaises(ValueError) as c:
+            T.transpose(str(self.pack), r".*nothing_matches_this.*", str(self.t / "backup"))
+        message = str(c.exception)
+        self.assertIn("nothing was changed", message)
+        self.assertIn("blk.0.ffn_up_shexp.weight", message)
+        self.assertNotIn("--dry-run", message)
+        pack = build_pack(self.t / "q8.basalt",
+                          tensors={"blk.0.ffn_up_shexp.weight": ("Q8_0", [3, 5], 1)})
+        with self.assertRaises(ValueError) as c:
+            T.transpose(str(pack), UPCALL, str(self.t / "backup"))
+        message = str(c.exception)
+        self.assertIn("narrow --match", message)
+        self.assertNotIn("--dry-run", message)
+
+    def test_the_undo_command_is_pasteable(self):
+        pack = self.t / "my pack.basalt"
+        build_pack(pack)
+        backup = self.t / "my backup"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.transpose(str(pack), UPCALL, str(backup))
+        command = [line for line in out.getvalue().splitlines() if line.startswith("to undo:")][-1]
+        self.assertIn("python3 tools/transpose_tensors.py", command)
+        argv = shlex.split(command.split("to undo: ", 1)[1])
+        self.assertEqual(argv[2:], [str(pack), "--undo", str(backup)])
+        self.assertEqual(T.main(argv[2:]), 0)
+
+    def test_the_success_says_what_to_do_with_a_warm_copy(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.transpose(str(self.pack), UPCALL, str(self.t / "backup"))
+        text = out.getvalue()
+        self.assertIn("warm copy", text)
+        self.assertIn("rebuild", text)
+
+    def test_an_existing_backup_directory_is_refused_before_anything_is_printed(self):
+        backup = self.t / "backup"
+        backup.mkdir()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(ValueError) as c:
+                T.transpose(str(self.pack), UPCALL, str(backup))
+        self.assertNotIn("to transpose", out.getvalue())
+        self.assertIn("nothing was changed", str(c.exception))
+        self.assertEqual(self.pack.read_bytes(), self.before)
+
+    def test_the_dry_run_says_what_it_would_do(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.transpose(str(self.pack), UPCALL, str(self.t / "backup"), dry_run=True)
+        text = out.getvalue()
+        self.assertIn("columns=3, rows=5", text)
+        self.assertIn("nothing was changed", text)
+
+    def test_the_success_says_how_to_undo(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.transpose(str(self.pack), r"blk\.0\.ffn_up_shexp\.weight", str(self.t / "backup"))
+        text = out.getvalue()
+        self.assertIn("--undo", text)
+        self.assertIn("warm cop", text)
+        self.assertIn("1 tensor transposed", text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.transpose(str(self.pack), UPCALL, str(self.t / "backup2"))
+        self.assertIn("2 tensors transposed", out.getvalue())
+
+    def test_the_undo_says_when_the_path_is_not_a_backup(self):
+        empty = self.t / "empty"
+        empty.mkdir()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = T.main([str(self.pack), "--undo", str(empty)])
+        self.assertEqual(rc, 2)
+        self.assertIn("not a backup directory", stderr.getvalue())
 
     def test_refuses_a_pattern_that_matches_nothing(self):
         backup = self.t / "backup"

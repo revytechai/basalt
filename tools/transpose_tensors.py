@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from importlib import import_module
 from pathlib import Path
@@ -46,6 +47,15 @@ HEADER_NAME = "header.bin"
 META_NAME = "meta.bin"
 MANIFEST_NAME = "manifest.json"
 MANIFEST_VERSION = 1
+# What a refusal says after it: nothing was changed.
+NO_CHANGE = "nothing was changed"
+# What to do when the pattern picked a tensor the tool cannot copy.
+NARROW = "narrow --match so it leaves this tensor out"
+
+
+def _count(n: int, what: str) -> str:
+    """The count and the noun: one tensor, two tensors."""
+    return f"{n} {what}" if n == 1 else f"{n} {what}s"
 
 
 def _sync(f) -> None:
@@ -88,15 +98,18 @@ def _picked(meta: dict, pattern: str) -> list[tuple[str, dict]]:
             continue
         entry = tensors[name]
         if entry.get("type") not in ELEMENT:
-            raise ValueError(f"{name}: a {entry.get('type')} tensor; only BF16 or F32")
+            raise ValueError(f"{name}: a {entry.get('type')} tensor; only BF16 or F32; {NO_CHANGE}: {NARROW}")
         if "shape" not in entry:
             raise ValueError(f"{name}: the meta has no 'shape'; restore or rebuild the pack")
         shape = entry.get("shape") or []
         if len(shape) != 2:
-            raise ValueError(f"{name}: a tensor of shape {shape}; only a 2-D tensor can be transposed")
+            raise ValueError(f"{name}: a tensor of shape {shape}; only a 2-D tensor can be transposed; "
+                             f"{NO_CHANGE}: {NARROW}")
         picked.append((name, entry))
     if not picked:
-        raise ValueError(f"no tensor of the pack matches {pattern!r}")
+        names = sorted(tensors)
+        raise ValueError(f"no tensor of the pack matches {pattern!r}; {NO_CHANGE}: the pack's "
+                         f"{_count(len(names), 'tensor')}:\n" + "\n".join(f"  {n}" for n in names))
     return picked
 
 
@@ -176,11 +189,13 @@ def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False
     plan = _plan(m, picked)
     if dry_run:
         for rec in plan:
-            print(f"{rec['name']}: {rec['type']} {rec['shape'][0]}x{rec['shape'][1]} in {rec['section']}")
+            print(f"{rec['name']}: {rec['type']} shape [columns={rec['shape'][0]}, rows={rec['shape'][1]}] "
+                  f"in {rec['section']}")
+        print(f"dry run: {_count(len(plan), 'tensor')} would be transposed; nothing was changed")
         return [rec["name"] for rec in plan]
-    print(f"{len(plan)} tensors to transpose in {', '.join(sorted({rec['section'] for rec in plan}))}")
     if os.path.exists(backup):
-        raise ValueError(f"{backup}: the backup path exists; use a new one")
+        raise ValueError(f"{backup}: the backup path exists; use a new one; {NO_CHANGE}")
+    print(f"{_count(len(plan), 'tensor')} to transpose in {', '.join(sorted({rec['section'] for rec in plan}))}")
     os.makedirs(backup)
     with open(path, "r+b") as f:
         head = f.read(MF.HEADER_BYTES)
@@ -208,7 +223,7 @@ def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False
         with open(os.path.join(backup, MANIFEST_NAME), "w") as u:
             json.dump(manifest, u, indent=1)
             _sync(u)
-        print(f"backup in {backup}: the header, the meta and {len(plan)} tensors")
+        print(f"backup in {backup}: the header, the meta and {_count(len(plan), 'tensor')}")
         written = []
         try:
             for rec in plan:
@@ -226,14 +241,19 @@ def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False
             else:
                 e.add_note(f"the pack was restored from {backup}; it is byte for byte what it was")
             raise
-    print(f"{len(plan)} tensors transposed; the header digests are rewritten")
+    print(f"{_count(len(plan), 'tensor')} transposed; a warm copy of the old bytes is refused from now on: "
+          f"rebuild or discard the copy beside the pack")
+    print(f"to undo: python3 tools/transpose_tensors.py {shlex.quote(path)} --undo {shlex.quote(backup)}")
     return [rec["name"] for rec in plan]
 
 
 def undo(path: str, backup: str) -> None:
     """Restores the pack at path from a backup directory: every picked tensor's bytes, the meta and the header, so
     the pack is byte for byte what it was."""
-    with open(os.path.join(backup, MANIFEST_NAME)) as u:
+    manifest_path = os.path.join(backup, MANIFEST_NAME)
+    if not os.path.isfile(manifest_path):
+        raise ValueError(f"{backup}: not a backup directory (no {MANIFEST_NAME})")
+    with open(manifest_path) as u:
         manifest = json.load(u)
     if manifest.get("version") != MANIFEST_VERSION:
         raise ValueError(f"{backup}: manifest version {manifest.get('version')}; this tool reads version "
