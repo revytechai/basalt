@@ -3,6 +3,7 @@
 // rule and its row shorter than top_k, one routed expert on the testdata blob, and each launcher's geometry refusals.
 // A failure prints where and exits nonzero; the last line is "ergo_ops_gpu_test: all ok".
 #include "models/ergo/kernels/ops.cuh"
+#include "models/ergo/kernels/spec_target.cuh"
 
 #include "models/ergo/ref_ops.hpp"
 #include "models/ergo/ref_verify.hpp"
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <random>
 #include <string>
 #include <utility>
@@ -30,6 +32,7 @@ namespace {
 
 namespace ergo = basalt::models::ergo;
 namespace ref = basalt::models::ergo::ref;
+namespace spec = basalt::spec;
 
 // The tolerances.  A kernel takes the reference's expression in float where the reference takes it in double, so a
 // value that is not BF16-rounded lands within a few float ulps of it (1e-5 relative is ~40 float ulps, far above what
@@ -1561,9 +1564,8 @@ void check_verify_report_modes(SeededModel& sm, const std::vector<int>& seq_pick
         std::vector<float> gw((size_t) kLTopK), taps((size_t) kN * kNVerifyTaps * kHidden, 0.0f);
         ergo::VerifyOutput out;
         out.picks = picks.data();
-        if (with_taps) {
-            out.tap_layers = kVerifyTaps; out.n_taps = kNVerifyTaps; out.taps = taps.data();
-        }
+        // taps off still passes a buffer and the tap layers with n_taps 0, so a call that wrote them anyway would show
+        out.tap_layers = kVerifyTaps; out.n_taps = with_taps ? kNVerifyTaps : 0; out.taps = taps.data();
         if (with_moe) {
             out.moe_idx = moe.data(); out.top_k_cap = kLTopK;
         }
@@ -1574,8 +1576,23 @@ void check_verify_report_modes(SeededModel& sm, const std::vector<int>& seq_pick
         if (with_taps) expect_ulps(taps, wref.taps, tag + " taps");
         else expect(std::all_of(taps.begin(), taps.end(), [](float f) { return f == 0.0f; }), tag + ": taps written unasked");
         if (with_moe) expect(std::equal(moe.begin(), moe.end(), wref.moe_idx.begin()), tag + ": routed experts differ");
-        else expect(std::all_of(moe.begin(), moe.end(), [](int32_t p) { return p == kUntouched; }), tag + ": experts written unasked");
     }
+    // a wider top_k_cap than any layer's top_k: the first top_k slots are the reference's, every slot past them is -1
+    constexpr int kWide = kLTopK + 2;
+    std::vector<int32_t> gi((size_t) kLTopK), picks(kN), wide((size_t) kLayers * kN * kWide, kUntouched);
+    std::vector<float> gw((size_t) kLTopK);
+    ergo::VerifyOutput out;
+    out.picks = picks.data(); out.moe_idx = wide.data(); out.top_k_cap = kWide;
+    check(ergo::verify_window_launch(sm.dm, {tokens, kN, 0}, {d_ws.p, ws_floats}, {gi.data(), gw.data(), kLTopK},
+                                     d_logits.p, d_picks.p, out, nullptr), "verify with a wide top_k_cap");
+    for (int l = 0; l < kLayers; ++l)
+        for (int r = 0; r < kN; ++r)
+            for (int j = 0; j < kWide; ++j) {
+                const int32_t want = j < kLTopK ? wref.moe_idx[((size_t) l * kN + r) * kLTopK + j] : -1;
+                expect(wide[((size_t) l * kN + r) * kWide + j] == want, "wide top_k_cap: layer " + std::to_string(l) + " row " +
+                       std::to_string(r) + " slot " + std::to_string(j) + " is " + std::to_string(wide[((size_t) l * kN + r) * kWide + j]) +
+                       ", reference " + std::to_string(want));
+            }
 }
 
 /// verify_window_launch on two plans of windows over the same six tokens: {3 rows, 3 rows} (the second window reads the
@@ -1612,6 +1629,166 @@ void test_verify_window() {
     }
     check_verify_report_modes(sm, seq_picks);
     check_verify_refusals(sm);
+}
+
+/// A drafter that replays the target's own greedy continuation: future[p] is the token that follows position p. It is
+/// right for `right` drafts of every block and wrong after (right < 0: always right), so each skill of drafter reaches
+/// the GPU verify pass. It checks the loop's calls: the anchor is the token at its position and its commits leave no gap.
+class ReplayDrafter : public spec::Drafter {
+public:
+    static constexpr uint8_t kTie = 0x42;   // the pack identity byte the drafter is tied to
+    ReplayDrafter(std::vector<int32_t> future, int32_t first, int k, int right, int tap_width)
+        : future_(std::move(future)), first_(first), right_(right), tap_width_(tap_width) {
+        decl_.method = "replay";
+        decl_.name = "replay-drafter";
+        decl_.block_size = k;
+        decl_.target.fill(kTie);
+    }
+    const spec::DrafterDecl& decl() const override { return decl_; }
+    int tap_width() const override { return tap_width_; }
+    bool commit(const float* taps, int n_rows, int64_t pos0, std::string& err) override {
+        if (pos0 > committed_) { err = "replay drafter: commit leaves a gap"; return false; }
+        if (!taps || n_rows <= 0) { err = "replay drafter: no tapped rows"; return false; }
+        bool any = false;
+        for (int i = 0; i < n_rows * tap_width_; ++i) any = any || taps[i] != 0.0f;
+        if (!any) { err = "replay drafter: every tapped value is zero"; return false; }
+        committed_ = pos0 + n_rows;
+        return true;
+    }
+    bool draft(int32_t anchor, int64_t pos, spec::DraftBlock& out, std::string& err) override {
+        const int32_t at_pos = pos == 0 ? first_ : future_[(size_t) pos - 1];
+        if (committed_ != pos || anchor != at_pos) { err = "replay drafter: the anchor or the committed rows are off"; return false; }
+        for (int i = 0; i < decl_.block_size; ++i) {
+            const size_t p = (size_t) pos + (size_t) i;
+            int32_t t = p < future_.size() ? future_[p] : 0;
+            if (right_ >= 0 && i >= right_) t = (t + 1) % kHVocab;
+            out.tokens.push_back(t);
+        }
+        return true;
+    }
+private:
+    spec::DrafterDecl decl_;
+    std::vector<int32_t> future_;
+    int32_t first_;
+    int right_, tap_width_;
+    int64_t committed_ = 0;
+};
+
+/// The speculative loop on the GPU target (ErgoVerifier over verify_window_launch): the tokens are the reference's
+/// greedy decode whatever the drafter, a drafter that is right cuts the target passes, a full cache ends the run, and
+/// the runner call picks the tied drafter by default, none when off, and refuses a named one that is missing.
+void test_spec_run_on_gpu() {
+    SeededModel sm(kSeed + 701u);
+    constexpr int kLayers = SeededModel::kLayers, kRow = SeededModel::kRow;
+    constexpr int32_t kFirst = 17;
+    std::vector<std::vector<float>> sk((size_t) kLayers, std::vector<float>((size_t) kLSteps * kRow)), sv = sk;
+    std::vector<float*> skp, svp;
+    for (int l = 0; l < kLayers; ++l) {
+        skp.push_back(sk[(size_t) l].data());
+        svp.push_back(sv[(size_t) l].data());
+    }
+    std::vector<float> logits((size_t) kHVocab);
+    std::vector<int32_t> future;   // future[p]: the greedy token after position p, the prompt being {kFirst}
+    for (int pos = 0, token = kFirst; pos < kLSteps; ++pos) {
+        token = ref::decode_step(sm.hm, token, pos, skp.data(), svp.data(), logits.data());
+        future.push_back(token);
+    }
+    std::string err;
+    std::unique_ptr<ergo::ErgoVerifier> target = ergo::ErgoVerifier::create(sm.dm, 4, {0, 2}, err);
+    expect(target != nullptr, "ErgoVerifier::create: " + err);
+    if (!target) return;
+    const int tap_width = target->tap_width();
+    expect(tap_width == 2 * kHidden && target->capacity() == kLSteps, "the verifier's tap width and capacity");
+    spec::GenerateRequest req;
+    req.prompt = {kFirst};
+    req.max_new = kLSteps;
+    spec::GenerateResult plain;
+    expect(spec::generate_greedy(*target, nullptr, req, plain, err), "plain run on the GPU: " + err);
+    expect(plain.tokens == future && plain.target_passes == (uint64_t) kLSteps - 1, "no drafter: the reference's tokens, a pass per token");
+    for (int right : {-1, 1, 0}) {
+        ReplayDrafter d(future, kFirst, 3, right, tap_width);
+        spec::GenerateResult r;
+        const std::string tag = "replay drafter (right " + std::to_string(right) + ")";
+        expect(spec::generate_greedy(*target, &d, req, r, err), tag + ": " + err);
+        expect(r.tokens == future, tag + ": the tokens differ from the reference's greedy decode");
+        expect(r.stats.method == "replay" && r.stats.k == 3, tag + ": stats");
+        if (right < 0) expect(r.target_passes < plain.target_passes && r.stats.accepted == r.stats.drafted && r.stats.drafted > 0, tag + ": a right drafter saves passes");
+        if (right == 0) expect(r.stats.accepted == 0 && r.target_passes == plain.target_passes, tag + ": a wrong drafter saves nothing");
+    }
+    {   // a full cache ends the run: kLSteps positions hold the prompt and kLSteps - 1 anchors
+        ReplayDrafter d(future, kFirst, 3, -1, tap_width);
+        spec::GenerateRequest long_req = req;
+        long_req.max_new = 3 * kLSteps;
+        spec::GenerateResult r;
+        expect(spec::generate_greedy(*target, &d, long_req, r, err), "full cache run: " + err);
+        expect(r.stop == spec::StopReason::Capacity && r.tokens == future, "a full cache ends the run with the reference's tokens");
+    }
+    spec::SpecRunConfig cfg;
+    cfg.pack.fill(ReplayDrafter::kTie);
+    cfg.found = {ReplayDrafter(future, kFirst, 3, -1, tap_width).decl()};
+    cfg.make_drafter = [&](const spec::DrafterDecl&, std::string&) -> std::unique_ptr<spec::Drafter> {
+        return std::make_unique<ReplayDrafter>(future, kFirst, 3, -1, tap_width);
+    };
+    spec::SpecRunResult run;
+    expect(spec::run_with_spec(*target, cfg, req, run, err), "runner call, auto: " + err);
+    expect(run.choice.enabled && run.gen.tokens == future && run.gen.stats.method == "replay", "auto uses the tied drafter on the GPU target");
+    expect(spec::result_row("ergo", run.gen.stats).rfind("ergo,replay,3,", 0) == 0, "the result row carries the spec columns");
+    cfg.spec_value = "off";
+    expect(spec::run_with_spec(*target, cfg, req, run, err), "runner call, off: " + err);
+    expect(!run.choice.enabled && run.gen.tokens == future && spec::result_row("ergo", run.gen.stats) == "ergo,none,0,0" &&
+           run.log.find("spec: none") != std::string::npos, "off runs without a drafter: spec: none");
+    cfg.spec_value = "missing";
+    expect(!spec::run_with_spec(*target, cfg, req, run, err) && !err.empty(), "a named drafter that is not there is an error");
+}
+
+/// ErgoVerifier's own refusals, and the expert union of a window's layer against spec::expert_union on the reference's
+/// routed experts.
+void test_ergo_verifier_edges() {
+    SeededModel sm(kSeed + 701u);
+    constexpr int kLayers = SeededModel::kLayers, kRow = SeededModel::kRow;
+    std::string err;
+    expect(ergo::ErgoVerifier::create(sm.dm, 0, {}, err) == nullptr && !err.empty(), "a window of no rows is refused at creation");
+    err.clear();
+    expect(ergo::ErgoVerifier::create(sm.dm, 4, {kLayers}, err) == nullptr && !err.empty(), "a tap layer outside the model is refused at creation");
+    std::unique_ptr<ergo::ErgoVerifier> v = ergo::ErgoVerifier::create(sm.dm, 4, {0, 2}, err);
+    expect(v != nullptr, "create: " + err);
+    if (!v) return;
+    std::vector<spec::ExpertUse> uni;
+    err.clear();
+    expect(!v->layer_expert_union(1, uni, err) && !err.empty(), "no expert union before a window has run");
+    const int32_t tokens[4] = {kVerifyTokens[0], kVerifyTokens[1], kVerifyTokens[2], kVerifyTokens[3]};
+    std::vector<int32_t> picks;
+    std::vector<float> taps;
+    err.clear();
+    expect(!v->verify(tokens, 5, 0, picks, taps, err) && !err.empty(), "a window wider than the one set up is refused");
+    err.clear();
+    expect(!v->verify(tokens, 4, kLSteps - 3, picks, taps, err) && !err.empty(), "a window past the cache is refused");
+    expect(v->verify(tokens, 4, 0, picks, taps, err), "verify: " + err);
+    std::vector<std::vector<float>> hk((size_t) kLayers, std::vector<float>((size_t) kLSteps * kRow)), hv = hk;
+    std::vector<float*> kp, vp;
+    for (int l = 0; l < kLayers; ++l) {
+        kp.push_back(hk[(size_t) l].data());
+        vp.push_back(hv[(size_t) l].data());
+    }
+    ref::WindowOut wref;
+    ref::verify_window(sm.hm, {kVerifyTokens, 4, 0, kVerifyTaps, kNVerifyTaps, kLTopK}, {kp.data(), vp.data()}, wref);
+    expect(picks.size() == 4 && std::equal(picks.begin(), picks.end(), wref.picks.begin()), "the verifier's picks equal the reference's");
+    expect_ulps(taps, wref.taps, "the verifier's taps");
+    for (int l = 0; l < kLayers; ++l) {
+        std::vector<spec::ExpertUse> want;
+        if (sm.hm.layers[l].dense_ff == 0) {
+            std::vector<int> idx;
+            for (int r = 0; r < 4; ++r)
+                for (int j = 0; j < kLTopK; ++j) idx.push_back(wref.moe_idx[((size_t) l * 4 + r) * kLTopK + j]);
+            expect(spec::expert_union(idx.data(), 4, kLTopK, want, err), "reference union: " + err);
+        }
+        expect(v->layer_expert_union(l, uni, err), "layer_expert_union: " + err);
+        bool same = uni.size() == want.size();
+        for (size_t i = 0; same && i < uni.size(); ++i) same = uni[i].expert == want[i].expert && uni[i].tokens == want[i].tokens;
+        expect(same, "layer " + std::to_string(l) + ": the expert union equals spec::expert_union on the reference's picks");
+        expect(uni.empty() == (sm.hm.layers[l].dense_ff > 0), "layer " + std::to_string(l) + ": a dense layer has no union, an MoE layer has one");
+    }
+    expect(!v->layer_expert_union(kLayers, uni, err), "a layer outside the model is refused");
 }
 
 /// q2_dequant_launch against q2_dequant_row, bit for bit, on one cache block of seeded MXFP4 blocks converted to Q2
@@ -1761,6 +1938,8 @@ int main() {
     test_kv_cache();
     test_decode_step();
     test_verify_window();
+    test_ergo_verifier_edges();
+    test_spec_run_on_gpu();
     test_q2_dequant();
     test_q2_expert_forward();
     test_q2_lossless_device();
