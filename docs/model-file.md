@@ -50,6 +50,21 @@ without the official tuned drafter is slower than the official file.
 
 Each pack's sections, inputs and converter command are on the page for its model.
 
+## Transpose the tensors of a pack
+
+A pack whose tensors were written in the wrong orientation can be patched in place, without reconverting it:
+
+```sh
+python3 tools/transpose_tensors.py PACK --match 'blk\.[0-9]+\.ffn_(up|down)_shexp\.weight' --backup DIR
+python3 tools/transpose_tensors.py PACK --undo DIR
+```
+
+- **What it transposes.** The tensors are picked by a regular expression over the meta section's tensor table; the whole name must match it. Each picked tensor must be 2-D and BF16 or F32.
+- **The orientation.** A shape is `[columns, rows]` and the loader reads the bytes as rows of columns elements, so a shape of `[3, 5]` is five rows of three values. The bytes of a tensor in the wrong orientation are stored the other way round, as columns rows of rows elements: for a shape of `[3, 5]`, three rows of five values. The tool rewrites them as five rows of three, the orientation the shape declares, so the loader reads the matrix the bytes held, transposed. The shape itself does not change: the loader reads the bytes through the GGUF header's `ne`, and a section cannot grow in place.
+- **The backup.** Before anything changes, `DIR` (new) gets the header, the meta and every picked tensor's bytes. `--undo DIR` puts every byte back. A failure in the middle restores the pack from that backup, so the pack is never left half written.
+- **The identity moves.** The changed sections' SHA-256s are read from the file again and the header is rewritten, so the pack's source identity changes with them: a warm copy of the old bytes is refused afterwards, as it must be.
+- **One file.** A pack of parts is refused; join it first with `tools/resplit.py`.
+
 ## DeepSeek pack
 
 Sections, the DSpark drafter and how to attach it: [DeepSeek packs](model-file/deepseek.md#deepseek-pack).
