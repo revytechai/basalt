@@ -72,9 +72,11 @@ def transposed_bytes(name: str) -> bytes:
     return np.ascontiguousarray(a.T).tobytes()
 
 
-def build_pack(path: Path, tensors=None, extra=(("tokenizer/vocab.json", b'{"a": 0}'),), sections=None) -> Path:
+def build_pack(path: Path, tensors=None, extra=(("tokenizer/vocab.json", b'{"a": 0}'),), sections=None,
+               meta_first: bool = False) -> Path:
     """A pack whose gguf section holds the tensors' bytes and whose meta names them. A tensor in `sections` lives in
-    that section instead, and its meta entry names the section."""
+    that section instead, and its meta entry names the section. `meta_first` writes the meta before the other
+    sections, so a pack can be cut short inside the gguf section and still have a readable meta."""
     tensors = TENSORS if tensors is None else tensors
     sections = sections or {}
     bodies: dict[str, bytearray] = {}
@@ -92,12 +94,16 @@ def build_pack(path: Path, tensors=None, extra=(("tokenizer/vocab.json", b'{"a":
         if section != "gguf":
             entries[name]["section"] = section
     meta = {"format": "basalt", "version": 3, "name": "Tiny", "tensors": entries}
+    raw_meta = json.dumps(meta, separators=(",", ":")).encode()
     w = MF.ModelWriter(str(path))
+    if meta_first:
+        w.add_bytes("meta", raw_meta)
     for section in sorted(bodies):
         w.add_bytes(section, bytes(bodies[section]))
     for name, data in extra:
         w.add_bytes(name, data)
-    w.add_bytes("meta", json.dumps(meta, separators=(",", ":")).encode())
+    if not meta_first:
+        w.add_bytes("meta", raw_meta)
     w.close()
     return path
 
@@ -142,6 +148,15 @@ def _rewrite_meta_digest(pack: Path) -> None:
             table.append((name, pt, off, size, digest))
         f.seek(0)
         f.write(MF.build_header(part, extra, pack_id, file_bytes, table, version=version))
+
+
+def _set_file_bytes(pack: Path, size: int) -> None:
+    """The header with the pack's size changed: a pack whose table says more than the file holds."""
+    with open(pack, "r+b") as f:
+        head = f.read(MF.HEADER_BYTES)
+        magic, version, n, _file_bytes, part, extra, pad, pack_id = MF.HEADER.unpack_from(head, 0)
+        f.seek(0)
+        f.write(MF.HEADER.pack(magic, version, n, size, part, extra, pad, pack_id) + head[MF.HEADER.size:])
 
 
 class Transpose(unittest.TestCase):
@@ -409,6 +424,43 @@ class Transpose(unittest.TestCase):
         self.assertIn("is not a directory", stderr.getvalue())
         self.assertNotIn("does not exist", stderr.getvalue())
 
+    def test_the_refusal_for_a_missing_backup_names_the_flag(self):
+        for backup in (None, ""):
+            with self.subTest(backup=backup):
+                with self.assertRaises(ValueError) as c:
+                    T.transpose(str(self.pack), UPCALL, backup)
+                message = str(c.exception)
+                self.assertIn("backup directory is needed", message)
+                self.assertIn("nothing was changed", message)
+
+    def test_the_command_line_refuses_a_run_without_a_backup(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as c:
+                T.main([str(self.pack), "--match", UPCALL])
+        self.assertNotEqual(c.exception.code, 0)
+        self.assertIn("--backup", stderr.getvalue())
+        self.assertIn("nothing was changed", stderr.getvalue())
+
+    def test_the_refusal_for_a_pack_that_ends_inside_a_tensor(self):
+        pack = build_pack(self.t / "short.basalt", meta_first=True)
+        m = MF.ModelFile(str(pack))
+        entry = json.loads(m.read("meta"))["tensors"]["blk.1.ffn_up_shexp.weight"]
+        gguf_off, _size = m.section("gguf")
+        cut = gguf_off + entry["offset"] + entry["bytes"] // 2
+        self.assertGreater(cut, gguf_off + entry["offset"])         # the cut is inside the tensor
+        self.assertLess(cut, gguf_off + entry["offset"] + entry["bytes"])
+        with open(pack, "r+b") as f:
+            f.truncate(cut)
+        _set_file_bytes(pack, cut)
+        before = pack.read_bytes()
+        backup = self.t / "backup"
+        with self.assertRaises(ValueError) as c:
+            T.transpose(str(pack), UPCALL, str(backup))
+        self.assertIn("nothing was changed", str(c.exception))
+        self.assertEqual(pack.read_bytes(), before)
+        self.assertFalse(backup.exists())
+
     def test_every_refusal_says_nothing_was_changed(self):
         """Every refusal path says that nothing was changed."""
         q8 = build_pack(self.t / "q8.basalt", tensors={"blk.0.ffn_up_shexp.weight": ("Q8_0", [3, 5], 1)})
@@ -425,6 +477,7 @@ class Transpose(unittest.TestCase):
             "a pattern that matches nothing": (str(self.pack), r".*nothing.*", str(self.t / "b3")),
             "a pack of parts": (files[0], UPCALL, str(self.t / "b4")),
             "a backup path that exists": (str(self.pack), UPCALL, str(existing)),
+            "a missing backup directory": (str(self.pack), UPCALL, None),
         }
         for what, (pack, pattern, backup) in cases.items():
             with self.subTest(what=what):

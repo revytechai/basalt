@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 from importlib import import_module
 from pathlib import Path
@@ -49,6 +50,10 @@ MANIFEST_NAME = "manifest.json"
 MANIFEST_VERSION = 1
 # What a refusal says after it: nothing was changed.
 NO_CHANGE = "nothing was changed"
+# The refusal for a run without a backup directory.
+NO_BACKUP = f"a backup directory is needed (backup=None); {NO_CHANGE}"
+# The same, for the command line.
+NO_BACKUP_CLI = f"--backup DIR is needed (or --dry-run to list what would change); {NO_CHANGE}"
 # What to do when the pattern picked a tensor the tool cannot copy.
 NARROW = "narrow --match so it leaves this tensor out"
 # How many tensor names a refusal lists before it says how many more there are.
@@ -184,7 +189,16 @@ def _rewrite_header(f, head: bytes, changed: set[str]) -> None:
 
 def _backup(path: str, backup: str, head: bytes, meta_raw: bytes, plan: list[dict], f) -> None:
     """The backup directory: the header, the meta and every picked tensor's bytes, so the undo can restore every byte.
-    Nothing of the pack is touched before this is complete."""
+    Nothing of the pack is touched before this is complete; a failure here leaves no half-made directory behind."""
+    try:
+        _write_backup(path, backup, head, meta_raw, plan, f)
+    except BaseException:
+        shutil.rmtree(backup, ignore_errors=True)      # the tool made this directory, so the tool removes it
+        raise
+
+
+def _write_backup(path: str, backup: str, head: bytes, meta_raw: bytes, plan: list[dict], f) -> None:
+    """The header, the meta and every picked tensor's bytes, and the manifest that names them."""
     with open(os.path.join(backup, HEADER_NAME), "wb") as u:
         u.write(head)
         _sync(u)
@@ -195,7 +209,7 @@ def _backup(path: str, backup: str, head: bytes, meta_raw: bytes, plan: list[dic
         f.seek(rec["offset"])
         raw = f.read(rec["bytes"])
         if len(raw) != rec["bytes"]:
-            raise ValueError(f"{rec['name']}: the pack ends inside its bytes")
+            raise ValueError(f"{rec['name']}: the pack ends inside its bytes; {NO_CHANGE}")
         rec["file"] = re.sub(r"[^A-Za-z0-9_.-]", "_", rec["name"]) + ".bin"
         rec["sha256"] = hashlib.sha256(raw).hexdigest()
         with open(os.path.join(backup, rec["file"]), "wb") as u:
@@ -236,7 +250,7 @@ def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False
     """Transposes the picked tensors of the pack at path in place, with the backup in the directory backup; returns
     the names of the tensors it transposed. A dry run changes nothing."""
     if not dry_run and not backup:
-        raise ValueError("a backup directory is needed")
+        raise ValueError(NO_BACKUP)
     try:
         m = MF.ModelFile(path, one_file=True)
     except ValueError as e:
@@ -333,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
             if not a.match:
                 ap.error("--match REGEX is needed")
             if not a.backup and not a.dry_run:
-                ap.error("--backup DIR is needed (or --dry-run)")
+                ap.error(NO_BACKUP_CLI)
             transpose(a.pack, a.match, a.backup, a.dry_run)
     except (ValueError, OSError, KeyError) as e:
         print(f"transpose_tensors: {e}", file=sys.stderr)
