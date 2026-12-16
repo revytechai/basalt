@@ -326,10 +326,13 @@ struct VerifyWindow {
     int pos = 0;
 };
 
-/// What verify_window_launch hands back, all host memory.  picks is [n]: the greedy pick after each row.  taps, when
-/// n_taps > 0, is [n, n_taps * hidden]: row r's residual stream after each layer of tap_layers (0-based layer indices,
-/// each below n_layers), in tap order.  moe_idx, when set, is [n_layers, n, top_k_cap]: the routed experts of row r in
-/// layer l, -1 past the layer's top_k and on every row of a dense layer; top_k_cap must cover the widest MoE layer.
+/// What verify_window_launch hands back, all host memory.  picks is [n] (required): the greedy token after each row.
+/// taps, when n_taps > 0, is [n, n_taps * hidden] and tap_layers [n_taps]: row r's residual stream after each layer of
+/// tap_layers (0-based layer indices, each below n_layers), in tap order; n_taps 0 reports no taps and n_taps < 0 is
+/// refused.  moe_idx and top_k_cap come together: both unset (moe_idx null, top_k_cap 0) reports no routed experts;
+/// both set reports [n_layers, n, top_k_cap], the routed experts of row r in layer l, -1 past the layer's top_k and on
+/// every row of a dense layer, and top_k_cap must be at least the widest MoE layer's top_k.  One set without the other
+/// is refused.
 struct VerifyOutput {
     int32_t* picks = nullptr;
     const int* tap_layers = nullptr;
@@ -349,11 +352,13 @@ inline int64_t verify_workspace_floats(const ModelDevice& m, int n) {
 /// embedded, then the layers run in order with every row passing layer l before layer l + 1 (so the routed experts of
 /// the whole window are known per layer), each row on its own position's KV rows, and the head and the greedy pick
 /// are taken per row.  The picks are those of n decode_step_launch calls on the same tokens.  `logits` is [vocab] and
-/// `d_picks` [n] int32, both device scratch; picks (host) receives the routed experts of one row at a time.  Every
-/// input is checked before the first launch (the model, the window inside the cache, every token inside the
-/// vocabulary, the tap layers, the output buffers, the workspace length) and refused with cudaErrorInvalidValue,
-/// nothing launched.  After any other failure synchronize the stream and treat the caches and outputs as undefined.
-cudaError_t verify_window_launch(const ModelDevice& m, const VerifyWindow& w, DeviceSpan workspace, MoePicks picks,
+/// `d_picks` [n] int32, both device scratch; moe_scratch is the host buffer every MoE layer writes one row's routed
+/// experts into (decode_step_launch's MoePicks).  Every input is checked before the first launch (the model, the
+/// window inside the cache, every token inside the vocabulary, the tap layers, the output buffers and the pairing of
+/// moe_idx with top_k_cap, a null logits, d_picks or workspace, the workspace length) and refused with
+/// cudaErrorInvalidValue, nothing launched.  The stream is synchronized before a successful return, so every host
+/// output is complete.  After any other failure synchronize the stream and treat the caches and outputs as undefined.
+cudaError_t verify_window_launch(const ModelDevice& m, const VerifyWindow& w, DeviceSpan workspace, MoePicks moe_scratch,
                                  float* logits, int32_t* d_picks, const VerifyOutput& out, cudaStream_t stream);
 
 /// q2.hpp's q2_dequant_row on the device: n values (a whole number of 32-value Q2 blocks, 9 bytes each) of q2 into

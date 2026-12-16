@@ -1279,10 +1279,6 @@ void check_decode_refusals(const ergo::ModelDevice& m, const ergo::DeviceSpan& w
     expect(after == sentinel && pick_after == pick0, "decode_step refusals left logits and pick untouched");
 }
 
-/// decode_step_launch against ref::decode_step on a seeded 3-layer model (a dense global layer, an MoE local layer
-/// with RoPE, an MoE global layer; hidden 64, vocab 4099) over kLSteps greedy steps.  Each side keeps its own KV
-/// caches for the whole run (no resync), and the next token is the device's pick fed to both: every logit within
-/// kUlpTol BF16 ulps and the same pick at every step.
 /// The decode and verify tests' model, seeded on both sides: a dense layer, a local MoE layer and a global MoE layer,
 /// the host weights (hm), the device weights and a KV cache of kLSteps rows (dm).  Not copyable: hm and dm point into it.
 struct SeededModel {
@@ -1321,6 +1317,10 @@ struct SeededModel {
     SeededModel& operator=(const SeededModel&) = delete;
 };
 
+/// decode_step_launch against ref::decode_step on a seeded 3-layer model (a dense global layer, an MoE local layer
+/// with RoPE, an MoE global layer; hidden 64, vocab 4099) over kLSteps greedy steps.  Each side keeps its own KV
+/// caches for the whole run (no resync), and the next token is the device's pick fed to both: every logit within
+/// kUlpTol BF16 ulps and the same pick at every step.
 void test_decode_step() {
     SeededModel sm(kSeed + 701u);
     constexpr int kLayers = SeededModel::kLayers, kRow = SeededModel::kRow;
@@ -1356,7 +1356,7 @@ void test_decode_step() {
     check_decode_refusals(dm, wsp, {gi.data(), gw.data(), kLTopK}, d_logits.p, d_pick.p);
 }
 
-/// The tokens of the verify test: one window's anchor and drafts, then the next window's.
+/// The tokens of the verify test, cut into windows by each plan (an anchor and its drafts per window).
 constexpr int kVerifyTokens[kLSteps] = {17, 301, 4098, 0, 55, 1024};
 constexpr int kVerifyTaps[] = {0, 2};   // the dense first layer and the last layer
 constexpr int kNVerifyTaps = 2;
@@ -1399,7 +1399,13 @@ void check_verify_window(SeededModel& sm, std::vector<std::vector<float>>& hk, s
     expect_ulps(taps, wref.taps, tag + " taps");
     expect(std::any_of(taps.begin(), taps.end(), [](float f) { return f != 0.0f; }), tag + ": every tap is zero");
     expect(std::equal(moe.begin(), moe.end(), wref.moe_idx.begin()), tag + ": routed experts differ from the reference");
-    expect(moe[(size_t) (kLTopK * n)] >= 0 && moe[0] == -1, tag + ": a dense layer has no experts, an MoE layer has");
+    for (int l = 0; l < kLayers; ++l) {   // a dense layer routes nothing, an MoE layer routes every row to experts
+        const bool dense = sm.hm.layers[l].dense_ff > 0;
+        for (int r = 0; r < n; ++r)
+            expect((moe[((size_t) l * n + r) * kLTopK] == -1) == dense,
+                   tag + " layer " + std::to_string(l) + " row " + std::to_string(r) + ": routed experts of a " +
+                   (dense ? "dense" : "MoE") + " layer");
+    }
     const size_t per_layer = (size_t) kLSteps * kRow;
     std::vector<float> gk(SeededModel::kv_floats()), gv(gk.size());
     sm.d_k.get(gk.data(), gk.size());
@@ -1425,7 +1431,7 @@ void check_verify_refusals(SeededModel& sm) {
     const int64_t ws_floats = ergo::verify_workspace_floats(sm.dm, kN);
     Dev<float> d_ws((size_t) ws_floats), d_logits(kHVocab);
     Dev<int32_t> d_picks(kN);
-    std::vector<int32_t> gi((size_t) kLTopK), moe((size_t) kLayers * kN * kLTopK);
+    std::vector<int32_t> gi((size_t) kLTopK), moe((size_t) kLayers * kN * kLTopK, kUntouched);
     std::vector<float> gw((size_t) kLTopK), taps((size_t) kN * kNVerifyTaps * kHidden);
     const std::vector<float> zero(SeededModel::kv_floats(), 0.0f);
     sm.d_k.put(zero.data(), zero.size());
@@ -1438,25 +1444,29 @@ void check_verify_refusals(SeededModel& sm) {
         int64_t floats = 0;
         const int* tap_layers = kVerifyTaps;
         int n_taps = kNVerifyTaps;
-        bool with_picks = true, with_moe = true;
+        bool with_picks = true, with_moe = true, with_logits = true, with_d_picks = true, with_workspace = true;
         int top_k_cap = kLTopK;
     };
     auto refused = [&](const Call& c) {
         std::vector<int32_t> picks(kN, kUntouched);
         std::fill(taps.begin(), taps.end(), 0.0f);
+        std::fill(moe.begin(), moe.end(), kUntouched);
         ergo::VerifyOutput out;
         out.picks = c.with_picks ? picks.data() : nullptr; out.tap_layers = c.tap_layers; out.n_taps = c.n_taps;
         out.taps = c.n_taps > 0 ? taps.data() : nullptr; out.moe_idx = c.with_moe ? moe.data() : nullptr;
         out.top_k_cap = c.top_k_cap;
         const std::string what = std::string("verify_window_launch(") + c.what + ")";
-        expect_refused(ergo::verify_window_launch(sm.dm, {c.tokens, c.n, c.pos}, {d_ws.p, c.floats},
-                                                  {gi.data(), gw.data(), kLTopK}, d_logits.p, d_picks.p, out, nullptr),
+        expect_refused(ergo::verify_window_launch(sm.dm, {c.tokens, c.n, c.pos}, {c.with_workspace ? d_ws.p : nullptr, c.floats},
+                                                  {gi.data(), gw.data(), kLTopK}, c.with_logits ? d_logits.p : nullptr,
+                                                  c.with_d_picks ? d_picks.p : nullptr, out, nullptr),
                        what.c_str());
         expect(std::all_of(picks.begin(), picks.end(), [](int32_t p) { return p == kUntouched; }), what + ": a pick was written");
         expect(std::all_of(taps.begin(), taps.end(), [](float f) { return f == 0.0f; }), what + ": a tap was written");
-        std::vector<float> k(zero.size());
+        expect(std::all_of(moe.begin(), moe.end(), [](int32_t p) { return p == kUntouched; }), what + ": a routed expert was written");
+        std::vector<float> k(zero.size()), v(zero.size());
         sm.d_k.get(k.data(), k.size());
-        expect(k == zero, what + ": the KV cache was written");
+        sm.d_v.get(v.data(), v.size());
+        expect(k == zero && v == zero, what + ": the KV cache was written");
     };
     Call ok;
     ok.tokens = tokens;
@@ -1509,6 +1519,63 @@ void check_verify_refusals(SeededModel& sm) {
     c = broken("top_k_cap without a buffer");
     c.with_moe = false;
     refused(c);
+    c = broken("a buffer without top_k_cap");
+    c.top_k_cap = 0;
+    refused(c);
+    c = broken("negative tap count");
+    c.n_taps = -1;
+    refused(c);
+    c = broken("null logits");
+    c.with_logits = false;
+    refused(c);
+    c = broken("null device picks");
+    c.with_d_picks = false;
+    refused(c);
+    c = broken("null workspace");
+    c.with_workspace = false;
+    refused(c);
+}
+
+/// The two reports are independent: a window that asks for the taps only, the routed experts only or neither runs, its
+/// picks are the reference's, the report it asked for equals the reference's and the one it did not ask for is not written.
+void check_verify_report_modes(SeededModel& sm, const std::vector<int>& seq_picks) {
+    constexpr int kN = 4, kLayers = SeededModel::kLayers, kRow = SeededModel::kRow;
+    int32_t tokens[kN];
+    for (int r = 0; r < kN; ++r) tokens[r] = kVerifyTokens[r];
+    std::vector<std::vector<float>> hk((size_t) kLayers, std::vector<float>((size_t) kLSteps * kRow)), hv = hk;
+    std::vector<float*> kp, vp;
+    for (int l = 0; l < kLayers; ++l) {
+        kp.push_back(hk[(size_t) l].data());
+        vp.push_back(hv[(size_t) l].data());
+    }
+    ref::WindowOut wref;
+    ref::verify_window(sm.hm, {kVerifyTokens, kN, 0, kVerifyTaps, kNVerifyTaps, kLTopK}, {kp.data(), vp.data()}, wref);
+    const int64_t ws_floats = ergo::verify_workspace_floats(sm.dm, kN);
+    Dev<float> d_ws((size_t) ws_floats), d_logits(kHVocab);
+    Dev<int32_t> d_picks(kN);
+    for (int mode = 0; mode < 4; ++mode) {
+        const bool with_taps = mode & 1, with_moe = mode & 2;
+        const std::string tag = std::string("verify report modes: taps ") + (with_taps ? "on" : "off") + ", experts " +
+                                (with_moe ? "on" : "off");
+        std::vector<int32_t> gi((size_t) kLTopK), picks(kN, kUntouched), moe((size_t) kLayers * kN * kLTopK, kUntouched);
+        std::vector<float> gw((size_t) kLTopK), taps((size_t) kN * kNVerifyTaps * kHidden, 0.0f);
+        ergo::VerifyOutput out;
+        out.picks = picks.data();
+        if (with_taps) {
+            out.tap_layers = kVerifyTaps; out.n_taps = kNVerifyTaps; out.taps = taps.data();
+        }
+        if (with_moe) {
+            out.moe_idx = moe.data(); out.top_k_cap = kLTopK;
+        }
+        check(ergo::verify_window_launch(sm.dm, {tokens, kN, 0}, {d_ws.p, ws_floats}, {gi.data(), gw.data(), kLTopK},
+                                         d_logits.p, d_picks.p, out, nullptr), tag.c_str());
+        for (int r = 0; r < kN; ++r)
+            expect(picks[(size_t) r] == seq_picks[(size_t) r], tag + ": row " + std::to_string(r) + " pick");
+        if (with_taps) expect_ulps(taps, wref.taps, tag + " taps");
+        else expect(std::all_of(taps.begin(), taps.end(), [](float f) { return f == 0.0f; }), tag + ": taps written unasked");
+        if (with_moe) expect(std::equal(moe.begin(), moe.end(), wref.moe_idx.begin()), tag + ": routed experts differ");
+        else expect(std::all_of(moe.begin(), moe.end(), [](int32_t p) { return p == kUntouched; }), tag + ": experts written unasked");
+    }
 }
 
 /// verify_window_launch on two plans of windows over the same six tokens: {3 rows, 3 rows} (the second window reads the
@@ -1543,6 +1610,7 @@ void test_verify_window() {
         std::printf("verify_window: plan %d windows%s, picks equal n decode steps\n", plan_no, desc.c_str());
         ++plan_no;
     }
+    check_verify_report_modes(sm, seq_picks);
     check_verify_refusals(sm);
 }
 

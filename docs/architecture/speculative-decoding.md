@@ -23,6 +23,14 @@ With no compatible drafter the model runs without one and the log line starts `s
 - `kv_begin` / `kv_commit`: the committed length moves past the anchor row and the accepted drafts; rejected rows are overwritten by the next write.
 - `attention_rows`: the attention branch over the rows of a window, each row causal, computed row by row with the decode-step op as the reference a batched kernel will be held to. It refuses a window that runs past the KV cache. The test checks causality (a row's output does not change when later rows change), the cache rows written, and the refusals.
 
+## The k-token verify pass on the GPU (Ergo)
+
+`verify_window_launch` (`src/models/ergo/kernels/ops.cu`) is the target's check of a window: the anchor token and up to k drafted tokens, n rows at consecutive positions, in one pass over the layers. Every row is embedded, then the layers run in order with every row passing layer l before any row enters layer l + 1, each row on its own position's KV rows. Because a row's attention reads only the rows below it, the picks are those of n decode steps on the same tokens; the test holds them to `ref::decode_step` and to `ref::verify_window` (`src/models/ergo/ref_verify.hpp`, the layer-by-layer reference), with the taps and KV rows within one BF16 ulp and the routed experts exactly.
+
+Taking the rows layer by layer is what makes the expert union of the window known per layer: the call reports each row's routed experts per layer (`moe_idx`, `[n_layers, n, top_k_cap]`), and `expert_union` groups them so each expert is read once for the whole window. It also reports each row's residual stream after the tapped layers (`taps`, `[n, n_taps * hidden]`), the rows the drafter's `commit` takes. A tap is the stream after that layer has run (0-based).
+
+The call checks every input before its first launch (window inside the cache, tokens inside the vocabulary, tap layers inside the model, `moe_idx` and `top_k_cap` set together, with `top_k_cap` at least the widest MoE layer's `top_k`, buffers and workspace) and refuses with `cudaErrorInvalidValue`, leaving every output untouched.
+
 ## Result columns
 
 `spec_csv_header()` is `spec_method,spec_k,spec_acceptance`. A run without a drafter writes `none,0,0`.
