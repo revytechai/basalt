@@ -372,6 +372,89 @@ class Transpose(unittest.TestCase):
         self.assertIn("narrow --match", message)
         self.assertNotIn("--dry-run", message)
 
+    def test_a_refusal_for_a_meta_without_a_shape_says_nothing_was_changed(self):
+        pack = build_pack(self.t / "no_shape.basalt")
+        m = MF.ModelFile(str(pack))
+        meta = json.loads(m.read("meta"))
+        del meta["tensors"]["blk.0.ffn_up_shexp.weight"]["shape"]
+        raw = json.dumps(meta, separators=(",", ":")).encode()
+        off, size = m.section("meta")
+        with open(pack, "r+b") as f:
+            f.seek(off)
+            f.write(raw)
+            f.write(b" " * (size - len(raw)))
+        _rewrite_meta_digest(pack)
+        with self.assertRaises(ValueError) as c:
+            T.transpose(str(pack), UPCALL, str(self.t / "backup"))
+        self.assertIn("nothing was changed", str(c.exception))
+
+    def test_the_no_match_refusal_is_capped_and_says_why(self):
+        pack = build_pack(self.t / "many.basalt",
+                          tensors={f"blk.{i}.weight": ("BF16", [2, 2], i) for i in range(500)})
+        with self.assertRaises(ValueError) as c:
+            T.transpose(str(pack), r".*nothing_matches_this.*", str(self.t / "backup"))
+        message = str(c.exception)
+        self.assertLess(len(message.splitlines()), 30)
+        self.assertIn("whole name", message)
+        self.assertIn(".*", message)
+        self.assertIn("nothing was changed", message.splitlines()[0])
+
+    def test_the_undo_says_when_the_path_is_not_a_directory(self):
+        a_file = self.t / "a-file"
+        a_file.write_bytes(b"not a directory")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = T.main([str(self.pack), "--undo", str(a_file)])
+        self.assertEqual(rc, 2)
+        self.assertIn("is not a directory", stderr.getvalue())
+        self.assertNotIn("does not exist", stderr.getvalue())
+
+    def test_every_refusal_says_nothing_was_changed(self):
+        """Every refusal path says that nothing was changed."""
+        q8 = build_pack(self.t / "q8.basalt", tensors={"blk.0.ffn_up_shexp.weight": ("Q8_0", [3, 5], 1)})
+        one_d = build_pack(self.t / "one_d.basalt",
+                           tensors=dict(TENSORS, **{"blk.0.norm.weight": ("BF16", [4], 5)}))
+        parts = self.t / "parts"
+        parts.mkdir()
+        files = MF.resplit(str(self.pack), str(parts), 4 << 20)
+        existing = self.t / "existing"
+        existing.mkdir()
+        cases = {
+            "a type it cannot copy": (str(q8), UPCALL, str(self.t / "b1")),
+            "a tensor that is not 2-D": (str(one_d), r".*norm\.weight", str(self.t / "b2")),
+            "a pattern that matches nothing": (str(self.pack), r".*nothing.*", str(self.t / "b3")),
+            "a pack of parts": (files[0], UPCALL, str(self.t / "b4")),
+            "a backup path that exists": (str(self.pack), UPCALL, str(existing)),
+        }
+        for what, (pack, pattern, backup) in cases.items():
+            with self.subTest(what=what):
+                with self.assertRaises(ValueError) as c:
+                    T.transpose(pack, pattern, backup)
+                self.assertIn("nothing was changed", str(c.exception), what)
+
+    def test_the_page_says_what_the_tool_says(self):
+        page = (Path(__file__).resolve().parent.parent / "docs" / "model-file.md").read_text(encoding="utf-8")
+        section = page.split("## Transpose the tensors of a pack", 1)[1].split("\n## ", 1)[0]
+        for phrase in ("--dry-run", "whole name", "rebuild", "discard", "an undo makes the old copy valid again"):
+            self.assertIn(phrase, section, phrase)
+
+    def test_the_success_lines_are_short(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.transpose(str(self.pack), UPCALL, str(self.t / "backup"))
+        for line in out.getvalue().splitlines():
+            if line.startswith(("backup in", "to undo:")):
+                continue                      # the lines that carry a path
+            self.assertLess(len(line), 100, line)
+
+    def test_the_undo_says_when_the_path_does_not_exist(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = T.main([str(self.pack), "--undo", str(self.t / "no-such-dir")])
+        self.assertEqual(rc, 2)
+        self.assertIn("does not exist", stderr.getvalue())
+        self.assertIn("--backup", stderr.getvalue())
+
     def test_the_undo_command_is_pasteable(self):
         pack = self.t / "my pack.basalt"
         build_pack(pack)
@@ -380,8 +463,9 @@ class Transpose(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             T.transpose(str(pack), UPCALL, str(backup))
         command = [line for line in out.getvalue().splitlines() if line.startswith("to undo:")][-1]
-        self.assertIn("python3 tools/transpose_tensors.py", command)
         argv = shlex.split(command.split("to undo: ", 1)[1])
+        self.assertTrue(os.path.isabs(argv[1]), argv[1])
+        self.assertTrue(os.path.exists(argv[1]), argv[1])
         self.assertEqual(argv[2:], [str(pack), "--undo", str(backup)])
         self.assertEqual(T.main(argv[2:]), 0)
 
@@ -392,6 +476,8 @@ class Transpose(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("warm copy", text)
         self.assertIn("rebuild", text)
+        self.assertIn("discard", text)
+        self.assertIn("undo makes the old copy valid again", text)
 
     def test_an_existing_backup_directory_is_refused_before_anything_is_printed(self):
         backup = self.t / "backup"
