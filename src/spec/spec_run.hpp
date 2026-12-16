@@ -52,7 +52,9 @@ struct GenerateResult {
 /// target in one window and its tapped rows to the drafter; then each round drafts after the last committed token (the
 /// anchor), verifies anchor + drafts in one window, keeps the accepted prefix plus the target's own pick
 /// (greedy_accept) and gives the drafter the tapped rows of the kept positions. False, with err set, for an empty
-/// prompt, max_new < 1, or a failure of the target or the drafter.
+/// prompt, max_new < 1, a prompt that does not fit the cache, a drafter whose tap width differs from the target's (a
+/// target that taps nothing has width 0, so no drafter can use it), or a failure of the target or the drafter; a
+/// drafter that fails in the middle of a run is an error, never a silent switch to no drafter.
 bool generate_greedy(Verifier& target, Drafter* drafter, const GenerateRequest& req, GenerateResult& out,
                      std::string& err);
 

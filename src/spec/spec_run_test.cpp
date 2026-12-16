@@ -74,15 +74,16 @@ enum class Skill { Perfect, Wrong, Half };
 /// and a draft whose position does not follow its committed rows, so it checks the loop's commits.
 class ToyDrafter : public Drafter {
 public:
-    ToyDrafter(Skill skill, int k, bool tied_ok) : skill_(skill) {
+    ToyDrafter(Skill skill, int k) : skill_(skill) {
         decl_.method = "toy";
         decl_.name = "toy-drafter";
         decl_.block_size = k;
-        decl_.target.fill(tied_ok ? 0x42 : 0);
+        decl_.target.fill(0x42);
     }
     const DrafterDecl& decl() const override { return decl_; }
     int tap_width() const override { return kTapWidth; }
     bool commit(const float* taps, int n_rows, int64_t pos0, std::string& err) override {
+        if (++commit_calls_ == fail_commit_at) { err = "toy drafter: planned failure"; return false; }
         if (pos0 < 0 || pos0 > (int64_t) ctx_.size()) { err = "toy drafter: commit leaves a gap"; return false; }
         ctx_.resize((size_t) pos0);
         for (int i = 0; i < n_rows; ++i) {
@@ -93,6 +94,7 @@ public:
         return true;
     }
     bool draft(int32_t anchor, int64_t pos, DraftBlock& out, std::string& err) override {
+        if (++draft_calls_ == fail_draft_at) { err = "toy drafter: planned failure"; return false; }
         if ((int64_t) ctx_.size() != pos) { err = "toy drafter: committed rows do not end at the anchor"; return false; }
         std::vector<int32_t> seq = ctx_;
         seq.push_back(anchor);
@@ -105,7 +107,9 @@ public:
         return true;
     }
     int commits = 0;
+    int fail_commit_at = -1, fail_draft_at = -1;   // the call (counted from 1) that fails; -1: none
 private:
+    int commit_calls_ = 0, draft_calls_ = 0;
     DrafterDecl decl_;
     Skill skill_;
     std::vector<int32_t> ctx_;
@@ -141,7 +145,7 @@ void test_output_never_depends_on_the_drafter() {
             for (int mode = 0; mode < 4; ++mode) {
                 ToyTarget target(4096, kTapWidth);
                 std::unique_ptr<ToyDrafter> d;
-                if (mode > 0) d = std::make_unique<ToyDrafter>(mode == 1 ? Skill::Perfect : mode == 2 ? Skill::Wrong : Skill::Half, 4, true);
+                if (mode > 0) d = std::make_unique<ToyDrafter>(mode == 1 ? Skill::Perfect : mode == 2 ? Skill::Wrong : Skill::Half, 4);
                 GenerateResult out;
                 std::string err;
                 const bool ok = generate_greedy(target, d.get(), request(prompt, max_new), out, err);
@@ -165,7 +169,7 @@ void test_target_passes() {
     expect(generate_greedy(plain, nullptr, request(prompt, max_new), r0, err), "plain run: " + err);
     expect(r0.target_passes == (uint64_t) max_new - 1 && plain.calls == max_new, "no drafter: one window per token after the prompt window");
     ToyTarget fast(4096, kTapWidth);
-    ToyDrafter perfect(Skill::Perfect, 4, true);
+    ToyDrafter perfect(Skill::Perfect, 4);
     GenerateResult r1;
     expect(generate_greedy(fast, &perfect, request(prompt, max_new), r1, err), "perfect run: " + err);
     expect(r1.target_passes * 4 < r0.target_passes * 2, "a perfect drafter of 4 cut the target passes by more than half: " +
@@ -173,12 +177,12 @@ void test_target_passes() {
     expect(r1.stats.drafted > 0 && r1.stats.accepted == r1.stats.drafted, "a perfect drafter has every draft accepted");
     expect(r1.stats.method == "toy" && r1.stats.k == 4, "stats name the drafter's method and block size");
     ToyTarget slow(4096, kTapWidth);
-    ToyDrafter wrong(Skill::Wrong, 4, true);
+    ToyDrafter wrong(Skill::Wrong, 4);
     GenerateResult r2;
     expect(generate_greedy(slow, &wrong, request(prompt, max_new), r2, err), "wrong run: " + err);
     expect(r2.target_passes == r0.target_passes, "an always wrong drafter costs the same passes as none");
     ToyTarget mid(4096, kTapWidth);
-    ToyDrafter half(Skill::Half, 4, true);
+    ToyDrafter half(Skill::Half, 4);
     GenerateResult r3;
     expect(generate_greedy(mid, &half, request(prompt, max_new), r3, err), "half run: " + err);
     expect(r3.stats.accepted > 0 && r3.stats.accepted < r3.stats.drafted, "a half-right drafter is accepted in part");
@@ -193,7 +197,7 @@ void test_stop_and_capacity() {
     while (free_run[first] != stop) ++first;
     for (int mode = 0; mode < 2; ++mode) {
         ToyTarget target(4096, kTapWidth);
-        ToyDrafter d(Skill::Perfect, 4, true);
+        ToyDrafter d(Skill::Perfect, 4);
         GenerateResult out;
         std::string err;
         expect(generate_greedy(target, mode ? &d : nullptr, request(prompt, 30, stop), out, err), "stop run: " + err);
@@ -204,7 +208,7 @@ void test_stop_and_capacity() {
     for (int mode = 0; mode < 2; ++mode) {
         const int64_t capacity = 14;   // the prompt (3 rows) and the generated tokens' rows fit 14 positions
         ToyTarget target(capacity, kTapWidth);
-        ToyDrafter d(Skill::Perfect, 4, true);
+        ToyDrafter d(Skill::Perfect, 4);
         GenerateResult out;
         std::string err;
         expect(generate_greedy(target, mode ? &d : nullptr, request(prompt, 30), out, err), "capacity run: " + err);
@@ -229,15 +233,26 @@ void test_refusals() {
     expect(!generate_greedy(too_small, nullptr, request({1, 2, 3}, 4), out, err) && has(err, "prompt"), "a prompt longer than the cache is refused");
     err.clear();
     ToyTarget untapped(4096, 0);
-    ToyDrafter d(Skill::Perfect, 4, true);
+    ToyDrafter d(Skill::Perfect, 4);
     expect(!generate_greedy(untapped, &d, request({1}, 4), out, err) && has(err, "tap"), "a drafter on a target that taps nothing is refused");
+    err.clear();
+    ToyTarget wide(4096, kTapWidth + 1);
+    expect(!generate_greedy(wide, &d, request({1}, 4), out, err) && has(err, "width"), "a drafter and a target of different tap widths are refused");
+    for (int phase = 0; phase < 2; ++phase) {   // a drafter that fails mid-run is an error, not a silent fallback
+        err.clear();
+        ToyTarget target(4096, kTapWidth);
+        ToyDrafter failing(Skill::Perfect, 4);
+        (phase == 0 ? failing.fail_commit_at : failing.fail_draft_at) = 2;
+        expect(!generate_greedy(target, &failing, request({1, 2}, 30), out, err) && has(err, "planned failure"),
+               std::string("a drafter failing in ") + (phase == 0 ? "commit" : "draft") + " is an error");
+    }
 }
 
 DrafterFactory toy_factory(int* made, bool ok = true) {
     return [made, ok](const DrafterDecl& decl, std::string& err) -> std::unique_ptr<Drafter> {
         ++*made;
         if (!ok) { err = "cannot load " + decl.name; return nullptr; }
-        return std::make_unique<ToyDrafter>(Skill::Perfect, decl.block_size, true);
+        return std::make_unique<ToyDrafter>(Skill::Perfect, decl.block_size);
     };
 }
 
@@ -293,6 +308,18 @@ struct RunnerFixture {
     }
     }
 
+    void duplicate_names() {   // two entries named alike: the factory gets the one tied to this pack
+        cfg.found = {toy_decl("toy-drafter", 0x77, 3), toy_decl("toy-drafter", 0x42, 4)};
+        int block = 0;
+        cfg.make_drafter = [&](const DrafterDecl& d, std::string&) -> std::unique_ptr<Drafter> {
+            block = d.block_size;
+            return std::make_unique<ToyDrafter>(Skill::Perfect, d.block_size);
+        };
+        ToyTarget target(4096, kTapWidth);
+        expect(run_with_spec(target, cfg, request(prompt, 20), r, err), "duplicate names: " + err);
+        expect(block == 4, "the factory got the entry tied to this pack, not the other one of that name");
+    }
+
     void named_refusals() {
     for (const char* bad : {"other", "untied", "absent"}) {
         made = 0;
@@ -343,6 +370,7 @@ struct RunnerFixture {
 
 void test_choice_through_the_runner() {
     RunnerFixture().auto_off_named();
+    RunnerFixture().duplicate_names();
     RunnerFixture().named_refusals();
     RunnerFixture().auto_without_tied();
     RunnerFixture().load_failures();
@@ -359,6 +387,10 @@ void test_result_columns() {
     s.accepted = 30;
     expect(result_row("ergo,0.5", s) == "ergo,0.5,dspark,8,0.75", "a run with a drafter ends in its method, k and acceptance");
     expect(result_row("", none) == "none,0,0", "an empty base row gives the spec columns alone");
+    expect(result_header("") == spec_csv_header(), "an empty base header gives the spec columns alone");
+    s.drafted = 3;
+    s.accepted = 1;
+    expect(result_row("x", s) == "x,dspark,8,0.3333333333333333", "a ratio that does not terminate is written in full");
 }
 
 }  // namespace

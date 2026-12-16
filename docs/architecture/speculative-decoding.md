@@ -1,9 +1,14 @@
 # Generic speculative decoding
 
-**Not active yet:** the engine and the Ergo runner do not call this code yet. Until they do, every Ergo result is `spec: none`.
+Speculative decoding is optional, and it is used whenever a compatible drafter is available. The code is model-neutral and lives in `src/spec/generic_spec.hpp` and `src/spec/generic_spec.cpp`, with the batched rows of a verify window in `src/spec/verify_rows.hpp` and the decode loop and the call a runner makes in `src/spec/spec_run.hpp`.
 
-Speculative decoding is optional, and it is used whenever a compatible drafter is available. The code is model-neutral and lives in `src/spec/generic_spec.hpp` and `src/spec/generic_spec.cpp`, with the batched rows of a verify window in `src/spec/verify_rows.hpp`.
+## The call a runner makes
 
+`run_with_spec(target, config, request, result, err)` is the one call. The runner gives it the target model as a `Verifier` (the k-token verify pass: n rows through the model, the greedy pick after each row, and the tapped hidden states a drafter wants), and a `SpecRunConfig`: the `spec.drafter` value, the pack's source identity, the drafters found next to the pack (`find_drafters`) and a factory that loads one. It chooses the drafter (`select_drafter`), runs `generate_greedy` and hands back the tokens, the log line saying what was chosen and the `spec_*` columns (`result_header` and `result_row` add them after the runner's own).
+
+`generate_greedy` runs the prompt through the target in one window and commits its tapped rows to the drafter. Each round then asks the drafter for a block after the anchor (the last committed token, not yet run), verifies the anchor and the drafts in one window, keeps the accepted prefix plus the target's own pick (`greedy_accept`) and commits the tapped rows of the kept positions to the drafter. Rejected rows are never committed to the drafter, and the next window overwrites them in the KV cache. With no drafter the window is the anchor alone, a plain decode loop, so the tokens are the same either way. A block is cut so it never asks for more tokens than the run still needs or more rows than the cache holds; the run ends at `max_new` tokens, after a stop token, or when the cache is full.
+
+With `auto`, a drafter that is tied to the pack but cannot be loaded makes the run go on without one (`spec: none: ...` with the reason). A named drafter that is missing, not tied to the pack or not loadable is an error and nothing runs.
 ## Choosing a drafter
 
 `select_drafter(request, pack_identity, found)` decides:
