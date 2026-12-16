@@ -9,6 +9,8 @@ Speculative decoding is optional, and it is used whenever a compatible drafter i
 `generate_greedy` runs the prompt through the target in one window and commits its tapped rows to the drafter. Each round then asks the drafter for a block after the anchor (the last committed token, not yet run), verifies the anchor and the drafts in one window, keeps the accepted prefix plus the target's own pick (`greedy_accept`) and commits the tapped rows of the kept positions to the drafter. Rejected rows are never committed to the drafter, and the next window overwrites them in the KV cache. With no drafter the window is the anchor alone, a plain decode loop, so the tokens are the same either way. A block is cut so it never asks for more tokens than the run still needs or more rows than the cache holds; the run ends at `max_new` tokens, after a stop token, or when the cache is full.
 
 With `auto`, a drafter that is tied to the pack but cannot be loaded makes the run go on without one (`spec: none: ...` with the reason). A named drafter that is missing, not tied to the pack or not loadable is an error and nothing runs.
+
+`ErgoVerifier` (`src/models/ergo/kernels/spec_target.cuh`) is the Verifier of the Ergo model on the GPU: it runs a window with `verify_window_launch`, returns the taps of the layers the drafter taps, and keeps the routed experts of the last window so `layer_expert_union(layer)` gives the experts the window needs in that layer. A runner that has the model on the device builds one and passes it to `run_with_spec`; no runner program in this tree does that yet.
 ## Choosing a drafter
 
 `select_drafter(request, pack_identity, found)` decides:
