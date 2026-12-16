@@ -754,6 +754,12 @@ cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceS
     if (cudaError_t r = lm_head_launch(m.head, h, logits, rest, stream); r != cudaSuccess) return r;
     return argmax_launch(logits, m.vocab, pick, stream);
 }
+
+// verify_window_launch: red stub (2823), the implementation follows in the next commit.
+cudaError_t verify_window_launch(const ModelDevice&, const VerifyWindow&, DeviceSpan, MoePicks, float*, int32_t*,
+                                 const VerifyOutput&, cudaStream_t) {
+    return cudaErrorNotSupported;
+}
 namespace {
 
 /// One thread per value: the code of value j of its 32-value block sits in byte 1 + j / 4 at bit 2 (j % 4); the

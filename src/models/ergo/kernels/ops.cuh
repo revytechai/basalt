@@ -318,6 +318,44 @@ inline int64_t decode_workspace_floats(const ModelDevice& m) {
 /// outputs as undefined.
 cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceSpan workspace, MoePicks picks,
                                float* logits, int32_t* pick, cudaStream_t stream);
+/// A verify window (2823): the anchor token and the drafted tokens after it, n rows in all, run at positions pos ..
+/// pos + n - 1.
+struct VerifyWindow {
+    const int32_t* tokens = nullptr;   // host [n]
+    int n = 0;
+    int pos = 0;
+};
+
+/// What verify_window_launch hands back, all host memory.  picks is [n]: the greedy pick after each row.  taps, when
+/// n_taps > 0, is [n, n_taps * hidden]: row r's residual stream after each layer of tap_layers (0-based layer indices,
+/// each below n_layers), in tap order.  moe_idx, when set, is [n_layers, n, top_k_cap]: the routed experts of row r in
+/// layer l, -1 past the layer's top_k and on every row of a dense layer; top_k_cap must cover the widest MoE layer.
+struct VerifyOutput {
+    int32_t* picks = nullptr;
+    const int* tap_layers = nullptr;
+    int n_taps = 0;
+    float* taps = nullptr;
+    int32_t* moe_idx = nullptr;
+    int top_k_cap = 0;
+};
+
+/// The floats verify_window_launch needs as device scratch for a window of n rows: the residual streams of the
+/// first n - 1 rows, then decode_workspace_floats(m) (the last row's residual stream and the larger branch's scratch).
+inline int64_t verify_workspace_floats(const ModelDevice& m, int n) {
+    return (int64_t) (n > 0 ? n - 1 : 0) * m.hidden + decode_workspace_floats(m);
+}
+
+/// The k-token verify pass on the stream: the target checks a window's rows in one pass over the layers.  Every row is
+/// embedded, then the layers run in order with every row passing layer l before layer l + 1 (so the routed experts of
+/// the whole window are known per layer), each row on its own position's KV rows, and the head and the greedy pick
+/// are taken per row.  The picks are those of n decode_step_launch calls on the same tokens.  `logits` is [vocab] and
+/// `d_picks` [n] int32, both device scratch; picks (host) receives the routed experts of one row at a time.  Every
+/// input is checked before the first launch (the model, the window inside the cache, every token inside the
+/// vocabulary, the tap layers, the output buffers, the workspace length) and refused with cudaErrorInvalidValue,
+/// nothing launched.  After any other failure synchronize the stream and treat the caches and outputs as undefined.
+cudaError_t verify_window_launch(const ModelDevice& m, const VerifyWindow& w, DeviceSpan workspace, MoePicks picks,
+                                 float* logits, int32_t* d_picks, const VerifyOutput& out, cudaStream_t stream);
+
 /// q2.hpp's q2_dequant_row on the device: n values (a whole number of 32-value Q2 blocks, 9 bytes each) of q2 into
 /// out, level * 2^(s - 127) exactly as the CPU reference.  A null pointer, an n that is not positive or not whole
 /// blocks, or an n past INT_MAX launches nothing and returns cudaErrorInvalidValue.
