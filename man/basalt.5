@@ -268,12 +268,15 @@ The first 2-bit copy format
 is retired: it lost too much accuracy on real Ergo experts, and nothing writes
 it any more.
 .Sh SPECULATIVE DECODING
-Not active yet: the engine and the Ergo runner do not call this code yet, so
-no run reads
-.Li spec.drafter
-today and every Ergo result is
+A runner reaches it through one call,
+.Fn run_with_spec ,
+given the target model's k-token verify pass and the drafters found next to
+the pack; the Ergo model on the GPU provides that pass.
+No runner program in this source tree calls it yet, so until one does, a run
+that does not go through that call reports
 .Ql spec: none .
-The rest of this section describes the intended behaviour.
+The generated tokens are the same whatever the drafter: a drafter changes how
+many passes of the target a token costs, never the tokens.
 .Pp
 Speculative decoding is optional, and it is used whenever a compatible drafter
 is available.
@@ -289,7 +292,6 @@ A drafter made for other model files, or one that records no identity, is never
 compatible.
 .Bl -tag -width Ds
 .It Li spec.drafter
-Reserved: no run reads this key yet.
 A string.
 .Cm auto
 (the default) uses a compatible drafter when one is found, the first by name
@@ -304,6 +306,10 @@ With no compatible drafter the model runs without one, the log says
 .Ql spec: none
 and why, and the result row reports
 .Ql none .
+A compatible drafter that cannot be loaded is treated the same way under
+.Cm auto ,
+with the reason in the log line; a named drafter that cannot be loaded stops
+the run with an error.
 .Pp
 Each result row carries three columns:
 .Li spec_method

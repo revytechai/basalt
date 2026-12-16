@@ -754,6 +754,91 @@ cudaError_t decode_step_launch(const ModelDevice& m, int token, int pos, DeviceS
     if (cudaError_t r = lm_head_launch(m.head, h, logits, rest, stream); r != cudaSuccess) return r;
     return argmax_launch(logits, m.vocab, pick, stream);
 }
+
+namespace {
+
+/// A dense layer (dense_ff > 0, the same test layer_step_launch makes) routes nothing; every other layer is an MoE layer.
+bool is_dense(const LayerDevice& L) { return L.dense_ff > 0; }
+
+/// The widest top_k of the model's MoE layers (0 when every layer is dense).
+int widest_top_k(const ModelDevice& m) {
+    int most = 0;
+    for (int l = 0; l < m.n_layers; ++l)
+        if (!is_dense(m.layers[l]) && m.layers[l].moe.top_k > most) most = m.layers[l].moe.top_k;
+    return most;
+}
+
+/// What verify_window_launch checks before its first launch: the window inside the cache and the vocabulary, the output
+/// buffers and their sizes against the window, the tap layers inside the model, and (through model_valid, on the last
+/// row's residual-stream slot, which is where decode_step_launch keeps its own) the model's wiring, the scratch and the
+/// MoE picks buffer.
+bool verify_valid(const ModelDevice& m, const VerifyWindow& w, const DeviceSpan& workspace, const MoePicks& picks,
+                  const float* logits, const int32_t* d_picks, const VerifyOutput& out) {
+    if (!w.tokens || w.n <= 0 || w.pos < 0 || !m.layers || m.n_layers <= 0 || m.hidden <= 0) return false;
+    if ((int64_t) w.pos + w.n > m.kv.n_pos) return false;
+    if (!out.picks || out.n_taps < 0 || out.top_k_cap < 0) return false;
+    if (out.n_taps > 0 && (!out.tap_layers || !out.taps)) return false;
+    for (int t = 0; t < out.n_taps; ++t)
+        if (out.tap_layers[t] < 0 || out.tap_layers[t] >= m.n_layers) return false;
+    if ((out.moe_idx != nullptr) != (out.top_k_cap > 0)) return false;   // both set, or both unset
+    if (out.moe_idx && out.top_k_cap < widest_top_k(m)) return false;
+    if (!workspace.p || workspace.floats < verify_workspace_floats(m, w.n)) return false;
+    for (int r = 0; r < w.n; ++r)
+        if (w.tokens[r] < 0 || w.tokens[r] >= m.vocab) return false;
+    const int64_t before_last = (int64_t) (w.n - 1) * m.hidden;
+    const DeviceSpan last{workspace.p + before_last, workspace.floats - before_last};
+    return model_valid(m, w.tokens[w.n - 1], w.pos + w.n - 1, last, picks, logits, d_picks);
+}
+
+/// After row r ran layer l: its routed experts into the report, and its residual stream into every tap of that layer.
+cudaError_t report_row(const ModelDevice& m, const VerifyWindow& w, const VerifyOutput& out, const MoePicks& picks,
+                       int l, int r, const float* h, cudaStream_t stream) {
+    if (out.moe_idx) {
+        const int top_k = is_dense(m.layers[l]) ? 0 : m.layers[l].moe.top_k;
+        int32_t* const row = out.moe_idx + ((size_t) l * (size_t) w.n + (size_t) r) * (size_t) out.top_k_cap;
+        for (int j = 0; j < out.top_k_cap; ++j) row[j] = j < top_k ? picks.idx[j] : -1;
+    }
+    for (int t = 0; t < out.n_taps; ++t) {
+        if (out.tap_layers[t] != l) continue;
+        float* const dst = out.taps + ((size_t) r * (size_t) out.n_taps + (size_t) t) * (size_t) m.hidden;
+        if (cudaError_t e = cudaMemcpyAsync(dst, h, sizeof(float) * (size_t) m.hidden, cudaMemcpyDeviceToHost, stream);
+            e != cudaSuccess)
+            return e;
+    }
+    return cudaSuccess;
+}
+
+}  // namespace
+
+cudaError_t verify_window_launch(const ModelDevice& m, const VerifyWindow& w, DeviceSpan workspace, MoePicks moe_scratch,
+                                 float* logits, int32_t* d_picks, const VerifyOutput& out, cudaStream_t stream) {
+    if (!verify_valid(m, w, workspace, moe_scratch, logits, d_picks, out)) return cudaErrorInvalidValue;
+    const size_t hidden = (size_t) m.hidden;
+    float* const rows = workspace.p;   // row r's residual stream at rows + r * hidden
+    const DeviceSpan rest{workspace.p + (size_t) w.n * hidden, workspace.floats - (int64_t) w.n * m.hidden};
+    for (int r = 0; r < w.n; ++r)
+        if (cudaError_t e = embed_launch(m.embd, m.hidden, m.vocab, w.tokens[r], rows + (size_t) r * hidden, stream);
+            e != cudaSuccess)
+            return e;
+    for (int l = 0; l < m.n_layers; ++l)
+        for (int r = 0; r < w.n; ++r) {
+            float* const h = rows + (size_t) r * hidden;
+            if (cudaError_t e = layer_step_launch(m.layers[l], h, kv_layer_k(m.kv, l), kv_layer_v(m.kv, l), w.pos + r,
+                                                  rest, moe_scratch, stream);
+                e != cudaSuccess)
+                return e;
+            if (cudaError_t e = report_row(m, w, out, moe_scratch, l, r, h, stream); e != cudaSuccess) return e;
+        }
+    for (int r = 0; r < w.n; ++r) {
+        if (cudaError_t e = lm_head_launch(m.head, rows + (size_t) r * hidden, logits, rest, stream); e != cudaSuccess)
+            return e;
+        if (cudaError_t e = argmax_launch(logits, m.vocab, d_picks + r, stream); e != cudaSuccess) return e;
+    }
+    if (cudaError_t e = cudaMemcpyAsync(out.picks, d_picks, sizeof(int32_t) * (size_t) w.n, cudaMemcpyDeviceToHost, stream);
+        e != cudaSuccess)
+        return e;
+    return cudaStreamSynchronize(stream);
+}
 namespace {
 
 /// One thread per value: the code of value j of its 32-value block sits in byte 1 + j / 4 at bit 2 (j % 4); the

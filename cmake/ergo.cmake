@@ -45,9 +45,10 @@ endif()
 if(BASALT_CUDA)
   # the ops of src/models/ergo/ref_ops.hpp on the device (kernels/ops.cu): the RMS norm, the residual gate, the sigmoid
   # top-k router, the two MXFP4 products of a routed expert and the BF16 rounding that closes it
-  add_library(ergo_kernels STATIC src/models/ergo/kernels/ops.cu)
+  add_library(ergo_kernels STATIC src/models/ergo/kernels/ops.cu src/models/ergo/kernels/spec_target.cu)
   target_include_directories(ergo_kernels PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
-  target_link_libraries(ergo_kernels PUBLIC ${_gpu_runtime_target})
+  # spec_target.cu is the speculative loop's view of the model (spec::Verifier over verify_window_launch)
+  target_link_libraries(ergo_kernels PUBLIC ${_gpu_runtime_target} spec_run)
   if(BUILD_TESTING)
     # every launcher against the CPU reference on the same seeded inputs, plus the router's tie rule and short row, the
     # expert on testdata/ref_ops_blob.bin and each launcher's geometry refusals
