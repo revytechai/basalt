@@ -442,7 +442,25 @@ class Transpose(unittest.TestCase):
         self.assertIn("--backup", stderr.getvalue())
         self.assertIn("nothing was changed", stderr.getvalue())
 
-    def test_the_refusal_for_a_pack_that_ends_inside_a_tensor(self):
+    def test_the_backup_directory_is_left_with_a_partial_backup_when_the_backup_fails(self):
+        """The tool never removes a directory by path: it leaves the partial backup and names it."""
+        real = T._write_backup
+        backup = self.t / "backup"
+
+        def failing(path, target, head, meta_raw, plan, f):
+            (Path(target) / "header.bin").write_bytes(b"half a backup")
+            raise OSError("no space left on device")
+
+        T._write_backup = failing
+        try:
+            with self.assertRaises(OSError):
+                T.transpose(str(self.pack), UPCALL, str(backup))
+        finally:
+            T._write_backup = real
+        self.assertTrue(backup.is_dir())
+        self.assertTrue((backup / "header.bin").is_file())
+
+    def test_the_refusal_for_a_pack_that_ends_inside_a_tensor_names_the_partial_backup(self):
         pack = build_pack(self.t / "short.basalt", meta_first=True)
         m = MF.ModelFile(str(pack))
         entry = json.loads(m.read("meta"))["tensors"]["blk.1.ffn_up_shexp.weight"]
@@ -457,9 +475,38 @@ class Transpose(unittest.TestCase):
         backup = self.t / "backup"
         with self.assertRaises(ValueError) as c:
             T.transpose(str(pack), UPCALL, str(backup))
-        self.assertIn("nothing was changed", str(c.exception))
+        message = str(c.exception)
+        self.assertIn("ends inside its bytes", message)
+        self.assertIn("nothing was changed", message)
+        self.assertIn(str(backup), message)
         self.assertEqual(pack.read_bytes(), before)
-        self.assertFalse(backup.exists())
+
+    def test_a_backup_path_whose_parent_is_missing_is_created(self):
+        backup = self.t / "new-parent" / "backup"
+        T.transpose(str(self.pack), UPCALL, str(backup))
+        self.assertTrue((backup / "manifest.json").is_file())
+
+    def test_a_backup_path_with_a_trailing_separator_is_the_same_directory(self):
+        backup = str(self.t / "backup") + os.sep
+        T.transpose(str(self.pack), UPCALL, backup)
+        self.assertTrue((self.t / "backup" / "manifest.json").is_file())
+
+    def test_an_existing_backup_directory_is_never_replaced(self):
+        backup = self.t / "backup"
+        backup.mkdir()
+        before = backup.stat().st_ino
+        with self.assertRaises(ValueError) as c:
+            T.transpose(str(self.pack), UPCALL, str(backup))
+        self.assertIn("exists", str(c.exception))
+        self.assertEqual(backup.stat().st_ino, before)
+
+    def test_a_directory_that_is_not_the_tools_is_never_removed(self):
+        backup = self.t / "backup"
+        backup.mkdir()
+        (backup / "sentinel").write_bytes(b"mine")
+        with self.assertRaises(ValueError):
+            T.transpose(str(self.pack), UPCALL, str(backup))
+        self.assertTrue((backup / "sentinel").exists())
 
     def test_every_refusal_says_nothing_was_changed(self):
         """Every refusal path says that nothing was changed."""

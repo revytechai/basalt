@@ -28,7 +28,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import sys
 from importlib import import_module
 from pathlib import Path
@@ -51,7 +50,7 @@ MANIFEST_VERSION = 1
 # What a refusal says after it: nothing was changed.
 NO_CHANGE = "nothing was changed"
 # The refusal for a run without a backup directory.
-NO_BACKUP = f"a backup directory is needed (backup=None); {NO_CHANGE}"
+NO_BACKUP = f"a backup directory is needed (the backup argument); {NO_CHANGE}"
 # The same, for the command line.
 NO_BACKUP_CLI = f"--backup DIR is needed (or --dry-run to list what would change); {NO_CHANGE}"
 # What to do when the pattern picked a tensor the tool cannot copy.
@@ -187,32 +186,35 @@ def _rewrite_header(f, head: bytes, changed: set[str]) -> None:
     _sync(f)
 
 
-def _backup(path: str, backup: str, head: bytes, meta_raw: bytes, plan: list[dict], f) -> None:
-    """The backup directory: the header, the meta and every picked tensor's bytes, so the undo can restore every byte.
-    Nothing of the pack is touched before this is complete; a failure here leaves no half-made directory behind."""
+def _reserve(backup: str) -> str:
+    """The backup directory the tool makes: the path normalized, the directory created (it fails when the path is
+    taken), and the directory returned."""
+    target = os.path.normpath(os.path.abspath(backup))
     try:
-        _write_backup(path, backup, head, meta_raw, plan, f)
-    except BaseException:
-        shutil.rmtree(backup, ignore_errors=True)      # the tool made this directory, so the tool removes it
-        raise
+        os.makedirs(target, exist_ok=False)        # the tool's own directory: it fails if the path exists
+    except FileExistsError:
+        raise ValueError(f"{target}: the backup path exists; use a new one; {NO_CHANGE}") from None
+    return target
 
 
-def _write_backup(path: str, backup: str, head: bytes, meta_raw: bytes, plan: list[dict], f) -> None:
-    """The header, the meta and every picked tensor's bytes, and the manifest that names them."""
-    with open(os.path.join(backup, HEADER_NAME), "wb") as u:
+def _write_backup(path: str, target: str, head: bytes, meta_raw: bytes, plan: list[dict], f) -> None:
+    """The header, the meta and every picked tensor's bytes, and the manifest that names them. The manifest is
+    written last, so a backup that is not complete is never usable."""
+    with open(os.path.join(target, HEADER_NAME), "wb") as u:
         u.write(head)
         _sync(u)
-    with open(os.path.join(backup, META_NAME), "wb") as u:
+    with open(os.path.join(target, META_NAME), "wb") as u:
         u.write(meta_raw)
         _sync(u)
     for rec in plan:
         f.seek(rec["offset"])
         raw = f.read(rec["bytes"])
         if len(raw) != rec["bytes"]:
-            raise ValueError(f"{rec['name']}: the pack ends inside its bytes; {NO_CHANGE}")
+            raise ValueError(f"{rec['name']}: the pack ends inside its bytes; {NO_CHANGE}; the backup directory "
+                             f"{target} holds a partial backup: remove it before trying again")
         rec["file"] = re.sub(r"[^A-Za-z0-9_.-]", "_", rec["name"]) + ".bin"
         rec["sha256"] = hashlib.sha256(raw).hexdigest()
-        with open(os.path.join(backup, rec["file"]), "wb") as u:
+        with open(os.path.join(target, rec["file"]), "wb") as u:
             u.write(raw)
             _sync(u)
     manifest = {"version": MANIFEST_VERSION, "pack": os.path.basename(path),
@@ -220,7 +222,7 @@ def _write_backup(path: str, backup: str, head: bytes, meta_raw: bytes, plan: li
                 "header_sha256": hashlib.sha256(head).hexdigest(),
                 "tensors": [{k: rec[k] for k in ("name", "section", "offset", "bytes", "shape", "type",
                                                  "file", "sha256")} for rec in plan]}
-    with open(os.path.join(backup, MANIFEST_NAME), "w") as u:
+    with open(os.path.join(target, MANIFEST_NAME), "w") as u:
         json.dump(manifest, u, indent=1)
         _sync(u)
 
@@ -269,18 +271,18 @@ def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False
         return [rec["name"] for rec in plan]
     if os.path.exists(backup):
         raise ValueError(f"{backup}: the backup path exists; use a new one; {NO_CHANGE}")
+    target = _reserve(backup)          # the directory is taken before anything is printed
     print(f"{_count(len(plan), 'tensor')} to transpose in {', '.join(sorted({rec['section'] for rec in plan}))}")
-    os.makedirs(backup)
     with open(path, "r+b") as f:
         head = f.read(MF.HEADER_BYTES)
-        _backup(path, backup, head, meta_raw, plan, f)
-        print(f"backup in {backup}: the header, the meta and {_count(len(plan), 'tensor')}")
-        _patch(f, backup, plan, head)
+        _write_backup(path, target, head, meta_raw, plan, f)
+        print(f"backup in {target}: the header, the meta and {_count(len(plan), 'tensor')}")
+        _patch(f, target, plan, head)
     print(f"{_count(len(plan), 'tensor')} transposed")
     print("a warm copy of the old bytes is refused from now on")
     print("rebuild it (the engine's copy of this pack's experts, a file beside the pack) or discard it")
     print("an undo makes the old copy valid again, as long as the pack is not changed since")
-    print(f"to undo: python3 {shlex.quote(TOOL)} {shlex.quote(path)} --undo {shlex.quote(backup)}")
+    print(f"to undo: python3 {shlex.quote(TOOL)} {shlex.quote(path)} --undo {shlex.quote(target)}")
     return [rec["name"] for rec in plan]
 
 
@@ -291,6 +293,7 @@ def undo(path: str, backup: str) -> None:
         raise ValueError(f"{backup}: does not exist; use the DIR you gave --backup")
     if not os.path.isdir(backup):
         raise ValueError(f"{backup}: is not a directory; use the DIR you gave --backup")
+    backup = os.path.normpath(os.path.abspath(backup))
     manifest_path = os.path.join(backup, MANIFEST_NAME)
     if not os.path.isfile(manifest_path):
         raise ValueError(f"{backup}: not a backup directory (no {MANIFEST_NAME}); use the DIR you gave --backup")
@@ -322,7 +325,7 @@ def undo(path: str, backup: str) -> None:
         write_at(f, meta_off, meta_raw)
         write_at(f, 0, head)
         _sync(f)
-    print(f"restored {len(restored)} tensors, the meta and the header from {backup}")
+    print(f"restored {_count(len(restored), 'tensor')}, the meta and the header from {backup}")
 
 
 def main(argv: list[str] | None = None) -> int:
