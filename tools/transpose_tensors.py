@@ -200,31 +200,34 @@ def _reserve(backup: str) -> str:
 def _write_backup(path: str, target: str, head: bytes, meta_raw: bytes, plan: list[dict], f) -> None:
     """The header, the meta and every picked tensor's bytes, and the manifest that names them. The manifest is
     written last, so a backup that is not complete is never usable."""
-    with open(os.path.join(target, HEADER_NAME), "wb") as u:
-        u.write(head)
-        _sync(u)
-    with open(os.path.join(target, META_NAME), "wb") as u:
-        u.write(meta_raw)
-        _sync(u)
-    for rec in plan:
-        f.seek(rec["offset"])
-        raw = f.read(rec["bytes"])
-        if len(raw) != rec["bytes"]:
-            raise ValueError(f"{rec['name']}: the pack ends inside its bytes; {NO_CHANGE}; the backup directory "
-                             f"{target} holds a partial backup: remove it before trying again")
-        rec["file"] = re.sub(r"[^A-Za-z0-9_.-]", "_", rec["name"]) + ".bin"
-        rec["sha256"] = hashlib.sha256(raw).hexdigest()
-        with open(os.path.join(target, rec["file"]), "wb") as u:
-            u.write(raw)
+    try:
+        with open(os.path.join(target, HEADER_NAME), "wb") as u:
+            u.write(head)
             _sync(u)
-    manifest = {"version": MANIFEST_VERSION, "pack": os.path.basename(path),
-                "pack_bytes": os.path.getsize(path),
-                "header_sha256": hashlib.sha256(head).hexdigest(),
-                "tensors": [{k: rec[k] for k in ("name", "section", "offset", "bytes", "shape", "type",
-                                                 "file", "sha256")} for rec in plan]}
-    with open(os.path.join(target, MANIFEST_NAME), "w") as u:
-        json.dump(manifest, u, indent=1)
-        _sync(u)
+        with open(os.path.join(target, META_NAME), "wb") as u:
+            u.write(meta_raw)
+            _sync(u)
+        for rec in plan:
+            f.seek(rec["offset"])
+            raw = f.read(rec["bytes"])
+            if len(raw) != rec["bytes"]:
+                raise ValueError(f"{rec['name']}: the pack ends inside its bytes; {NO_CHANGE}; the backup directory "
+                                 f"{target} holds a partial backup: remove it before trying again")
+            rec["file"] = re.sub(r"[^A-Za-z0-9_.-]", "_", rec["name"]) + ".bin"
+            rec["sha256"] = hashlib.sha256(raw).hexdigest()
+            with open(os.path.join(target, rec["file"]), "wb") as u:
+                u.write(raw)
+                _sync(u)
+        manifest = {"version": MANIFEST_VERSION, "pack": os.path.basename(path),
+                    "pack_bytes": os.path.getsize(path),
+                    "header_sha256": hashlib.sha256(head).hexdigest(),
+                    "tensors": [{k: rec[k] for k in ("name", "section", "offset", "bytes", "shape", "type",
+                                                     "file", "sha256")} for rec in plan]}
+        with open(os.path.join(target, MANIFEST_NAME), "w") as u:
+            json.dump(manifest, u, indent=1)
+            _sync(u)
+    except OSError as e:
+        raise ValueError(f"{e}; the backup directory {target} holds a partial backup: remove it before trying again") from e
 
 
 def _patch(f, backup: str, plan: list[dict], head: bytes) -> None:
@@ -272,7 +275,15 @@ def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False
     if os.path.exists(backup):
         raise ValueError(f"{backup}: the backup path exists; use a new one; {NO_CHANGE}")
     target = _reserve(backup)          # the directory is taken before anything is printed
-    print(f"{_count(len(plan), 'tensor')} to transpose in {', '.join(sorted({rec['section'] for rec in plan}))}")
+    try:
+        print(f"{_count(len(plan), 'tensor')} to transpose in "
+              f"{', '.join(sorted({rec['section'] for rec in plan}))}")
+    except BaseException as e:
+        try:
+            os.rmdir(target)          # the tool made it and nothing is in it
+        except OSError as cleanup_error:
+            e.add_note(f"the backup directory {target} could not be removed: {cleanup_error}")
+        raise
     with open(path, "r+b") as f:
         head = f.read(MF.HEADER_BYTES)
         _write_backup(path, target, head, meta_raw, plan, f)

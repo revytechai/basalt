@@ -481,6 +481,47 @@ class Transpose(unittest.TestCase):
         self.assertIn(str(backup), message)
         self.assertEqual(pack.read_bytes(), before)
 
+    def test_a_backup_that_fails_while_it_is_written_names_the_directory(self):
+        real = T._sync
+
+        def failing(f):
+            raise OSError(28, "No space left on device")
+
+        T._sync = failing
+        backup = self.t / "backup"
+        try:
+            with self.assertRaises(ValueError) as c:
+                T.transpose(str(self.pack), UPCALL, str(backup))
+        finally:
+            T._sync = real
+        self.assertIn(str(backup), str(c.exception))
+        self.assertIn("partial backup", str(c.exception))
+
+    def test_a_closed_stdout_leaves_no_backup_directory(self):
+        class Broken:
+            """A stdout that fails: a pipe that ends (an OSError) and a closed file (a ValueError)."""
+
+            def __init__(self, error):
+                self.error = error
+
+            def write(self, text):
+                raise self.error
+
+            def flush(self):
+                pass
+
+        backup = self.t / "backup"
+        for error in (BrokenPipeError(32, "Broken pipe"), ValueError("I/O operation on closed file")):
+            with self.subTest(error=type(error).__name__):
+                saved = sys.stdout
+                sys.stdout = Broken(error)
+                try:
+                    with self.assertRaises(type(error)):
+                        T.transpose(str(self.pack), UPCALL, str(backup))
+                finally:
+                    sys.stdout = saved
+                self.assertFalse(backup.exists())
+
     def test_a_backup_path_whose_parent_is_missing_is_created(self):
         backup = self.t / "new-parent" / "backup"
         T.transpose(str(self.pack), UPCALL, str(backup))
