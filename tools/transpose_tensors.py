@@ -4,17 +4,24 @@
     transpose_tensors.py PACK --match REGEX --backup DIR [--dry-run]
     transpose_tensors.py PACK --undo DIR
 
-A pack declares each tensor's shape as [columns, rows]: the loader reads the bytes as rows of columns elements, so
-a shape of [3, 5] is five rows of three values. The bytes of a tensor in the wrong orientation are stored the other
-way round, as columns rows of rows elements: for a shape of [3, 5], three rows of five values. This tool rewrites
-them as five rows of three, the orientation the shape declares, and leaves the shape alone, so the loader reads the
-matrix the bytes held, transposed. The declared shape stays because the loader reads the bytes through the GGUF
-header's ne, and a section cannot grow in place.
+A pack declares each tensor's shape as [columns, rows]: the loader reads the bytes as rows of columns elements,
+so a shape of [3, 5] is five rows of three values. The bytes of a tensor in the wrong orientation are stored the
+other way round, as columns rows of rows elements: for a shape of [3, 5], three rows of five values. This tool
+writes them in the declared orientation, so the loader reads the matrix the bytes held, transposed. The declared
+shape stays: the loader reads the bytes through the GGUF header's ne, and a section cannot grow in place.
 
 The tensors are picked by a regular expression over the meta section's tensor table (name -> type, shape, offset in
-its section); the whole name must match. Each picked tensor must be 2-D and BF16 or F32. Before anything changes,
-the backup directory (new) gets the header, the meta and every picked tensor's bytes, so --undo puts every byte
-back; a failure in the middle restores the pack from that backup.
+its section); the whole name must match. Each picked tensor must be 2-D and BF16 or F32.
+
+Before the pack is touched, the backup directory (new) gets the header, the meta and every picked tensor's bytes,
+and the tool reads that backup back before it writes the first byte of the pack: a backup that cannot be read is
+not a backup. --undo DIR puts every byte back. It refuses a pack this backup did not make (the backup names the
+pack's header before and after the patch), and it restores a pack whose header an interrupted run left torn.
+
+Everything the tool does with the pack goes through the pack's own file object, and everything it does with the
+backup through the backup directory's handle, so a path that is replaced under the tool cannot redirect a write.
+The pack is locked while it is patched, so two runs cannot start from different preimages. The bytes move in
+chunks, so the memory does not grow with the pack.
 
 The changed sections' SHA-256s are read from the file again and the header is rewritten, so the pack's source
 identity (src/moe/pack_identity.hpp) moves with them: a warm copy of the old bytes is refused afterwards, as it
@@ -23,18 +30,17 @@ must be. One file only: a pack of parts is refused (join it first with tools/res
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import re
-import shlex
 import sys
 from importlib import import_module
 from pathlib import Path
 
 import numpy as np
 
-# The pack format's reader and writer, from this tool's own directory (tools/), so the tool runs from anywhere.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 MF = import_module("model_file")
 
@@ -46,17 +52,21 @@ DEFAULT_SECTION = "gguf"
 HEADER_NAME = "header.bin"
 META_NAME = "meta.bin"
 MANIFEST_NAME = "manifest.json"
-MANIFEST_VERSION = 1
-# What a refusal says after it: nothing was changed.
-NO_CHANGE = "nothing was changed"
-# The refusal for a run without a backup directory.
-NO_BACKUP = f"a backup directory is needed (the backup argument); {NO_CHANGE}"
-# The same, for the command line.
-NO_BACKUP_CLI = f"--backup DIR is needed (or --dry-run to list what would change); {NO_CHANGE}"
-# What to do when the pattern picked a tensor the tool cannot copy.
-NARROW = "narrow --match so it leaves this tensor out"
+MANIFEST_VERSION = 2
+# The backup's tensor files are numbered, never named after the tensor: two tensors can sanitize to the same name,
+# and a tensor can be called "header".
+TENSOR_FILE = "tensor-%04d.bin"
+# The bytes moved at once.
+CHUNK = 64 << 20
 # How many tensor names a refusal lists before it says how many more there are.
 NAMES_SHOWN = 20
+# What a refusal says after it.
+NO_CHANGE = "nothing was changed"
+# What to do when the pattern picked a tensor the tool cannot copy.
+NARROW = "narrow --match so it leaves this tensor out"
+# The refusal for a run without a backup directory.
+NO_BACKUP = f"a backup directory is needed (the backup argument); {NO_CHANGE}"
+NO_BACKUP_CLI = f"--backup DIR is needed (or --dry-run to list what would change); {NO_CHANGE}"
 # The tool's own path, so the command it prints runs from any directory.
 TOOL = str(Path(__file__).resolve())
 
@@ -66,30 +76,60 @@ def _count(n: int, what: str) -> str:
     return f"{n} {what}" if n == 1 else f"{n} {what}s"
 
 
-def _sync(f) -> None:
+def _sync(fd: int) -> None:
     """The file's bytes on the disk, not in the buffer."""
-    f.flush()
-    os.fsync(f.fileno())
+    os.fsync(fd)
 
 
-def write_at(f, off: int, data: bytes) -> None:
-    """Writes data at off in f: the one place the tool writes bytes into a pack."""
-    f.seek(off)
-    f.write(data)
-
-
-def _digest(f, off: int, size: int) -> bytes:
-    """The SHA-256 of the size bytes at off of f."""
-    h = hashlib.sha256()
-    f.seek(off)
-    left = size
-    while left:
-        b = f.read(min(MF.COPY_CHUNK, left))
+def _read_at(fd: int, off: int, size: int) -> bytes:
+    """The size bytes at off of the file object fd."""
+    os.lseek(fd, off, os.SEEK_SET)
+    out = bytearray()
+    while len(out) < size:
+        b = os.read(fd, min(CHUNK, size - len(out)))
         if not b:
-            raise ValueError("the pack ends inside a section")
-        h.update(b)
-        left -= len(b)
-    return h.digest()
+            break
+        out += b
+    return bytes(out)
+
+
+def _write_at(fd: int, off: int, data: bytes) -> None:
+    """The data at off of the file object fd."""
+    os.lseek(fd, off, os.SEEK_SET)
+    left = data
+    while left:
+        n = os.write(fd, left)
+        if n <= 0:
+            raise OSError(errno.EIO, "the write made no progress")
+        left = left[n:]
+
+
+def _header_of(fd: int) -> dict:
+    """The pack's header and its section table, read from the file object."""
+    head = _read_at(fd, 0, MF.HEADER_BYTES)
+    if len(head) < MF.HEADER_BYTES:
+        raise ValueError("the pack is shorter than its header")
+    magic, version, n, file_bytes, part, extra, _pad, pack_id = MF.HEADER.unpack_from(head, 0)
+    if magic != MF.MAGIC:
+        raise ValueError("the pack's header is not a .basalt header (it is damaged, or this is not a pack)")
+    sections = {}
+    for i in range(n):
+        raw_name, off, size, digest, pt, _rest = MF.ENTRY.unpack_from(head, MF.HEADER.size + i * MF.ENTRY.size)
+        sections[raw_name.rstrip(b"\0").decode()] = {"offset": off, "bytes": size, "sha256": digest, "part": pt}
+    return {"header": head, "version": version, "file_bytes": file_bytes, "part": part, "extra": extra,
+            "pack_id": pack_id, "sections": sections}
+
+
+def _meta_of(fd: int, sections: dict) -> tuple[bytes, dict]:
+    """The meta section's bytes and what they say."""
+    if "meta" not in sections:
+        raise ValueError("the pack has no meta section")
+    raw = _read_at(fd, sections["meta"]["offset"], sections["meta"]["bytes"])
+    if len(raw) != sections["meta"]["bytes"]:
+        raise ValueError("the pack ends inside its meta section")
+    if hashlib.sha256(raw).digest() != sections["meta"]["sha256"]:
+        raise ValueError("the pack's meta section does not match its hash; restore or rebuild the pack")
+    return raw, json.loads(raw.decode("utf-8"))
 
 
 def _picked(meta: dict, pattern: str) -> list[tuple[str, dict]]:
@@ -124,27 +164,160 @@ def _picked(meta: dict, pattern: str) -> list[tuple[str, dict]]:
     return picked
 
 
-def _plan(m: MF.ModelFile, picked: list[tuple[str, dict]]) -> list[dict]:
-    """What the tool does to each picked tensor: the section it lives in, where its bytes are in the file, how many
-    elements it holds and the shape it declares."""
+def _plan(sections: dict, file_bytes: int, picked: list[tuple[str, dict]]) -> list[dict]:
+    """What the tool does to each picked tensor: the section it lives in, where its bytes are in the pack and how
+    many they are. Every range is checked against the section, against the file and against the others."""
     plan = []
     for name, entry in picked:
-        if "offset" not in entry:
-            raise ValueError(f"{name}: the meta has no 'offset'; restore or rebuild the pack")
         section = entry.get("section", DEFAULT_SECTION)
-        if section not in m.sections:
-            raise ValueError(f"{name}: the pack has no section {section!r}")
-        sec_off, sec_size = m.section(section)
-        cols, rows = int(entry["shape"][0]), int(entry["shape"][1])
+        if section not in sections:
+            raise ValueError(f"{name}: the pack has no section {section!r}; {NO_CHANGE}")
+        if "offset" not in entry:
+            raise ValueError(f"{name}: the meta has no 'offset'; restore or rebuild the pack; {NO_CHANGE}")
+        cols, rows = (int(entry["shape"][0]), int(entry["shape"][1]))
+        if cols <= 0 or rows <= 0:
+            raise ValueError(f"{name}: a tensor of shape {entry['shape']}; every dimension must be positive; "
+                             f"{NO_CHANGE}")
         size = cols * rows * ELEMENT[entry["type"]][1]
         if int(entry.get("bytes", size)) != size:
-            raise ValueError(f"{name}: the meta says {entry['bytes']} bytes, its shape says {size}")
-        off = sec_off + int(entry["offset"])
-        if off < sec_off or off + size > sec_off + sec_size:
-            raise ValueError(f"{name}: its bytes lie outside the {section} section")
+            raise ValueError(f"{name}: the meta says {entry['bytes']} bytes, its shape says {size}; {NO_CHANGE}")
+        off = sections[section]["offset"] + int(entry["offset"])
+        if off < sections[section]["offset"] or off + size > sections[section]["offset"] + sections[section]["bytes"]:
+            raise ValueError(f"{name}: its bytes lie outside the {section} section; {NO_CHANGE}")
+        if off + size > file_bytes:
+            raise ValueError(f"{name}: its bytes lie outside the pack; {NO_CHANGE}")
         plan.append({"name": name, "section": section, "offset": off, "bytes": size,
                      "shape": [cols, rows], "type": entry["type"]})
+    _no_overlap(plan)
     return plan
+
+
+def _no_overlap(plan: list[dict]) -> None:
+    """Two tensors that cover the same bytes would each be written: refuse them."""
+    ranges = sorted((rec["offset"], rec["offset"] + rec["bytes"], rec["name"]) for rec in plan)
+    for (_a_start, a_end, a_name), (b_start, _b_end, b_name) in zip(ranges, ranges[1:]):
+        if b_start < a_end:
+            raise ValueError(f"{a_name} and {b_name}: the pack's meta gives them the same bytes; {NO_CHANGE}")
+
+
+def _lock(fd: int) -> None:
+    """The pack's exclusive lock: another run that patches the same pack is refused, not left to race this one."""
+    try:
+        import fcntl
+    except ImportError:                       # not POSIX: no lock to take
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EAGAIN):
+            raise ValueError("another run is patching this pack; wait for it to finish") from e
+        raise
+
+
+def _open_backup(path: str) -> int:
+    """The backup directory the tool makes, opened once: every file in it is read and written through this handle,
+    so a path that is replaced under the tool cannot redirect a write."""
+    if os.path.exists(path):
+        raise ValueError(f"{path}: the backup path exists; use a new one; {NO_CHANGE}")
+    os.makedirs(path, exist_ok=False)
+    return os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+
+
+def _write_backup_file(dirfd: int, name: str, data: bytes) -> None:
+    """One file of the backup, written through the backup directory's handle."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dirfd)
+    try:
+        _write_at(fd, 0, data)
+        _sync(fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_into_backup(dirfd: int, name: str, fd: int, off: int, size: int) -> None:
+    """The size bytes at off of the pack, copied into the backup in chunks."""
+    out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dirfd)
+    try:
+        os.lseek(fd, off, os.SEEK_SET)
+        left = size
+        while left:
+            b = os.read(fd, min(CHUNK, left))
+            if not b:
+                raise ValueError("the pack ends inside a tensor")
+            os.write(out, b)
+            left -= len(b)
+        _sync(out)
+    finally:
+        os.close(out)
+
+
+def _backup_name(name: str) -> str:
+    """The name of a file of the backup: a plain name, so it cannot reach outside the backup."""
+    if not name or os.sep in name or name in (".", ".."):
+        raise ValueError(f"{name}: not the name of a file in the backup")
+    return name
+
+
+def _read_backup_file(dirfd: int, name: str) -> bytes:
+    """One file of the backup, read through the backup directory's handle, without following a symlink."""
+    fd = os.open(_backup_name(name), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dirfd)
+    try:
+        out = bytearray()
+        while True:
+            b = os.read(fd, CHUNK)
+            if not b:
+                break
+            out += b
+        return bytes(out)
+    finally:
+        os.close(fd)
+
+
+def _digest_backup_file(dirfd: int, name: str) -> tuple[int, str]:
+    """The size and the SHA-256 of one file of the backup, read in chunks."""
+    fd = os.open(_backup_name(name), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dirfd)
+    try:
+        h = hashlib.sha256()
+        size = 0
+        while True:
+            b = os.read(fd, CHUNK)
+            if not b:
+                break
+            h.update(b)
+            size += len(b)
+        return size, h.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _write_manifest(dirfd: int, manifest: dict) -> None:
+    """The manifest, written last: a backup without one is not a backup."""
+    _write_backup_file(dirfd, MANIFEST_NAME, json.dumps(manifest, indent=1).encode("utf-8"))
+
+
+def _read_manifest(dirfd: int) -> dict:
+    """The backup's manifest: a directory without one is not a backup."""
+    try:
+        raw = _read_backup_file(dirfd, MANIFEST_NAME)
+    except FileNotFoundError as e:
+        raise ValueError(f"not a backup directory (no {MANIFEST_NAME})") from e
+    manifest = json.loads(raw.decode("utf-8"))
+    if manifest.get("version") != MANIFEST_VERSION:
+        raise ValueError(f"manifest version {manifest.get('version')}; this tool reads version {MANIFEST_VERSION}")
+    return manifest
+
+
+def _verify_backup(dirfd: int, manifest: dict) -> None:
+    """The backup read back: every file it names must be there, of the size the manifest records, with the hash it
+    records. A backup that fails this cannot undo anything, so the pack is not written."""
+    for name, size, digest in [(HEADER_NAME, manifest["header_bytes"], manifest["header_sha256"]),
+                               (META_NAME, manifest["meta_bytes"], manifest["meta_sha256"])]:
+        got_size, got_digest = _digest_backup_file(dirfd, name)
+        if got_size != size or got_digest != digest:
+            raise ValueError(f"{name}: the backup does not hold what its manifest records")
+    for rec in manifest["tensors"]:
+        got_size, got_digest = _digest_backup_file(dirfd, rec["file"])
+        if got_size != rec["bytes"] or got_digest != rec["sha256"]:
+            raise ValueError(f"{rec['name']}: the backup does not hold the bytes its manifest records")
 
 
 def _transposed(raw: bytes, rec: dict) -> bytes:
@@ -156,93 +329,205 @@ def _transposed(raw: bytes, rec: dict) -> bytes:
     return np.ascontiguousarray(a.T).tobytes()
 
 
-def _read_file(path: str) -> bytes:
-    with open(path, "rb") as f:
-        return f.read()
+def _digest_after(fd: int, section: dict, recs: list[dict]) -> bytes:
+    """The SHA-256 of a section's bytes after the patch: the section's bytes with the picked tensors replaced by
+    their transposes, read in chunks."""
+    h = hashlib.sha256()
+    pos = section["offset"]
+    end = pos + section["bytes"]
+    for rec in sorted(recs, key=lambda r: r["offset"]):
+        h.update(_read_at(fd, pos, rec["offset"] - pos))
+        h.update(_transposed(_read_at(fd, rec["offset"], rec["bytes"]), rec))
+        pos = rec["offset"] + rec["bytes"]
+    h.update(_read_at(fd, pos, end - pos))
+    return h.digest()
 
 
-def _restore(f, backup: str, written: list[dict], head: bytes) -> None:
-    """The pack's bytes as they were: the written tensors' original bytes and the original header."""
-    for rec in written:
-        write_at(f, rec["offset"], _read_file(os.path.join(backup, rec["file"])))
-    write_at(f, 0, head)
-    _sync(f)
-
-
-def _rewrite_header(f, head: bytes, changed: set[str]) -> None:
-    """The header with the digests of the changed sections read from the file again, and the pack's id when it has
-    one: the pack's source identity is computed from those digests, so it moves with them."""
-    _magic, version, n, file_bytes, part, extra, _pad, pack_id = MF.HEADER.unpack_from(head, 0)
+def _planned_header(fd: int, head: dict, plan: list[dict]) -> bytes:
+    """The header the pack will have after the patch: the changed sections' digests computed from the bytes the
+    patch will write, so the backup can name the pack's state after the patch."""
+    by_section = {}
+    for rec in plan:
+        by_section.setdefault(rec["section"], []).append(rec)
     table = []
-    for i in range(n):
-        raw_name, off, size, digest, pt, _rest = MF.ENTRY.unpack_from(head, MF.HEADER.size + i * MF.ENTRY.size)
-        name = raw_name.rstrip(b"\0").decode()
-        if name in changed:
-            digest = _digest(f, off, size)
-        table.append((name, pt, off, size, digest))
+    for name, s in head["sections"].items():
+        digest = _digest_after(fd, s, by_section[name]) if name in by_section else s["sha256"]
+        table.append((name, s["part"], s["offset"], s["bytes"], digest))
+    pack_id = head["pack_id"]
     if pack_id != b"\0" * 32:
         pack_id = MF.pack_id_of(table)
-    write_at(f, 0, MF.build_header(part, extra, pack_id, file_bytes, table, version=version))
-    _sync(f)
+    return MF.build_header(head["part"], head["extra"], pack_id, head["file_bytes"], table, version=head["version"])
 
 
-def _reserve(backup: str) -> str:
-    """The backup directory the tool makes: the path normalized, the directory created (it fails when the path is
-    taken), and the directory returned."""
-    target = os.path.normpath(os.path.abspath(backup))
+def _restore_tensor(fd: int, dirfd: int, rec: dict) -> None:
+    """One tensor's bytes copied back from the backup, in chunks, so the memory does not grow with the tensor."""
+    src = os.open(_backup_name(rec["file"]), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dirfd)
     try:
-        os.makedirs(target, exist_ok=False)        # the tool's own directory: it fails if the path exists
-    except FileExistsError:
-        raise ValueError(f"{target}: the backup path exists; use a new one; {NO_CHANGE}") from None
-    return target
+        os.lseek(fd, rec["offset"], os.SEEK_SET)
+        left = rec["bytes"]
+        while left:
+            b = os.read(src, min(CHUNK, left))
+            if not b:
+                raise ValueError(f"{rec['name']}: the backup holds fewer bytes than its manifest records")
+            os.write(fd, b)
+            left -= len(b)
+    finally:
+        os.close(src)
 
 
-def _write_backup(path: str, target: str, head: bytes, meta_raw: bytes, plan: list[dict], f) -> None:
-    """The header, the meta and every picked tensor's bytes, and the manifest that names them. The manifest is
-    written last, so a backup that is not complete is never usable."""
+def _validate_records(manifest: dict, meta: dict) -> None:
+    """Every record of the manifest against the backup's own meta: the ranges must lie inside the pack and not
+    overlap, and the names, the shapes, the types and the offsets must agree."""
+    _check_ranges(manifest)
+    _check_against_meta(manifest, meta)
+
+
+def _check_ranges(manifest: dict) -> None:
+    """Every range of the manifest: inside the pack, and no two of them overlapping."""
+    ranges = []
+    for rec in manifest["tensors"]:
+        name = rec["name"]
+        if rec["bytes"] <= 0 or rec["offset"] < MF.HEADER_BYTES or rec["offset"] + rec["bytes"] > manifest["pack_bytes"]:
+            raise ValueError(f"{name}: the backup's range lies outside the pack")
+        ranges.append((rec["offset"], rec["offset"] + rec["bytes"], name))
+    ranges.sort()
+    for (_a_start, a_end, a_name), (b_start, _b_end, b_name) in zip(ranges, ranges[1:]):
+        if b_start < a_end:
+            raise ValueError(f"{a_name} and {b_name}: the backup's ranges overlap")
+
+
+def _check_against_meta(manifest: dict, meta: dict) -> None:
+    """Every record of the manifest against the meta the backup holds: the names, the shapes, the types and the
+    offsets must agree."""
+    tensors = meta.get("tensors") or {}
+    sections = manifest["sections"]
+    for rec in manifest["tensors"]:
+        name = rec["name"]
+        entry = tensors.get(name)
+        if entry is None:
+            raise ValueError(f"{name}: the backup's meta does not hold this tensor")
+        if list(entry.get("shape") or []) != list(rec["shape"]) or entry.get("type") != rec["type"]:
+            raise ValueError(f"{name}: the backup's meta disagrees with its manifest")
+        if rec["section"] not in sections:
+            raise ValueError(f"{name}: the backup does not record the section {rec['section']}")
+        if sections[rec["section"]][0] + int(entry["offset"]) != rec["offset"]:
+            raise ValueError(f"{name}: the backup's offset does not match its meta")
+
+
+def _pack_state(fd: int) -> dict | None:
+    """The pack's header and section table, or None when the header is not a pack's (a torn header)."""
     try:
-        with open(os.path.join(target, HEADER_NAME), "wb") as u:
-            u.write(head)
-            _sync(u)
-        with open(os.path.join(target, META_NAME), "wb") as u:
-            u.write(meta_raw)
-            _sync(u)
-        for rec in plan:
-            f.seek(rec["offset"])
-            raw = f.read(rec["bytes"])
-            if len(raw) != rec["bytes"]:
-                raise ValueError(f"{rec['name']}: the pack ends inside its bytes; {NO_CHANGE}; the backup directory "
-                                 f"{target} holds a partial backup: remove it before trying again")
-            rec["file"] = re.sub(r"[^A-Za-z0-9_.-]", "_", rec["name"]) + ".bin"
-            rec["sha256"] = hashlib.sha256(raw).hexdigest()
-            with open(os.path.join(target, rec["file"]), "wb") as u:
-                u.write(raw)
-                _sync(u)
-        manifest = {"version": MANIFEST_VERSION, "pack": os.path.basename(path),
-                    "pack_bytes": os.path.getsize(path),
-                    "header_sha256": hashlib.sha256(head).hexdigest(),
+        return _header_of(fd)
+    except ValueError:
+        return None
+
+
+def write_at(fd: int, off: int, data: bytes) -> None:
+    """The data at off of the pack: the one place the tool writes into the pack."""
+    _write_at(fd, off, data)
+
+
+def _say(lines: list[str]) -> None:
+    """The outcome on stdout; when the output fails (a closed pipe), on stderr instead: the pack is already patched,
+    so the run still succeeded."""
+    try:
+        for line in lines:
+            print(line)
+        sys.stdout.flush()
+    except (OSError, ValueError) as e:
+        for line in lines:
+            print(f"transpose_tensors: {line}", file=sys.stderr)
+        print(f"transpose_tensors: the output failed ({e}); the pack was patched anyway", file=sys.stderr)
+
+
+def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False) -> list[str]:
+    """Transposes the picked tensors of the pack at path in place, with the backup in the directory backup; returns
+    the names of the tensors it transposed. A dry run changes nothing."""
+    if not dry_run and not backup:
+        raise ValueError(NO_BACKUP)
+    fd = os.open(path, os.O_RDWR)
+    try:
+        _lock(fd)
+        head = _header_of(fd)
+        if head["extra"]:
+            raise ValueError("a pack of parts is not read by this tool; join it first (tools/resplit.py); "
+                             f"{NO_CHANGE}")
+        meta_raw, meta = _meta_of(fd, head["sections"])
+        picked = _picked(meta, pattern)
+        plan = _plan(head["sections"], head["file_bytes"], picked)
+        if dry_run:
+            for rec in plan:
+                print(f"{rec['name']}: {rec['type']} shape [columns={rec['shape'][0]}, rows={rec['shape'][1]}] "
+                      f"in {rec['section']}")
+            print(f"dry run: {_count(len(plan), 'tensor')} would be transposed; {NO_CHANGE}")
+            sys.stdout.flush()
+            return [rec["name"] for rec in plan]
+        print(f"{_count(len(plan), 'tensor')} to transpose in "
+              f"{', '.join(sorted({rec['section'] for rec in plan}))}")
+        sys.stdout.flush()                 # the caller sees this before the pack is touched
+        after = _planned_header(fd, head, plan)
+        manifest = _write_backup(fd, backup, head, meta_raw, plan, after)
+        _patch(fd, backup, plan, head, after)
+    finally:
+        os.close(fd)
+    _outcome(path, backup, plan, manifest)
+    return [rec["name"] for rec in plan]
+
+
+def _write_backup(fd: int, backup: str, head: dict, meta_raw: bytes, plan: list[dict], after: bytes) -> dict:
+    """The backup directory: the header, the meta, every picked tensor's bytes and the manifest that names them.
+    It is read back before the caller writes the pack."""
+    dirfd = _open_backup(backup)
+    try:
+        _write_backup_file(dirfd, HEADER_NAME, head["header"])
+        _write_backup_file(dirfd, META_NAME, meta_raw)
+        for i, rec in enumerate(plan):
+            rec["file"] = TENSOR_FILE % i
+            rec["sha256"] = hashlib.sha256(_read_at(fd, rec["offset"], rec["bytes"])).hexdigest()
+            _copy_into_backup(dirfd, rec["file"], fd, rec["offset"], rec["bytes"])
+        manifest = {"version": MANIFEST_VERSION, "pack_bytes": head["file_bytes"],
+                    "header_bytes": len(head["header"]),
+                    "header_sha256": hashlib.sha256(head["header"]).hexdigest(),
+                    "header_after_sha256": hashlib.sha256(after).hexdigest(),
+                    "meta_bytes": len(meta_raw),
+                    "meta_sha256": hashlib.sha256(meta_raw).hexdigest(),
+                    "sections": {name: [s["offset"], s["bytes"]] for name, s in head["sections"].items()},
                     "tensors": [{k: rec[k] for k in ("name", "section", "offset", "bytes", "shape", "type",
                                                      "file", "sha256")} for rec in plan]}
-        with open(os.path.join(target, MANIFEST_NAME), "w") as u:
-            json.dump(manifest, u, indent=1)
-            _sync(u)
-    except OSError as e:
-        raise ValueError(f"{e}; the backup directory {target} holds a partial backup: remove it before trying again") from e
+        _write_manifest(dirfd, manifest)
+        _verify_backup(dirfd, manifest)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{e}; the backup in {backup} is not usable: nothing was changed") from e
+    finally:
+        os.close(dirfd)
+    print(f"backup in {backup}: the header, the meta and {_count(len(plan), 'tensor')}")
+    return manifest
 
 
-def _patch(f, backup: str, plan: list[dict], head: bytes) -> None:
+def _outcome(path: str, backup: str, plan: list[dict], manifest: dict) -> None:
+    """What the run did, and what to do about the warm copy of the old bytes (only when the pack's identity moved)."""
+    lines = [f"{_count(len(plan), 'tensor')} transposed"]
+    if manifest["header_sha256"] != manifest["header_after_sha256"]:
+        lines.append("a warm copy of the old bytes is refused from now on: remove the copy beside the pack")
+        lines.append("(this build has no command that writes one; the engine runs without a warm tier until it does)")
+    lines.append(f"to undo: python3 {TOOL} {path} --undo {backup}")
+    _say(lines)
+
+
+def _patch(fd: int, backup: str, plan: list[dict], head: dict, after: bytes) -> None:
     """The tensors written and the header rewritten; a failure restores the pack from the backup."""
     written = []
     try:
         for rec in plan:
-            raw = _read_file(os.path.join(backup, rec["file"]))
+            raw = _read_at(fd, rec["offset"], rec["bytes"])
             written.append(rec)
-            write_at(f, rec["offset"], _transposed(raw, rec))
-        _sync(f)
-        _rewrite_header(f, head, {rec["section"] for rec in plan})
+            write_at(fd, rec["offset"], _transposed(raw, rec))
+        _sync(fd)
+        _write_at(fd, 0, after)
+        _sync(fd)
     except BaseException as e:
         try:
-            _restore(f, backup, written, head)
+            _restore(fd, backup, written, head)
         except OSError as restore_error:
             e.add_note(f"the pack was NOT restored from {backup}: {restore_error}; restore it from that backup "
                        f"before using it")
@@ -251,92 +536,76 @@ def _patch(f, backup: str, plan: list[dict], head: bytes) -> None:
         raise
 
 
-def transpose(path: str, pattern: str, backup: str | None, dry_run: bool = False) -> list[str]:
-    """Transposes the picked tensors of the pack at path in place, with the backup in the directory backup; returns
-    the names of the tensors it transposed. A dry run changes nothing."""
-    if not dry_run and not backup:
-        raise ValueError(NO_BACKUP)
+def _restore(fd: int, backup: str, written: list[dict], head: dict) -> None:
+    """The pack's bytes as they were: the written tensors' original bytes and the original header."""
+    dirfd = os.open(backup, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
-        m = MF.ModelFile(path, one_file=True)
-    except ValueError as e:
-        raise ValueError(f"{e}; {NO_CHANGE}") from e
-    if not m.verify("meta"):
-        raise ValueError(f"{path}: its meta section does not match its hash; {NO_CHANGE}")
-    meta_raw = m.read("meta")
-    meta = json.loads(meta_raw.decode("utf-8"))
-    picked = _picked(meta, pattern)
-    plan = _plan(m, picked)
-    if dry_run:
-        for rec in plan:
-            print(f"{rec['name']}: {rec['type']} shape [columns={rec['shape'][0]}, rows={rec['shape'][1]}] "
-                  f"in {rec['section']}")
-        print(f"dry run: {_count(len(plan), 'tensor')} would be transposed; nothing was changed")
-        return [rec["name"] for rec in plan]
-    if os.path.exists(backup):
-        raise ValueError(f"{backup}: the backup path exists; use a new one; {NO_CHANGE}")
-    target = _reserve(backup)          # the directory is taken before anything is printed
-    try:
-        print(f"{_count(len(plan), 'tensor')} to transpose in "
-              f"{', '.join(sorted({rec['section'] for rec in plan}))}")
-    except BaseException as e:
-        try:
-            os.rmdir(target)          # the tool made it and nothing is in it
-        except OSError as cleanup_error:
-            e.add_note(f"the backup directory {target} could not be removed: {cleanup_error}")
-        raise
-    with open(path, "r+b") as f:
-        head = f.read(MF.HEADER_BYTES)
-        _write_backup(path, target, head, meta_raw, plan, f)
-        print(f"backup in {target}: the header, the meta and {_count(len(plan), 'tensor')}")
-        _patch(f, target, plan, head)
-    print(f"{_count(len(plan), 'tensor')} transposed")
-    print("a warm copy of the old bytes is refused from now on")
-    print("rebuild it (the engine's copy of this pack's experts, a file beside the pack) or discard it")
-    print("an undo makes the old copy valid again, as long as the pack is not changed since")
-    print(f"to undo: python3 {shlex.quote(TOOL)} {shlex.quote(path)} --undo {shlex.quote(target)}")
-    return [rec["name"] for rec in plan]
+        manifest = _read_manifest(dirfd)
+        by_name = {rec["name"]: rec for rec in manifest["tensors"]}
+        for rec in written:
+            _restore_tensor(fd, dirfd, by_name[rec["name"]])
+        _write_at(fd, 0, head["header"])
+        _sync(fd)
+    finally:
+        os.close(dirfd)
 
 
 def undo(path: str, backup: str) -> None:
     """Restores the pack at path from a backup directory: every picked tensor's bytes, the meta and the header, so
-    the pack is byte for byte what it was."""
-    if not os.path.exists(backup):
-        raise ValueError(f"{backup}: does not exist; use the DIR you gave --backup")
-    if not os.path.isdir(backup):
-        raise ValueError(f"{backup}: is not a directory; use the DIR you gave --backup")
-    backup = os.path.normpath(os.path.abspath(backup))
-    manifest_path = os.path.join(backup, MANIFEST_NAME)
-    if not os.path.isfile(manifest_path):
-        raise ValueError(f"{backup}: not a backup directory (no {MANIFEST_NAME}); use the DIR you gave --backup")
-    with open(manifest_path) as u:
-        manifest = json.load(u)
-    if manifest.get("version") != MANIFEST_VERSION:
-        raise ValueError(f"{backup}: manifest version {manifest.get('version')}; this tool reads version "
-                         f"{MANIFEST_VERSION}")
-    head = _read_file(os.path.join(backup, HEADER_NAME))
-    meta_raw = _read_file(os.path.join(backup, META_NAME))
-    if hashlib.sha256(head).hexdigest() != manifest.get("header_sha256"):
-        raise ValueError(f"{backup}: the header it holds does not match its manifest")
-    if os.path.getsize(path) != manifest.get("pack_bytes"):
-        raise ValueError(f"{backup}: the backup is of a pack of {manifest.get('pack_bytes')} bytes, this one has "
-                         f"{os.path.getsize(path)}")
-    m = MF.ModelFile(path, one_file=True)
-    meta_off, meta_size = m.section("meta")
-    if len(meta_raw) != meta_size:
-        raise ValueError(f"{backup}: the meta it holds is not the pack's meta")
-    restored = []
+    the pack is byte for byte what it was. A pack this backup did not make is refused."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        _lock(fd)
+        dirfd = _open_backup_dir(backup)
+        try:
+            manifest = _read_manifest(dirfd)
+            meta = json.loads(_read_backup_file(dirfd, META_NAME).decode("utf-8"))
+            _validate_records(manifest, meta)
+            _verify_backup(dirfd, manifest)
+            _restore_pack(fd, dirfd, manifest)
+        finally:
+            os.close(dirfd)
+    finally:
+        os.close(fd)
+
+
+def _open_backup_dir(path: str) -> int:
+    """The backup directory, opened for reading: a path that is not one is refused."""
+    if not os.path.isdir(path):
+        raise ValueError(f"{path}: does not exist or is not a directory; use the DIR you gave --backup")
+    return os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+
+
+def _tensor_state(fd: int, dirfd: int, rec: dict) -> str:
+    """Whether the pack still holds a tensor's original bytes, its transpose, or something else."""
+    original = _read_backup_file(dirfd, rec["file"])
+    current = _read_at(fd, rec["offset"], rec["bytes"])
+    if current == original:
+        return "original"
+    if current == _transposed(original, rec):
+        return "transposed"
+    return "changed"
+
+
+def _restore_pack(fd: int, dirfd: int, manifest: dict) -> None:
+    """The pack put back from the backup, after the backup and the pack have been checked against each other."""
+    state = _pack_state(fd)
+    current = hashlib.sha256(state["header"]).hexdigest() if state is not None else None
+    if current is not None and current not in (manifest["header_sha256"], manifest["header_after_sha256"]):
+        raise ValueError("this backup does not belong to this pack: the pack's header is neither the one before the "
+                         "transpose nor the one after it; nothing was changed")
+    states = [_tensor_state(fd, dirfd, rec) for rec in manifest["tensors"]]
+    if "changed" in states:
+        raise ValueError("this pack was changed after the transpose; nothing was changed")
+    if current == manifest["header_sha256"] and all(s == "original" for s in states):
+        print("this pack was not transposed by this backup; there is nothing to undo")
+        sys.stdout.flush()
+        return
     for rec in manifest["tensors"]:
-        raw = _read_file(os.path.join(backup, rec["file"]))
-        if hashlib.sha256(raw).hexdigest() != rec["sha256"]:
-            raise ValueError(f"{backup}: {rec['file']} does not match the manifest; the pack was not changed")
-        restored.append((rec, raw))
-    with open(path, "r+b") as f:
-        for rec, raw in restored:
-            write_at(f, rec["offset"], raw)
-        write_at(f, meta_off, meta_raw)
-        write_at(f, 0, head)
-        _sync(f)
-    print(f"restored {_count(len(restored), 'tensor')}, the meta and the header from {backup}")
+        _restore_tensor(fd, dirfd, rec)
+    _write_at(fd, 0, _read_backup_file(dirfd, HEADER_NAME))
+    _sync(fd)
+    print(f"restored {_count(len(manifest['tensors']), 'tensor')}, the meta and the header from the backup")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -363,10 +632,10 @@ def main(argv: list[str] | None = None) -> int:
             if not a.backup and not a.dry_run:
                 ap.error(NO_BACKUP_CLI)
             transpose(a.pack, a.match, a.backup, a.dry_run)
-    except (ValueError, OSError, KeyError) as e:
-        print(f"transpose_tensors: {e}", file=sys.stderr)
+    except (ValueError, OSError) as e:
         for note in getattr(e, "__notes__", []):
             print(f"transpose_tensors: {note}", file=sys.stderr)
+        print(f"transpose_tensors: {e}", file=sys.stderr)
         return 2
     return 0
 
