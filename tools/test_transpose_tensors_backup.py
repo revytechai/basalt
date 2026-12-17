@@ -5,8 +5,11 @@ from, and that a backup whose records do not agree with its own meta is refused.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -30,6 +33,15 @@ def _manifest(backup: Path) -> dict:
 def _write_manifest(backup: Path, manifest: dict) -> None:
     """The backup's manifest, changed."""
     (backup / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+
+
+def _change_a_tensor(pack: Path, name: str) -> None:
+    """A tensor's bytes changed after the transpose: the pack is no longer the one the backup made."""
+    m = MF.ModelFile(str(pack))
+    entry = json.loads(m.read("meta"))["tensors"][name]
+    with open(pack, "r+b") as f:
+        f.seek(m.section("gguf")[0] + entry["offset"])
+        f.write(b"\x5a" * entry["bytes"])
 
 
 class Backup(unittest.TestCase):
@@ -84,10 +96,66 @@ class Backup(unittest.TestCase):
         try:
             with self.assertRaises(ValueError) as c:
                 T.transpose(str(self.pack), UPCALL, str(self.backup))
-            self.assertIn("nothing was changed", str(c.exception))
+            self.assertIn("the pack was not changed", str(c.exception))
+            self.assertIn(str(self.backup), str(c.exception))
         finally:
             T._verify_backup = real
         self.assertEqual(self.pack.read_bytes(), self.before)
+
+    def test_the_printed_undo_command_quotes_its_paths(self):
+        """A path with a space or a shell character must survive being pasted as printed."""
+        pack = self.t / "my pack.basalt"
+        build_pack(pack)
+        backup = self.t / "my backup"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.transpose(str(pack), UPCALL, str(backup))
+        command = [line for line in out.getvalue().splitlines() if line.startswith("to undo:")][-1]
+        argv = shlex.split(command.split("to undo: ", 1)[1])
+        self.assertIn(str(pack), argv)
+        self.assertIn(str(backup), argv)
+
+    def test_the_undo_restores_the_meta_as_well(self):
+        """The undo puts every byte back: the meta's bytes are restored too."""
+        T.transpose(str(self.pack), UPCALL, str(self.backup))
+        m = MF.ModelFile(str(self.pack))
+        off, size = m.section("meta")
+        with open(self.pack, "r+b") as f:
+            f.seek(off)
+            f.write(b"X" * size)                     # the meta is changed after the transpose
+        T.undo(str(self.pack), str(self.backup))
+        self.assertEqual(self.pack.read_bytes(), self.before)
+        self.assertTrue(MF.ModelFile(str(self.pack)).verify("meta"))
+
+    def test_a_partial_backup_names_the_directory_to_remove(self):
+        """A backup that fails while it is written leaves a half-made directory: the refusal names it."""
+        real = T._write_backup_file
+
+        def failing(dirfd, name, data):
+            raise OSError("no space left on device")
+
+        T._write_backup_file = failing
+        try:
+            with self.assertRaises(ValueError) as c:
+                T.transpose(str(self.pack), UPCALL, str(self.backup))
+        finally:
+            T._write_backup_file = real
+        message = str(c.exception)
+        self.assertIn(str(self.backup), message)
+        self.assertIn("remove", message)
+        self.assertEqual(self.pack.read_bytes(), self.before)
+
+    def test_the_refusal_for_a_changed_pack_says_what_to_do(self):
+        """A pack that was changed after the transpose cannot be undone: the refusal says what to do instead."""
+        T.transpose(str(self.pack), UPCALL, str(self.backup))
+        _change_a_tensor(self.pack, "blk.0.ffn_up_shexp.weight")
+        before = self.pack.read_bytes()
+        with self.assertRaises(ValueError) as c:
+            T.undo(str(self.pack), str(self.backup))
+        message = str(c.exception)
+        self.assertIn("changed after the transpose", message)
+        self.assertIn("restore a clean copy", message)
+        self.assertEqual(self.pack.read_bytes(), before)
 
     def test_the_undo_refuses_a_pack_this_backup_did_not_make(self):
         """Two packs of the same layout: the undo must not write the other's bytes into one."""
@@ -102,11 +170,7 @@ class Backup(unittest.TestCase):
 
     def test_the_undo_refuses_a_pack_changed_after_the_transpose(self):
         T.transpose(str(self.pack), UPCALL, str(self.backup))
-        m = MF.ModelFile(str(self.pack))
-        entry = json.loads(m.read("meta"))["tensors"]["blk.0.ffn_up_shexp.weight"]
-        with open(self.pack, "r+b") as f:
-            f.seek(m.section("gguf")[0] + entry["offset"])
-            f.write(b"\x5a" * entry["bytes"])          # a tensor's bytes changed after the transpose
+        _change_a_tensor(self.pack, "blk.0.ffn_up_shexp.weight")
         before = self.pack.read_bytes()
         with self.assertRaises(ValueError) as c:
             T.undo(str(self.pack), str(self.backup))

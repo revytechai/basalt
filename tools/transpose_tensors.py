@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from importlib import import_module
 from pathlib import Path
@@ -167,29 +168,35 @@ def _picked(meta: dict, pattern: str) -> list[tuple[str, dict]]:
 def _plan(sections: dict, file_bytes: int, picked: list[tuple[str, dict]]) -> list[dict]:
     """What the tool does to each picked tensor: the section it lives in, where its bytes are in the pack and how
     many they are. Every range is checked against the section, against the file and against the others."""
-    plan = []
-    for name, entry in picked:
-        section = entry.get("section", DEFAULT_SECTION)
-        if section not in sections:
-            raise ValueError(f"{name}: the pack has no section {section!r}; {NO_CHANGE}")
-        if "offset" not in entry:
-            raise ValueError(f"{name}: the meta has no 'offset'; restore or rebuild the pack; {NO_CHANGE}")
-        cols, rows = (int(entry["shape"][0]), int(entry["shape"][1]))
-        if cols <= 0 or rows <= 0:
-            raise ValueError(f"{name}: a tensor of shape {entry['shape']}; every dimension must be positive; "
-                             f"{NO_CHANGE}")
-        size = cols * rows * ELEMENT[entry["type"]][1]
-        if int(entry.get("bytes", size)) != size:
-            raise ValueError(f"{name}: the meta says {entry['bytes']} bytes, its shape says {size}; {NO_CHANGE}")
-        off = sections[section]["offset"] + int(entry["offset"])
-        if off < sections[section]["offset"] or off + size > sections[section]["offset"] + sections[section]["bytes"]:
-            raise ValueError(f"{name}: its bytes lie outside the {section} section; {NO_CHANGE}")
-        if off + size > file_bytes:
-            raise ValueError(f"{name}: its bytes lie outside the pack; {NO_CHANGE}")
-        plan.append({"name": name, "section": section, "offset": off, "bytes": size,
-                     "shape": [cols, rows], "type": entry["type"]})
+    plan = [_plan_one(sections, file_bytes, name, entry) for name, entry in picked]
     _no_overlap(plan)
     return plan
+
+
+def _plan_one(sections: dict, file_bytes: int, name: str, entry: dict) -> dict:
+    """One picked tensor: the section it lives in, where its bytes are in the pack and how many they are. The range
+    is checked against the section and against the pack."""
+    section = entry.get("section", DEFAULT_SECTION)
+    if section not in sections:
+        raise ValueError(f"{name}: the pack has no section {section!r}; {NO_CHANGE}")
+    if "offset" not in entry:
+        raise ValueError(f"{name}: the meta has no 'offset'; restore or rebuild the pack; {NO_CHANGE}")
+    shape = entry.get("shape")
+    if not isinstance(shape, list) or len(shape) != 2:
+        raise ValueError(f"{name}: the meta has no usable 'shape'; restore or rebuild the pack; {NO_CHANGE}")
+    cols, rows = (int(shape[0]), int(shape[1]))
+    if cols <= 0 or rows <= 0:
+        raise ValueError(f"{name}: a tensor of shape {shape}; every dimension must be positive; {NO_CHANGE}")
+    size = cols * rows * ELEMENT[entry["type"]][1]
+    if int(entry.get("bytes", size)) != size:
+        raise ValueError(f"{name}: the meta says {entry['bytes']} bytes, its shape says {size}; {NO_CHANGE}")
+    off = sections[section]["offset"] + int(entry["offset"])
+    if off < sections[section]["offset"] or off + size > sections[section]["offset"] + sections[section]["bytes"]:
+        raise ValueError(f"{name}: its bytes lie outside the {section} section; {NO_CHANGE}")
+    if off + size > file_bytes:
+        raise ValueError(f"{name}: its bytes lie outside the pack; {NO_CHANGE}")
+    return {"name": name, "section": section, "offset": off, "bytes": size,
+            "shape": [cols, rows], "type": entry["type"]}
 
 
 def _no_overlap(plan: list[dict]) -> None:
@@ -497,7 +504,8 @@ def _write_backup(fd: int, backup: str, head: dict, meta_raw: bytes, plan: list[
         _write_manifest(dirfd, manifest)
         _verify_backup(dirfd, manifest)
     except (OSError, ValueError) as e:
-        raise ValueError(f"{e}; the backup in {backup} is not usable: nothing was changed") from e
+        raise ValueError(f"{e}; the pack was not changed, but the backup in {backup} is partial: remove it, or "
+                         f"choose another path, before trying again") from e
     finally:
         os.close(dirfd)
     print(f"backup in {backup}: the header, the meta and {_count(len(plan), 'tensor')}")
@@ -510,7 +518,7 @@ def _outcome(path: str, backup: str, plan: list[dict], manifest: dict) -> None:
     if manifest["header_sha256"] != manifest["header_after_sha256"]:
         lines.append("a warm copy of the old bytes is refused from now on: remove the copy beside the pack")
         lines.append("(this build has no command that writes one; the engine runs without a warm tier until it does)")
-    lines.append(f"to undo: python3 {TOOL} {path} --undo {backup}")
+    lines.append(f"to undo: {shlex.join(['python3', TOOL, path, '--undo', backup])}")
     _say(lines)
 
 
@@ -596,13 +604,16 @@ def _restore_pack(fd: int, dirfd: int, manifest: dict) -> None:
                          "transpose nor the one after it; nothing was changed")
     states = [_tensor_state(fd, dirfd, rec) for rec in manifest["tensors"]]
     if "changed" in states:
-        raise ValueError("this pack was changed after the transpose; nothing was changed")
+        raise ValueError("this pack was changed after the transpose; this backup cannot overwrite those changes: "
+                         "keep this pack and restore a clean copy from the source before using it; nothing was "
+                         "changed")
     if current == manifest["header_sha256"] and all(s == "original" for s in states):
         print("this pack was not transposed by this backup; there is nothing to undo")
         sys.stdout.flush()
         return
     for rec in manifest["tensors"]:
         _restore_tensor(fd, dirfd, rec)
+    _write_at(fd, manifest["sections"]["meta"][0], _read_backup_file(dirfd, META_NAME))
     _write_at(fd, 0, _read_backup_file(dirfd, HEADER_NAME))
     _sync(fd)
     print(f"restored {_count(len(manifest['tensors']), 'tensor')}, the meta and the header from the backup")
@@ -632,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
             if not a.backup and not a.dry_run:
                 ap.error(NO_BACKUP_CLI)
             transpose(a.pack, a.match, a.backup, a.dry_run)
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, KeyError) as e:
         for note in getattr(e, "__notes__", []):
             print(f"transpose_tensors: {note}", file=sys.stderr)
         print(f"transpose_tensors: {e}", file=sys.stderr)

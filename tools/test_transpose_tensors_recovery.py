@@ -6,6 +6,8 @@ changed the pack and a run that did not.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -137,9 +139,34 @@ class Recovery(unittest.TestCase):
 
     def test_the_run_reports_a_patched_pack_even_when_the_output_fails(self):
         """The pack is patched when the tool says so: an output that fails afterwards does not undo the patch."""
-        T.transpose(str(self.pack), UPCALL, str(self.backup))
-        patched = self.pack.read_bytes()
-        self.assertNotEqual(patched, self.before)
+
+    def test_the_output_failure_is_reported_on_stderr(self):
+        class Failing:
+            """A stdout that fails on its third line: the tool's outcome lines come after the patch."""
+
+            def __init__(self):
+                self.writes = 0
+
+            def write(self, text):
+                self.writes += 1
+                if self.writes >= 5:
+                    raise BrokenPipeError(32, "Broken pipe")
+                return len(text)
+
+            def flush(self):
+                pass
+
+        saved = sys.stdout
+        sys.stdout = Failing()
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr):
+                T.transpose(str(self.pack), UPCALL, str(self.backup))
+        finally:
+            sys.stdout = saved
+        self.assertIn("the output failed", stderr.getvalue())
+        self.assertIn("was patched anyway", stderr.getvalue())
+        self.assertNotEqual(self.pack.read_bytes(), self.before)
 
     def test_the_backup_is_complete_after_a_run(self):
         T.transpose(str(self.pack), UPCALL, str(self.backup))
