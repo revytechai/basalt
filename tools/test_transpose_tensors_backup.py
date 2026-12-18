@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from transpose_tensors_fixtures import TENSORS, UPCALL, build_pack, raw_bytes, stored_bytes
+from transpose_tensors_fixtures import BYTE_MASK, TENSORS, UPCALL, build_pack, raw_bytes, stored_bytes
 
 MF = import_module("model_file")
 T = import_module("transpose_tensors")
@@ -39,9 +39,12 @@ def _change_a_tensor(pack: Path, name: str) -> None:
     """A tensor's bytes changed after the transpose: the pack is no longer the one the backup made."""
     m = MF.ModelFile(str(pack))
     entry = json.loads(m.read("meta"))["tensors"][name]
+    offset = m.section("gguf")[0] + entry["offset"]
     with open(pack, "r+b") as f:
-        f.seek(m.section("gguf")[0] + entry["offset"])
-        f.write(b"\x5a" * entry["bytes"])
+        f.seek(offset)
+        current = f.read(entry["bytes"])
+        f.seek(offset)
+        f.write(bytes(~b & BYTE_MASK for b in current))
 
 
 class Backup(unittest.TestCase):
@@ -115,14 +118,42 @@ class Backup(unittest.TestCase):
         self.assertIn(str(pack), argv)
         self.assertIn(str(backup), argv)
 
-    def test_the_undo_restores_the_meta_as_well(self):
-        """The undo puts every byte back: the meta's bytes are restored too."""
+    def test_the_undo_refuses_a_meta_changed_after_the_transpose(self):
+        """A meta edited after the transpose is a change the undo must not overwrite."""
         T.transpose(str(self.pack), UPCALL, str(self.backup))
         m = MF.ModelFile(str(self.pack))
         off, size = m.section("meta")
         with open(self.pack, "r+b") as f:
             f.seek(off)
-            f.write(b"X" * size)                     # the meta is changed after the transpose
+            f.write(b"X" * size)
+        before = self.pack.read_bytes()
+        with self.assertRaises(ValueError) as c:
+            T.undo(str(self.pack), str(self.backup))
+        self.assertIn("changed after the transpose", str(c.exception))
+        self.assertEqual(self.pack.read_bytes(), before)
+
+    def test_undo_refuses_a_header_without_meta(self):
+        T.transpose(str(self.pack), UPCALL, str(self.backup))
+        with open(self.pack, "r+b") as f:
+            header = f.read(MF.HEADER_BYTES)
+            _, version, count, size, part, extra, _, pack_id = MF.HEADER.unpack_from(header)
+            sections = []
+            for i in range(count):
+                entry = MF.ENTRY.unpack_from(header, MF.HEADER.size + i * MF.ENTRY.size)
+                name, offset, length, digest, section_part, _ = entry
+                name = name.rstrip(b"\0").decode()
+                if name != "meta":
+                    sections.append((name, section_part, offset, length, digest))
+            f.seek(0)
+            f.write(MF.build_header(part, extra, pack_id, size, sections, version=version))
+        before = self.pack.read_bytes()
+        with self.assertRaisesRegex(ValueError, "different header"):
+            T.undo(str(self.pack), str(self.backup))
+        self.assertEqual(self.pack.read_bytes(), before)
+
+    def test_the_undo_restores_the_meta_as_well(self):
+        """The undo puts every byte back: the meta's bytes come from the backup."""
+        T.transpose(str(self.pack), UPCALL, str(self.backup))
         T.undo(str(self.pack), str(self.backup))
         self.assertEqual(self.pack.read_bytes(), self.before)
         self.assertTrue(MF.ModelFile(str(self.pack)).verify("meta"))
@@ -229,6 +260,24 @@ class Backup(unittest.TestCase):
         with self.assertRaises(ValueError) as c:
             T.undo(str(self.pack), str(self.backup))
         self.assertIn("disagrees", str(c.exception))
+        self.assertEqual(self.pack.read_bytes(), before)
+
+    def test_undo_refuses_manifest_with_a_different_meta_range(self):
+        T.transpose(str(self.pack), UPCALL, str(self.backup))
+        manifest = _manifest(self.backup)
+        manifest["sections"]["meta"] = manifest["sections"]["gguf"]
+        _write_manifest(self.backup, manifest)
+        before = self.pack.read_bytes()
+        with self.assertRaisesRegex(ValueError, "section"):
+            T.undo(str(self.pack), str(self.backup))
+        self.assertEqual(self.pack.read_bytes(), before)
+
+    def test_undo_refuses_changed_unselected_bytes(self):
+        T.transpose(str(self.pack), UPCALL, str(self.backup))
+        _change_a_tensor(self.pack, "output.weight")
+        before = self.pack.read_bytes()
+        with self.assertRaisesRegex(ValueError, "changed after the transpose"):
+            T.undo(str(self.pack), str(self.backup))
         self.assertEqual(self.pack.read_bytes(), before)
 
     def test_the_undo_says_when_the_pack_was_never_transposed(self):

@@ -5,7 +5,9 @@ round comes out of the tool byte for byte equal to the pack the fixed converter 
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -18,15 +20,14 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "convert"))
+from transpose_tensors_fixtures import rewrite_digests
+
 MF = import_module("model_file")
 T = import_module("transpose_tensors")
 CONVERTER = import_module("test_checkpoint_ergo")
 
-# The shared expert of a MoE layer: the converter writes it [out, in], a pack converted before the fix holds it the
-# other way round.
-SHARED = [("blk.1.ffn_up_shexp.weight", "layers.1.feed_forward.shared_up_proj"),
-          ("blk.1.ffn_down_shexp.weight", "layers.1.feed_forward.shared_down_proj")]
-
+# In the older orientation, shared projections held the checkpoint's [in, out] bytes.
+SHARED = re.compile(r"blk\.[0-9]+\.ffn_(up|down)_shexp\.weight")
 
 class ConverterParity(unittest.TestCase):
     def setUp(self):
@@ -47,27 +48,29 @@ class ConverterParity(unittest.TestCase):
         model = MF.ModelFile(str(broken))
         meta = json.loads(model.read("meta"))
         gguf_off = model.section("gguf")[0]
-        for name, source in SHARED:
-            entry = meta["tensors"][name]
-            raw = np.asarray(tensors[source][1], dtype="<u2").tobytes()
-            self.assertEqual(len(raw), entry["bytes"])
-            with open(broken, "r+b") as f:
+        selected = {name: source for name, (_, _, source, _) in CONVERTER.expected_table().items()
+                    if SHARED.fullmatch(name)}
+        self.assertTrue(selected)
+        with open(broken, "r+b") as f:
+            for name, source in selected.items():
+                entry = meta["tensors"][name]
+                raw = np.asarray(tensors[source][1], dtype="<u2").tobytes()
+                self.assertEqual(len(raw), entry["bytes"])
                 f.seek(gguf_off + entry["offset"])
                 f.write(raw)
 
-        T.transpose(str(broken), r".*ffn_(up|down)_shexp\.weight", str(self.t / "backup"))
+        rewrite_digests(broken, {"gguf"})
+        before = _digest(broken)
+        backup = self.t / "backup"
+        self.assertEqual(T.transpose(str(broken), SHARED.pattern, str(backup)), sorted(selected))
+        self.assertEqual(_digest(broken), _digest(pack))
+        T.undo(str(broken), str(backup))
+        self.assertEqual(_digest(broken), before)
 
-        fixed = MF.ModelFile(str(pack))
-        after = MF.ModelFile(str(broken))
-        for name, _source in SHARED:
-            entry = fixed.read("meta") and json.loads(fixed.read("meta"))["tensors"][name]
-            want = fixed.read("gguf")[entry["offset"]:entry["offset"] + entry["bytes"]]
-            entry = json.loads(after.read("meta"))["tensors"][name]
-            got = after.read("gguf")[entry["offset"]:entry["offset"] + entry["bytes"]]
-            self.assertEqual(got, want, name)
-            self.assertEqual(entry["shape"], json.loads(fixed.read("meta"))["tensors"][name]["shape"], name)
-        for section in after.names():
-            self.assertTrue(after.verify(section), section)
+
+def _digest(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 if __name__ == "__main__":

@@ -28,11 +28,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from transpose_tensors_fixtures import (TENSORS, UPCALL, build_pack, make_symmetric, pack_identity, raw_bytes,
-                                       rewrite_meta_digest, stored_bytes, transposed_bytes, transposed_by_hand)
+from transpose_tensors_fixtures import (META_PADDING, TENSORS, UPCALL, build_pack, make_symmetric, pack_identity,
+                                       raw_bytes, rewrite_meta, rewrite_meta_digest, stored_bytes, transposed_bytes,
+                                       transposed_by_hand)
 
 MF = import_module("model_file")
 T = import_module("transpose_tensors")
+# The part size for the split-pack refusal fixture.
+PART_BYTES = 4 << 20
 
 
 class Transpose(unittest.TestCase):
@@ -150,6 +153,23 @@ class Transpose(unittest.TestCase):
         self.assertEqual(pack_identity(MF.ModelFile(str(pack))), before)
         self.assertNotIn("warm copy", out.getvalue())
 
+    def test_refuses_a_shape_that_is_not_two_whole_numbers(self):
+        backup = self.t / "backup"
+        for shape in ([None, 2], [1.9, 2], [2.0, 2], ["3", 2], [True, 2], [2, False]):
+            with self.subTest(shape=shape):
+                pack = build_pack(self.t / "odd_shape.basalt", meta_padding=META_PADDING)
+                meta = json.loads(MF.ModelFile(str(pack)).read("meta"))
+                meta["tensors"]["blk.0.ffn_up_shexp.weight"]["shape"] = shape
+                rewrite_meta(pack, meta)
+                before = pack.read_bytes()
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    rc = T.main([str(pack), "--match", UPCALL, "--backup", str(backup)])
+                self.assertEqual(rc, 2)
+                self.assertIn("not two whole numbers", stderr.getvalue())
+                self.assertEqual(pack.read_bytes(), before)
+                self.assertFalse(backup.exists())
+
     def test_refuses_a_pattern_that_matches_nothing(self):
         backup = self.t / "backup"
         with self.assertRaises(ValueError) as c:
@@ -244,7 +264,7 @@ class Transpose(unittest.TestCase):
     def test_refuses_a_pack_of_parts(self):
         out = self.t / "parts"
         out.mkdir()
-        files = MF.resplit(str(self.pack), str(out), 4 << 20)
+        files = MF.resplit(str(self.pack), str(out), PART_BYTES)
         self.assertGreater(len(files), 1)
         with self.assertRaises(ValueError) as c:
             T.transpose(files[0], UPCALL, str(self.t / "backup"))

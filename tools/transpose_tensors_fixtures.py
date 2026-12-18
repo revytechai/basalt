@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 MF = import_module("model_file")
 
+# All bits set in a single fixture byte.
+BYTE_MASK = np.iinfo(np.uint8).max
 DTYPE = {"BF16": "<u2", "F32": "<u4"}
 # The tensors of the test pack: name -> (type, [columns, rows], seed). The bytes of each are stored in the
 # orientation opposite to the shape the pack declares: columns rows of rows elements.
@@ -28,6 +30,8 @@ TENSORS = {
 }
 UPCALL = r".*ffn_up_shexp.*"
 META_NAME = "meta"
+# The room the meta section leaves for a test that rewrites it: the JSON may grow by this many bytes.
+META_PADDING = 64
 
 
 def elements(shape) -> int:
@@ -41,8 +45,8 @@ def elements(shape) -> int:
 def raw_bytes(tname: str, n: int, seed: int) -> bytes:
     """The bytes of a tensor: distinct per seed, so a byte order that is wrong shows."""
     if tname not in DTYPE:
-        return bytes((seed + i) & 0xFF for i in range(n))
-    base = (seed * 1013 + np.arange(n) * 7) % (1 << (8 * np.dtype(DTYPE[tname]).itemsize))
+        return bytes((seed + i) & BYTE_MASK for i in range(n))
+    base = (seed * 1013 + np.arange(n) * 7) % (np.iinfo(DTYPE[tname]).max + 1)
     return base.astype(DTYPE[tname]).tobytes()
 
 
@@ -74,7 +78,7 @@ def transposed_by_hand(name: str, tensors=None) -> bytes:
 
 
 def build_pack(path: Path, tensors=None, extra=(("tokenizer/vocab.json", b'{"a": 0}'),), sections=None,
-               meta_first: bool = False) -> Path:
+               meta_first: bool = False, meta_padding: int = 0) -> Path:
     """A pack whose gguf section holds the tensors' bytes and whose meta names them. A tensor in `sections` lives in
     that section instead, and its meta entry names the section. `meta_first` writes the meta before the other
     sections, so a pack can be cut short inside the gguf section and still have a readable meta."""
@@ -95,7 +99,7 @@ def build_pack(path: Path, tensors=None, extra=(("tokenizer/vocab.json", b'{"a":
         if section != "gguf":
             entries[name]["section"] = section
     meta = {"format": "basalt", "version": 3, "name": "Tiny", "tensors": entries}
-    raw_meta = json.dumps(meta, separators=(",", ":")).encode()
+    raw_meta = json.dumps(meta, separators=(",", ":")).encode() + b" " * meta_padding
     w = MF.ModelWriter(str(path))
     if meta_first:
         w.add_bytes(META_NAME, raw_meta)
@@ -160,6 +164,17 @@ def rewrite_digests(pack: Path, names=()) -> None:
         f.write(MF.build_header(part, extra, pack_id, file_bytes, table, version=version))
 
 
+def rewrite_meta(pack: Path, meta: dict) -> None:
+    offset, size = MF.ModelFile(str(pack)).section(META_NAME)
+    raw = json.dumps(meta, separators=(",", ":")).encode()
+    if len(raw) > size:
+        raise ValueError("new metadata exceeds the fixture's meta section")
+    with open(pack, "r+b") as f:
+        f.seek(offset)
+        f.write(raw.ljust(size, b" "))
+    rewrite_meta_digest(pack)
+
+
 def rewrite_meta_digest(pack: Path) -> None:
     """The header with the meta section's digest read from the file again: a test that rewrites the meta's bytes
     needs the pack to stay valid."""
@@ -174,7 +189,7 @@ def make_symmetric(pack: Path, name: str) -> None:
     cols, rows = entry["shape"]
     raw = m.read(entry.get("section", "gguf"))[entry["offset"]:entry["offset"] + entry["bytes"]]
     a = np.frombuffer(raw, dtype="<u2").reshape(cols, rows)
-    sym = ((a.astype(np.uint32) + a.T.astype(np.uint32)) % 65536).astype("<u2").tobytes()
+    sym = ((a.astype(np.uint32) + a.T.astype(np.uint32)) % (np.iinfo(np.uint16).max + 1)).astype("<u2").tobytes()
     with open(pack, "r+b") as f:
         f.seek(m.section(entry.get("section", "gguf"))[0] + entry["offset"])
         f.write(sym)
