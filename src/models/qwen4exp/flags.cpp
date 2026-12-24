@@ -19,6 +19,19 @@ namespace {
 constexpr float kRelaxedDraftingDefault = 0.5f;
 constexpr int kTopK = 10;                // the routed experts per token
 constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log probability
+
+// 2816 worker mode: the flags only this fork has. Kept out of apply_flag, which asks it last, so apply_flag's complexity stays at
+// upstream's and a merge of upstream's flags does not meet our cases in its switch.
+bool apply_worker_flag(const model::FlagRow& row, const std::string& text, Options& o) {
+    using model::Flag;
+    switch (row.id) {
+    case Flag::expert_worker: o.expert_worker = true; return true;
+    case Flag::worker_listen: o.worker_listen = text; return true;
+    case Flag::worker_experts: o.worker_experts = text; return true;
+    case Flag::worker_connect: o.worker_connect = text; return true;
+    default: return false;
+    }
+}
 }  // namespace
 
 bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs& args, Options& o, int& code) {
@@ -80,6 +93,8 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::short_read: o.short_read = value.number; break;
     case Flag::drafter: o.drafter = text; break;
     case Flag::dmtp_weights: o.dmtp_weights = text; break;
+    case Flag::draft_vocab: o.draft_vocab = text; break;
+    case Flag::diag_tensor_link: o.tensor_link = text; break;
     case Flag::mtp_max_t: o.mtp_max_t = (int) value.number; break;
     case Flag::control_vector: o.cvec_files.push_back({text, 1.0f}); break;
     case Flag::control_vector_scaled: {
@@ -119,16 +134,14 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         break;
     }
     case Flag::adapt_swaps: o.adapt_swaps = (int) value.number; o.adapt_swaps_given = true; break;
-    case Flag::expert_worker: o.expert_worker = true; break;
-    case Flag::worker_listen: o.worker_listen = text; break;
-    case Flag::worker_experts: o.worker_experts = text; break;
-    case Flag::worker_connect: o.worker_connect = text; break;
     case Flag::peer_exclusive: o.peer_exclusive = true; o.peer_exclusive_given = true; break;
+    case Flag::no_prompt_split: o.no_prompt_split = true; break;
     case Flag::peer_adapt_swaps: o.peer_adapt_swaps = (int) value.number; break;
     case Flag::expert_profile_save: o.expert_profile_save = text; break;
     case Flag::expert_profile_save_every: o.expert_profile_save_min = value.real; break;
     case Flag::gpu_stages: o.gpu_stages = true; break;
     case Flag::mmap_experts: o.mmap_experts = true; break;
+    case Flag::kv_disk: o.kv_disk = text; break;
     case Flag::shared_expert_arena: o.shared_expert_arena = text; break;
     case Flag::resident_cpu_experts: o.resident_cpu_experts = o.resident_cpu_explicit = true; break;
     case Flag::resident_experts:
@@ -154,7 +167,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         }
         break;
     }
-    default: return false;
+    default: return apply_worker_flag(row, text, o);
     }
     return true;
 }
