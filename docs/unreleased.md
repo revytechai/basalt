@@ -1,15 +1,15 @@
 # Unreleased
 
-Changes on `main` since [0.11.0](0.11.0.md), for the next release.
+Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
 
 ## Documentation
 
 - **Manual pages.** `man/basalt-convert.1` describes the converter, `tools/convert/convert.py`, with `--max-part-gb`,
   `--dry-run` and the size pass. `man/basalt.5` describes the `.basalt` pack format, the expert cache metadata key and the
   warm restart snapshot. CMake installs them under `CMAKE_INSTALL_MANDIR` (default `share/man`).
-- **Size check before a long conversion.** [The model file](../model-file.md#check-the-sizes-before-a-long-conversion) explains
+- **Size check before a long conversion.** [The model file](model-file.md#check-the-sizes-before-a-long-conversion) explains
   the Ergo size pass, `--dry-run` and `--max-part-gb`.
-- **MoE expert block cache.** [The design note](../architecture/moe-cache.md) explains the blocks, the ranking with aging,
+- **MoE expert block cache.** [The design note](architecture/moe-cache.md) explains the blocks, the ranking with aging,
   the hot, warm and cold tiers, and warm restart.
 
 ## Converter
