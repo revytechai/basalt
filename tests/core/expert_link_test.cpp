@@ -5,15 +5,31 @@
 #include "basalt/platform/socket.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
 
 using namespace basalt::core::link;
+
+// The largest single request to the heap, for the test that a frame's announced length is not one. BASALT_LINK_TEST_OWN_HEAP turns the
+// count off where the build brings its own operator new (the thread sanitizer).
+static std::atomic<size_t> g_largest{0};
+#if !defined(BASALT_LINK_TEST_OWN_HEAP)
+void* operator new(size_t n) {
+    for (size_t seen = g_largest.load(); n > seen && !g_largest.compare_exchange_weak(seen, n);) {}
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+#endif
 
 namespace {
 int failures = 0;
@@ -211,6 +227,59 @@ void suite_partial(const char* name, const MakePair& make) {
         check(fails_with(Fail::peer_gone, [&] { cb.recv(); }), n + ": the next recv is peer_gone");
     }
 }
+
+// What the other side can make this one keep: no more unread frames than the window, no more memory than the bytes that came, no more credits than were spent.
+void suite_limits(const char* name, const MakePair& make) {
+    const std::string n = name;
+    const auto p = pattern(16, 1);
+    {   // this side waits for a credit that never comes, and the other keeps sending: the frame past the window is refused, not queued
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        cb.send(1, p.data(), p.size());
+        cb.send(1, p.data(), p.size());
+        for (uint64_t seq = 0; seq < 2; ++seq) raw_frame(*a, kMagic, 1, seq, p, 16);
+        raw_frame(*a, kMagic, 1, 2, p, 16);
+        const auto t0 = std::chrono::steady_clock::now();
+        check(fails_with(Fail::protocol, [&] { cb.send(1, p.data(), p.size()); }), n + ": a third unread frame on a window of 2 is a protocol error");
+        check(ms_since(t0) < 1000, n + ": and is seen at once, not at the timeout");
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": after it the channel stays refused");
+    }
+    {   // a full window is not past it, and a frame taken makes room for one more
+        auto [a, b] = make();
+        Channel ca(std::move(a), 2, 2000), cb(std::move(b), 2, 2000);
+        bool ok = true;
+        try {
+            for (int round = 0; round < 50; ++round) {
+                for (Channel* c : {&ca, &cb}) for (int i = 0; i < 2; ++i) c->send(1, p.data(), p.size());
+                for (Channel* c : {&cb, &ca}) for (int i = 0; i < 2; ++i) ok &= c->recv().payload == p;
+            }
+        } catch (const LinkError&) { ok = false; }
+        check(ok, n + ": both sides may fill the whole window, again and again");
+    }
+    {   // a frame announced as 256 MiB of which 10 bytes come
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        Header h;
+        h.kind = 1;
+        h.len = kMaxPayload;
+        uint8_t head[kHeaderBytes];
+        encode_header(h, head);
+        a->write_all(head, kHeaderBytes, 1000);
+        a->write_all(p.data(), 10, 1000);
+        a->close();
+        g_largest = 0;
+        check(fails_with(Fail::peer_gone, [&] { cb.recv(); }), n + ": a frame cut after 10 of 256 MiB is 'the other node is gone'");
+        check(g_largest < (4u << 20), n + ": and its announced length was never allocated: " + std::to_string(g_largest.load()) + " bytes at most");
+    }
+    {   // credits for frames that were never sent
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        cb.send(1, p.data(), p.size());
+        raw_frame(*a, kMagic, kCreditKind, 1, {}, 0);
+        raw_frame(*a, kMagic, kCreditKind, 1, {}, 0);
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }) && cb.credits() <= 2, n + ": more credits back than frames sent is a protocol error");
+    }
+}
 }  // namespace
 
 int main() {
@@ -228,6 +297,7 @@ int main() {
         suite_frames(name, make);
         suite_errors(name, make);
         suite_partial(name, make);
+        suite_limits(name, make);
         suite_latency(name, make);
     }
     std::printf("expert_link: %s\n", failures ? "FAILED" : "all ok");

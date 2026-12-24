@@ -5,6 +5,10 @@
 
 #include <cstdio>
 #include <string>
+#if BASALT_TCP_LINK_BUILT
+#include <fcntl.h>
+#include <sys/stat.h>
+#endif
 
 using namespace basalt::platform;
 
@@ -28,6 +32,17 @@ void link_works() {
     size_t got = 0;
     check(c.write_all(&out, 1, 2000) == SocketIo::ok, "write one byte");
     check(s.read_some(&in, 1, 2000, got) == SocketIo::ok && got == 1 && in == 'x', "read the same byte back");
+#if BASALT_TCP_LINK_BUILT
+    // the listener and both ends of the connection close in a program this process starts
+    int sockets = 0, kept = 0;
+    for (int fd = 3; fd < 256; ++fd) {
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISSOCK(st.st_mode)) continue;
+        ++sockets;
+        kept += (fcntl(fd, F_GETFD) & FD_CLOEXEC) == 0;
+    }
+    check(sockets >= 3 && kept == 0, "a child process gets none of the open sockets");
+#endif
 }
 
 // Runs only where BASALT_TCP_LINK_BUILT is 0 (Windows today), so no Linux or macOS build exercises it. The refusing

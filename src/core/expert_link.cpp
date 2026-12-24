@@ -13,6 +13,8 @@
 namespace basalt::core::link {
 
 namespace {
+constexpr size_t kFirstPiece = 1u << 20;   // the most of a payload that is made room for before any of it has come: a decode window fits
+
 void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = (uint8_t) (v >> (8 * i)); }
 void put64(uint8_t* p, uint64_t v) { for (int i = 0; i < 8; ++i) p[i] = (uint8_t) (v >> (8 * i)); }
 uint32_t get32(const uint8_t* p) { uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= (uint32_t) p[i] << (8 * i); return v; }
@@ -154,7 +156,7 @@ std::unique_ptr<ByteStream> TcpListener::accept(int timeout_ms) {
 }
 
 Channel::Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms)
-    : stream_(std::move(stream)), credits_(window), timeout_ms_(timeout_ms) {
+    : stream_(std::move(stream)), window_(window), credits_(window), timeout_ms_(timeout_ms) {
     if (!stream_ || window == 0 || timeout_ms <= 0) throw std::invalid_argument("expert link: a channel needs a stream, a window and a timeout");
 }
 
@@ -240,8 +242,8 @@ void Channel::take_one() {
         throw LinkError(Fail::protocol, "expert link: " + why);
     }
     if (h.kind == kCreditKind) {
-        if (h.len != 0 || h.seq == 0 || h.seq > 0xffffffffu - credits_) {
-            broken_ = true;   // a credit frame that is not one: what follows cannot be trusted to be in step
+        if (h.len != 0 || h.seq == 0 || h.seq > window_ - credits_) {
+            broken_ = true;   // not a credit frame, or more credits than were spent: what follows cannot be trusted to be in step
             throw LinkError(Fail::protocol, "expert link: bad credit frame");
         }
         credits_ += (uint32_t) h.seq;
@@ -253,12 +255,20 @@ void Channel::take_one() {
         throw LinkError(Fail::protocol, "expert link: frame " + std::to_string(h.seq) + " arrived where " + std::to_string(recv_seq_) + " is due");
     }
 #endif
+    if (pending_.size() >= window_) {
+        broken_ = true;   // sent without a credit: its payload is not read, and nothing more is queued
+        throw LinkError(Fail::protocol, "expert link: a frame beyond the window of " + std::to_string(window_) + " unread frames");
+    }
     ++recv_seq_;
     Frame f;
     f.kind = h.kind;
     f.seq = h.seq;
-    f.payload.resize(h.len);
-    if (h.len) read_exact(f.payload.data(), h.len, true);
+    // the length is only announced: the payload grows with the bytes that came, by at most as many again
+    while (f.payload.size() < h.len) {
+        const size_t have = f.payload.size(), more = std::min<size_t>(h.len - have, std::max(have, kFirstPiece));
+        f.payload.resize(have + more);
+        read_exact(f.payload.data() + have, more, true);
+    }
     pending_.push_back(std::move(f));
 }
 

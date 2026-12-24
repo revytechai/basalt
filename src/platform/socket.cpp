@@ -41,6 +41,7 @@ namespace {
 bool nonblocking_nodelay(int fd) {
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) return false;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return false;   // a program this process starts does not get the link
     int one = 1;
     return setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one) == 0;
 }
@@ -155,7 +156,7 @@ bool TcpListenSocket::open(const std::string& host, uint16_t port, std::string& 
               ::bind(fd, res->ai_addr, res->ai_addrlen) == 0 && ::listen(fd, 8) == 0;
     if (ok) {
         int fl = fcntl(fd, F_GETFL, 0);
-        ok = fl >= 0 && fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0;
+        ok = fl >= 0 && fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
     }
     sockaddr_storage ss{};
     socklen_t len = sizeof ss;

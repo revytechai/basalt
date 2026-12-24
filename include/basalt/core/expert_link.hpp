@@ -4,7 +4,9 @@
 // payload length) and its payload. Kind 0 is the link's own credit frame; callers use kinds from 1. Data frames carry
 // one sequence each, counted from 0 per direction, and a frame out of order is a protocol error. Flow control is by
 // credits: a sender holds 'window' credits, spends one per data frame and gets one back each time the other side
-// takes a frame with recv(), so at most 'window' frames wait unread. Every wait has the channel's timeout. A stream
+// takes a frame with recv(), so at most 'window' frames wait unread. The receiver holds the other side to it: both use
+// the same window, a data frame beyond it or a credit nobody spent is a protocol error, and a payload takes memory only
+// as its bytes arrive, whatever length its header announces. Every wait has the channel's timeout. A stream
 // that closes, also part way through a frame, ends in LinkError with Fail::peer_gone ("the other node is gone"),
 // never a hang. A timeout part way through a frame, or a protocol error, leaves the stream out of step, so the channel
 // then refuses every call with Fail::protocol; a timeout before any byte of a frame moved (waiting for a credit or for a frame) does not.
@@ -102,6 +104,7 @@ private:
     void take_one();   // reads one frame: a credit adds to credits_, a data frame is checked and queued
 
     std::unique_ptr<ByteStream> stream_;
+    uint32_t window_;       // both sides are given the same one
     uint32_t credits_;
     int timeout_ms_;
     uint64_t send_seq_ = 0;
