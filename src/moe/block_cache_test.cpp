@@ -29,8 +29,8 @@ const moe::ExpertLayout kQwen{48, 128, 8, kQwenBlockBytes};
 
 // A deepseek-style model: 61 layers, 256 routed experts and one shared expert (the last index), which every token
 // runs, so the cache keeps it resident.
-constexpr int kDeepSeekShared = 256;
-const moe::ExpertLayout kDeepSeek{61, 257, 4, kQwenBlockBytes};
+constexpr int kSharedExpert = 256;
+const moe::ExpertLayout kSharedLayout{61, 257, 4, kQwenBlockBytes};
 
 /// The layout's geometry: the blocks an expert blob is cut into, and the keys it hands out.
 void test_layout() {
@@ -44,7 +44,7 @@ void test_layout() {
     expect(kQwen.key(47, 127, 8) == moe::kNoBlockKey, "a block past the layout has no key");
     expect(kQwen.key(-1, 0, 0) == moe::kNoBlockKey, "a negative field has no key");
     expect(kQwen.key(47, 127, 7) != kQwen.key(47, 127, 6), "the layout's keys are distinct");
-    expect(kDeepSeek.key(60, kDeepSeekShared, 0) != moe::kNoBlockKey, "the shared expert is inside the layout");
+    expect(kSharedLayout.key(60, kSharedExpert, 0) != moe::kNoBlockKey, "the shared expert is inside the layout");
 }
 
 /// A hit outside the model's own layout is refused: the cache tracks the blocks the model says it has.
@@ -123,15 +123,15 @@ void test_aging() {
 /// The shared expert of a deepseek-style model is pinned: it stays Full outside the slots, takes no slot of its
 /// own and is never ranked, even with a zero count.
 void test_shared_expert_pinned() {
-    moe::BlockLfu lfu({1, 1, 1, kDeepSeek});
-    const uint64_t shared = kDeepSeek.key(60, kDeepSeekShared, 0);
+    moe::BlockLfu lfu({1, 1, 1, kSharedLayout});
+    const uint64_t shared = kSharedLayout.key(60, kSharedExpert, 0);
     lfu.pin(shared);
-    lfu.hit(kDeepSeek.key(60, 3, 0), 5.0);
-    lfu.hit(kDeepSeek.key(60, 4, 0), 1.0);
+    lfu.hit(kSharedLayout.key(60, 3, 0), 5.0);
+    lfu.hit(kSharedLayout.key(60, 4, 0), 1.0);
     const auto changes = lfu.rebalance();
     expect(lfu.tier(shared) == Tier::Full, "the pinned shared expert is Full");
-    expect(lfu.tier(kDeepSeek.key(60, 3, 0)) == Tier::Full, "the hottest routed expert takes the slot");
-    expect(lfu.tier(kDeepSeek.key(60, 4, 0)) == Tier::Low, "the next routed block takes the low slot");
+    expect(lfu.tier(kSharedLayout.key(60, 3, 0)) == Tier::Full, "the hottest routed expert takes the slot");
+    expect(lfu.tier(kSharedLayout.key(60, 4, 0)) == Tier::Low, "the next routed block takes the low slot");
     expect(lfu.tier_counts()[(size_t) Tier::Full] == 2, "the pin takes no slot: 2 Full");
     expect(std::any_of(changes.begin(), changes.end(),
                        [&](const moe::TierChange& c) { return c.key == shared && c.to == Tier::Full; }),

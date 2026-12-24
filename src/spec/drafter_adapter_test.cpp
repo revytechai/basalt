@@ -12,7 +12,7 @@ static void expect(bool ok, const std::string& what) {
 
 namespace {
 
-// Stands in for a per-model drafter shaped like DeepSeek-V4.1's: features injected per window, a block drafted with
+// Stands in for a per-model drafter of the windowed shape: features injected per window, a block drafted with
 // draft_begin/draft_end, drafts and confidences in fixed arrays.
 struct ModelShaped {
     int window = 3;
@@ -61,14 +61,14 @@ int main() {
     ModelShaped m;
     basalt::spec::DrafterDecl decl;
     decl.method = "dspark";
-    decl.name = "deepseek41";
+    decl.name = "windowed-stand-in";
     decl.block_size = 5;
     decl.tap_layers = {1, 2};
     decl.target[0] = 1;
     Backend b{&m, decl};
     std::unique_ptr<basalt::spec::Drafter> g = basalt::spec::adapt_drafter(std::move(b));
     std::string err;
-    expect(g->decl().name == "deepseek41" && g->tap_layers() == std::vector<int>({1, 2}), "declaration passes through");
+    expect(g->decl().name == "windowed-stand-in" && g->tap_layers() == std::vector<int>({1, 2}), "declaration passes through");
     expect(g->tap_width() == 12, "tap width passes through");
     std::vector<float> taps(36, 0.0f);
     expect(g->commit(taps.data(), 3, 10, err) && m.committed == std::vector<int64_t>({10, 11, 12}), "commit reaches the window");

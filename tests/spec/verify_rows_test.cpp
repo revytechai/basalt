@@ -1,4 +1,4 @@
-// src/spec/verify_rows_test.cpp - attention_rows, the rows of a verify window through one attention branch, on global
+// tests/spec/verify_rows_test.cpp - attention_rows, the rows of a verify window through one attention branch, on global
 // and sliding-window layers, with and without RoPE. Checks that do not depend on how the reference loops: causality (a
 // row's output does not change when the inputs of later rows change, and does change when an earlier row's input
 // changes), the cache rows written, the decode step for a single row, and the refusals.

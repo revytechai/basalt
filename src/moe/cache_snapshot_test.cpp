@@ -33,8 +33,8 @@ const moe::ExpertLayout kQwen{48, 128, 8, kQwenBlockBytes};
 
 // A deepseek-style model: 61 layers, 256 routed experts and one shared expert (the last index), pinned because
 // every token runs it.
-constexpr int kDeepSeekShared = 256;
-const moe::ExpertLayout kDeepSeek{61, 257, 4, kQwenBlockBytes};
+constexpr int kSharedExpert = 256;
+const moe::ExpertLayout kSharedLayout{61, 257, 4, kQwenBlockBytes};
 
 /// The snapshot format this model writes: its own magic and version.
 const moe::SnapshotFormat kFormat{{'M', 'O', 'E', 'S', 'N', 'P', '2'}, 1};
@@ -129,8 +129,8 @@ void test_reload_order() {
 /// The deepseek-style shared expert is pinned: it stays resident through the restore and is the first block the
 /// caller reloads (a missing one would not fail safe).
 void test_shared_expert_reloaded_first() {
-    const uint64_t shared = kDeepSeek.key(60, kDeepSeekShared, 0);
-    const uint64_t routed = kDeepSeek.key(60, 3, 0);
+    const uint64_t shared = kSharedLayout.key(60, kSharedExpert, 0);
+    const uint64_t routed = kSharedLayout.key(60, 3, 0);
     moe::BlockLfu c({2, 2, 3});
     c.pin(shared);
     c.import_state({{routed, 5.0, 1, Tier::Full}}, 2);
@@ -143,7 +143,7 @@ void test_shared_expert_reloaded_first() {
 /// cold and the caller is told, rather than a restore that silently dropped every record.
 void test_restore_other_layout() {
     moe::BlockLfu wide({2, 2, 3});
-    wide.hit(kDeepSeek.key(60, 200, 0), 3.0);
+    wide.hit(kSharedLayout.key(60, 200, 0), 3.0);
     wide.hit(kQwen.key(0, 0, 0), 1.0);
     std::string err;
     expect(moe::write_cache_snapshot(snap_path(), moe::take_snapshot(wide, kPack, kQwenBlockBytes), kFormat, err),

@@ -3,7 +3,7 @@
 // A drafter proposes tokens after an anchor (the target's last pick, not yet run). The target verifies them in one
 // k-token pass and accepts a prefix (greedy_accept / sampling_accept in generic_spec.hpp). A drafter declares what it
 // taps from the target and the target pack it was made for (DrafterDecl); only a drafter tied to the loaded pack is
-// compatible. The existing per-model DSpark drafters (DeepSeek-V4.1, Inkling 2, ERNIE-5.5) can be wrapped behind this
+// compatible. The existing per-model DSpark drafters (three models ship one today) can be wrapped behind this
 // interface by an adapter; DSpark with a Qwen3-style DFlash backbone (Ergo's drafter) implements it directly in
 // dspark_forward.cpp.
 #pragma once
