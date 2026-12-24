@@ -93,7 +93,8 @@ int main() {
             std::printf("expert_tier_grow_test: cudaDevAttrIntegrated could not be read\n");
             return 1;
         }
-        const test::DeviceGate gate = test::discrete_only("expert_tier_grow_test", integrated);
+        const test::DeviceGate gate = test::discrete_only(
+            "expert_tier_grow_test", integrated, "its slot counts assume a discrete card's own memory");
         if (!gate.run) {
             std::printf("%s\n", gate.reason.c_str());
             return 77;

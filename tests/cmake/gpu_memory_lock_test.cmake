@@ -6,8 +6,9 @@
 # A probe project includes the checkout's cmake/tests.cmake and registers, through basalt_gpu_test as the real build
 # does, a test under each of those names and one ordinary GPU test. `ctest --show-only=json-v1` then has to show:
 #   batch_graph_memory_test     RUN_SERIAL true and RESOURCE_LOCK gpu_memory
-#   ds41_vision_reserve_test, ds41_prefill_ffn_parity, exl3_gpu_parity   RESOURCE_LOCK gpu_memory
-#   an_ordinary_gpu_test        neither (the properties go to the named tests only)
+#   ds41_vision_reserve_test, exl3_gpu_parity   RESOURCE_LOCK gpu_memory
+#   ds41_prefill_ffn_parity, an_ordinary_gpu_test   neither (the properties go to the named tests only;
+#                               ds41_prefill_ffn_parity allocates a footprint that fits, not the free memory)
 # On a GB10 a parallel ctest ran batch_graph_memory_test (it holds about 110 GiB of a GB10's 121) beside other GPU
 # tests, and the OOM killer ended it and six others.
 
@@ -20,9 +21,9 @@ foreach(_var SOURCE WORK)
 endforeach()
 set(_tag "gpu_memory_lock_test")
 set(_lock "gpu_memory")
-set(_locked batch_graph_memory_test ds41_vision_reserve_test ds41_prefill_ffn_parity exl3_gpu_parity)
+set(_locked batch_graph_memory_test ds41_vision_reserve_test exl3_gpu_parity)
 set(_serial batch_graph_memory_test)
-set(_plain an_ordinary_gpu_test)
+set(_plain ds41_prefill_ffn_parity an_ordinary_gpu_test)
 
 set(_toolchain)
 if(DEFINED GENERATOR AND NOT "${GENERATOR}" STREQUAL "")
@@ -98,5 +99,5 @@ if(_bad)
   list(JOIN _bad "\n  " _bad)
   message(FATAL_ERROR "${_tag}: wrong properties:\n  ${_bad}")
 endif()
-message(STATUS "${_tag}: ${_n} tests listed; the four memory tests hold ${_lock}, batch_graph_memory_test runs alone, "
-               "an ordinary GPU test has neither")
+message(STATUS "${_tag}: ${_n} tests listed; the three memory tests hold ${_lock}, batch_graph_memory_test runs alone, "
+               "the others have neither")

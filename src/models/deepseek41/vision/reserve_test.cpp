@@ -11,6 +11,7 @@
 // failed before such a stop.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/deepseek41/vision.hpp"
+#include "discrete_only.hpp"
 
 #include <cuda_runtime.h>
 
@@ -254,6 +255,20 @@ int skip(const std::string& why, const std::string& rest) {
 
 int main() {
     if (cudaFree(nullptr) != cudaSuccess) { std::printf("no CUDA device\n"); return 77; }
+    {   // on an integrated GPU the device's memory is the host's (tests/core/discrete_only.hpp)
+        int dev = 0, integrated = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev) != cudaSuccess) {
+            std::printf("ds41_vision_reserve_test: cudaDevAttrIntegrated could not be read\n");
+            return 1;
+        }
+        const basalt::test::DeviceGate gate = basalt::test::discrete_only("ds41_vision_reserve_test", integrated,
+            "it fills the device's free memory down to 64 MiB, which here is the host's memory");
+        if (!gate.run) {
+            std::printf("%s\n", gate.reason.c_str());
+            return 77;
+        }
+    }
     const char* path = "ds41_vision_reserve_test.gguf";
     write_projector(path);
     std::string err;

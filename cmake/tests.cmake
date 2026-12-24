@@ -12,14 +12,17 @@ function(_basalt_labelled_test label)
   set_property(TEST ${_t_NAME} PROPERTY SKIP_RETURN_CODE 77)
 endfunction()
 # The GPU tests that take most of the device's free memory, found by what they allocate: batch_graph_memory_test
-# allocates until cudaMalloc fails; ds41_vision_reserve_test fills the card down to 64 MiB; ds41_prefill_ffn_parity
-# reserves the peer card's free memory less a footprint; exl3_gpu_parity's benchmarks take up to a quarter of it. They
-# share one ctest resource lock, so no two run at once, and batch_graph_memory_test (about 110 GiB of a GB10's 121)
-# runs alone: beside other GPU tests under ctest -j4 on a GB10 the OOM killer ended it and six others. The properties
-# go on by name once the directory is read, wherever each test is registered. A CUDA build without one of the names
-# warns: a model turned off leaves its tests out, and a renamed test must not lose the lock without a word.
+# allocates until cudaMalloc fails; ds41_vision_reserve_test fills the card down to 64 MiB; exl3_gpu_parity's
+# benchmarks take up to a quarter of it. (ds41_prefill_ffn_parity is not one: its peer_reserve_bytes is room the peer
+# tier leaves free, and it allocates only a footprint picked to fit beside it.) They share one ctest resource lock, so
+# no two run at once, and batch_graph_memory_test (about 110 GiB of a GB10's 121) runs alone: beside other GPU tests
+# under ctest -j4 on a GB10 the OOM killer ended it and six others. The lock only orders basalt's own tests: on an
+# integrated GPU, whose memory is the host's, the tests themselves skip or bound what they take
+# (tests/core/discrete_only.hpp). The properties go on by name once the directory is read, wherever each test is
+# registered. A CUDA build without one of the names warns: a model turned off leaves its tests out, and a renamed test
+# must not lose the lock without a word.
 set(BASALT_GPU_MEMORY_LOCK "gpu_memory")
-set(BASALT_GPU_MEMORY_TESTS batch_graph_memory_test ds41_vision_reserve_test ds41_prefill_ffn_parity exl3_gpu_parity)
+set(BASALT_GPU_MEMORY_TESTS batch_graph_memory_test ds41_vision_reserve_test exl3_gpu_parity)
 set(BASALT_GPU_SERIAL_TESTS batch_graph_memory_test)
 function(_basalt_tests_gpu_memory)
   foreach(_test IN LISTS BASALT_GPU_MEMORY_TESTS)

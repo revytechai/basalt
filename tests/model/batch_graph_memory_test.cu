@@ -3,6 +3,7 @@
 // again gets its graph.
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/platform/system.hpp"
+#include "discrete_only.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -62,6 +63,20 @@ int main() {
     if (basalt::platform::gpu_memory_pages()) {
         std::printf("skip: this driver pages device memory, so the card never runs out of it\n");
         return 77;
+    }
+    {   // on an integrated GPU the device's memory is the host's (tests/core/discrete_only.hpp)
+        int dev = 0, integrated = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev) != cudaSuccess) {
+            std::printf("batch_graph_memory_test: cudaDevAttrIntegrated could not be read\n");
+            return 1;
+        }
+        const basalt::test::DeviceGate gate = basalt::test::discrete_only("batch_graph_memory_test", integrated,
+            "it allocates until cudaMalloc fails, which here takes the host's memory and starves the machine");
+        if (!gate.run) {
+            std::printf("%s\n", gate.reason.c_str());
+            return 77;
+        }
     }
     cudaStream_t st;
     cudaStreamCreate(&st);
