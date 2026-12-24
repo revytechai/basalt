@@ -59,8 +59,8 @@ bool PeerExperts::plan(int64_t layer, const int32_t* ids, int64_t n_tok, int64_t
     row_of_.clear();
     plan_experts_.clear();
     groups = rows = 0;
+    if (n_tok < 0 || k < 0 || (k > 0 && n_tok > g_cap / k)) { err = "peer experts: window too large"; return false; }
     const int64_t n = n_tok * k;
-    if (n < 0 || n > g_cap) { err = "peer experts: window too large"; return false; }
     const Meta m(h_meta_, n);
     bool ok = true;
     // distinct experts in routing order; each one's entries become compact rows
@@ -70,7 +70,7 @@ bool PeerExperts::plan(int64_t layer, const int32_t* ids, int64_t n_tok, int64_t
         for (int64_t j = 0; j < i; ++j)
             if (kind[j] == 2 && ids[j] == ids[i]) { seen = true; break; }
         if (seen) continue;
-        const int32_t slot = res_[(size_t) (layer * n_expert_ + ids[i])];
+        const int32_t slot = slot_of(layer, ids[i]);
         if (slot < 0) {
             err = "peer experts: an entry was planned for the peer but is not resident";
             ok = false;

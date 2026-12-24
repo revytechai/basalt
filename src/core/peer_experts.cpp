@@ -408,6 +408,10 @@ bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int6
         err = "peer experts: only native packs are supported";
         return false;
     }
+    if (layer < 0 || layer >= n_layers_ || (size_t) layer >= lay.fmt.size()) {
+        err = "peer experts: the model has no layer " + std::to_string(layer);
+        return false;
+    }
     const auto& f = lay.fmt[(size_t) layer];
     auto L = basalt::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.swiglu_limit, f.up_type);
     L.gate_softcap = f.gate_softcap;

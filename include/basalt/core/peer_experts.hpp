@@ -132,7 +132,7 @@ public:
     int device() const { return device_; }
 
     /// Whether the peer holds (layer, expert) right now.
-    bool has(int64_t layer, int64_t expert) const override { return res_[(size_t) (layer * n_expert_ + expert)] >= 0; }
+    bool has(int64_t layer, int64_t expert) const override { return slot_of(layer, expert) >= 0; }
 
     /// The device address of (layer, expert)'s blob on the peer, or null when it is not resident.
     const uint8_t* slot_ptr(int64_t layer, int64_t expert) {
@@ -237,6 +237,10 @@ public:
     double ms_wait = 0;                               ///< host time spent in finish() waiting for the peer
 
 private:
+    /// (layer, expert)'s slot, or -1 when it has none or the pair is outside the model.
+    int32_t slot_of(int64_t layer, int64_t expert) const {
+        return expert_in_model(layer, expert, n_layers_, n_expert_) ? res_[(size_t) (layer * n_expert_ + expert)] : kNotResident;
+    }
     int device_ = -1;
     int64_t n_layers_ = 0, n_expert_ = 0;
     ExpertCache cache_;

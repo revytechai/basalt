@@ -186,6 +186,120 @@ void hostile_frames(const std::string& n, const std::function<Pair()>& make) {
     check(served_ok, n + ": and the worker still closes cleanly after them");
 }
 
+// Holds the even experts of layers 0 to 3 and checks nothing in launch: it notes what an unchecked one would have indexed with.
+class TrustingPeer final : public ExpertPeer {
+public:
+    static constexpr int64_t kLayers = 4;
+    explicit TrustingPeer(int64_t max_entries) : max_entries_(max_entries) {}
+    bool has(int64_t layer, int64_t expert) const override { return expert_in_model(layer, expert, kLayers, kExperts) && expert % 2 == 0; }
+    bool launch(int64_t layer, const float*, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind, std::string&, float*) override {
+        ++launches;
+        for (int64_t e = 0; e < n_tok * k; ++e)
+            touched_outside |= !expert_in_model(layer, ids[e], kLayers, kExperts) || (kind[e] == kExpertKindPeer && !has(layer, ids[e]));
+        entries_ = (size_t) (n_tok * k);
+        return true;
+    }
+    bool finish(float* out, std::string&) override {
+        std::fill(out, out + entries_ * (size_t) kEmbd, 2.0f);
+        return true;
+    }
+    bool adapt(const float*, const int32_t*, int, std::string&) override { return true; }
+    void apply_pending(bool) override {}
+    bool has_pending() const override { return false; }
+    void close() override {}
+    bool launched_direct() const override { return false; }
+    int64_t max_entries() const override { return max_entries_; }
+
+    int launches = 0;
+    bool touched_outside = false;
+
+private:
+    int64_t max_entries_;
+    size_t entries_ = 0;
+};
+
+std::vector<uint8_t> launch_frame(int64_t layer, int64_t n_tok, int64_t k, std::vector<int32_t> ids, std::vector<int32_t> kind) {
+    const int64_t head[4] = {layer, n_tok, k, kEmbd};
+    const std::vector<float> x((size_t) (n_tok * kEmbd), 1.0f);
+    std::vector<uint8_t> f;
+    const auto add = [&f](const void* p, size_t n) { f.insert(f.end(), (const uint8_t*) p, (const uint8_t*) p + n); };
+    add(head, sizeof head);
+    add(x.data(), x.size() * sizeof(float));
+    add(ids.data(), ids.size() * sizeof(int32_t));
+    add(kind.data(), kind.size() * sizeof(int32_t));
+    return f;
+}
+
+// Launch frames of the right size whose layer, experts or kinds this worker cannot serve: refused with the reason before the local peer sees them.
+void unchecked_indices(const std::string& n, const std::function<Pair()>& make) {
+    TrustingPeer served(4096);
+    auto [a, b] = make();
+    Channel main_ch(std::move(a), 4, 5000), worker_ch(std::move(b), 4, 5000);
+    bool served_ok = false;
+    std::string werr;
+    std::thread worker([&] { served_ok = serve_expert_peer(worker_ch, served, kEmbd, werr); });
+    const auto answer = [&](const std::vector<uint8_t>& f, uint32_t& kind) {
+        main_ch.send(RemotePeer::kLaunch, f.data(), f.size());
+        link::Frame r = main_ch.recv();
+        kind = r.kind;
+        return r.payload;
+    };
+    struct Case { const char* what; int64_t layer; std::vector<int32_t> ids, kind; const char* why; };
+    const std::vector<Case> cases = {
+        {"layer -1", -1, {0, 2}, {2, 2}, "bounds"},
+        {"layer 1 << 40", (int64_t) 1 << 40, {0, 2}, {2, 2}, "not held"},
+        {"the layer after the last", TrustingPeer::kLayers, {0, 2}, {2, 2}, "not held"},
+        {"expert 2000000000", 1, {0, 2000000000}, {2, 2}, "not held"},
+        {"expert -1", 1, {-1, 2}, {2, 2}, "not held"},
+        {"expert -2147483648", 1, {INT32_MIN, 2}, {2, 2}, "not held"},
+        {"an expert this worker does not hold", 1, {2, 3}, {2, 2}, "not held"},
+        {"kind 4", 1, {0, 2}, {2, 4}, "kind"},
+        {"kind -2", 1, {0, 2}, {-2, 2}, "kind"},
+    };
+    for (const Case& c : cases) {
+        uint32_t kind = 0;
+        const auto p = answer(launch_frame(c.layer, 1, 2, c.ids, c.kind), kind);
+        check(kind == RemotePeer::kError && std::string(p.begin(), p.end()).find(c.why) != std::string::npos, n + ": refused: " + c.what);
+    }
+    {   // more entries than the local peer takes: the rows of the answer are not made either
+        uint32_t kind = 0;
+        const std::vector<int32_t> none((size_t) (128 * 64), 0);
+        const auto p = answer(launch_frame(1, 128, 64, none, none), kind);
+        check(kind == RemotePeer::kError && std::string(p.begin(), p.end()).find("bounds") != std::string::npos, n + ": refused: more entries than the worker takes");
+    }
+    check(served.launches == 0 && !served.touched_outside, n + ": the local peer was never asked");
+    {   // the main side's own windows: entries for its card and its CPU are in the frame, and the id of such an entry may be -1
+        uint32_t kind = 0;
+        auto p = answer(launch_frame(3, 2, 3, {4, -1, 7, 6, 2000000000, 9}, {2, -1, 0, 2, 1, 3}), kind);
+        check(kind == RemotePeer::kRows && p.size() == 2 * (size_t) kEmbd * sizeof(float), n + ": a window with other sides' entries is served, with the rows of the two it holds");
+        check(served.launches == 1 && !served.touched_outside, n + ": and the other entries' ids do not reach the local peer");
+        p = answer(launch_frame(3, 1, 2, {5, 7}, {0, -1}), kind);
+        check(kind == RemotePeer::kRows && p.empty(), n + ": a window with nothing for the worker is answered with no rows");
+    }
+    main_ch.send(RemotePeer::kClose, nullptr, 0);
+    worker.join();
+    check(served_ok, n + ": the worker served on after every refusal: " + werr);
+}
+
+// The worker's reason goes into the main side's log: it is cut to a line of plain text.
+void refusal_text(const std::string& n, const std::function<Pair()>& make) {
+    auto [a, b] = make();
+    Channel main_ch(std::move(a), 4, 3000), worker_ch(std::move(b), 4, 3000);
+    RemotePeer remote(main_ch, thirds(), kEmbd);
+    ThirdsPeer local(kEmbd);
+    Window w = window(4, local);
+    std::string err;
+    const bool launched = remote.launch(3, w.x.data(), w.ids.data(), kTok, kK, w.kind.data(), err);
+    const std::string text = "no\nroom\x1b[31m" + std::string(1 << 20, 'x');
+    std::thread worker([&] { try { worker_ch.recv(); worker_ch.send(RemotePeer::kError, text.data(), text.size()); } catch (const link::LinkError&) {} });
+    std::vector<float> out((size_t) (kTok * kK * kEmbd));
+    const bool fin = launched && remote.finish(out.data(), err);
+    worker.join();
+    bool plain = true;
+    for (const char c : err) plain &= c >= 0x20 && c < 0x7f;
+    check(launched && !fin && plain && err.size() < 1000 && err.find("no?room") != std::string::npos, n + ": the worker's reason is one short line of plain text");
+}
+
 void worker_survives_throw(const std::string& n, const std::function<Pair()>& make) {
     ThrowingPeer thrower(kEmbd);
     ThirdsPeer local(kEmbd);
@@ -250,6 +364,8 @@ int main() {
     const std::function<Pair()> fake = [] { return link::fake_pair(64 << 10); };
     suite("fake", fake);
     hostile_frames("fake", fake);
+    unchecked_indices("fake", fake);
+    refusal_text("fake", fake);
     worker_survives_throw("fake", fake);
     send_fails("fake");
     worker_gone("fake", fake);
@@ -262,6 +378,8 @@ int main() {
     if constexpr (basalt::platform::kTcpLinkBuilt) {  // see kTcpLinkBuilt
         suite("tcp", tcp);
         hostile_frames("tcp", tcp);
+        unchecked_indices("tcp", tcp);
+        refusal_text("tcp", tcp);
         worker_survives_throw("tcp", tcp);
         worker_gone("tcp", tcp);
     }

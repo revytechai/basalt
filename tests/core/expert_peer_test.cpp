@@ -87,7 +87,20 @@ int64_t peer_kinds(const ExpertPeer& peer, const std::vector<int32_t>& ids, std:
 }
 }  // namespace
 
+// the pairs a table of 40 layers x 256 experts can be indexed with, and the ones around them; a product of the two would overflow for the last
+void in_model() {
+    using basalt::core::expert_in_model;
+    static_assert(expert_in_model(0, 0, 40, 256) && expert_in_model(39, 255, 40, 256));
+    check(!expert_in_model(-1, 0, 40, 256) && !expert_in_model(40, 0, 40, 256) && !expert_in_model(0, -1, 40, 256) && !expert_in_model(0, 256, 40, 256),
+          "a layer or expert just outside the model is not in it");
+    check(!expert_in_model(0, 2000000000, 40, 256) && !expert_in_model((int64_t) 1 << 40, 0, 40, 256) && !expert_in_model(INT64_MAX, INT64_MAX, 40, 256) &&
+              !expert_in_model(INT64_MIN, 0, 40, 256),
+          "nor is a far one, whatever its product");
+    check(!expert_in_model(0, 0, 0, 0), "a peer that is not open has none");
+}
+
 int main() {
+    in_model();
     const int64_t n_embd = 4;
     // token 0 routes to experts 1, 2, 5; token 1 to 4, 3, 0
     const Window w{{1, 2, 3, 4, 5, 6, 7, 8}, {1, 2, 5, 4, 3, 0}, 2, 3, n_embd};
