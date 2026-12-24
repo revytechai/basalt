@@ -125,6 +125,12 @@ if(BUILD_TESTING)
             -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER} -DC=${CMAKE_C_COMPILER}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/source_tree_test.cmake)
   set_tests_properties(source_tree_test PROPERTIES TIMEOUT 1800 SKIP_REGULAR_EXPRESSION "source_tree_test: skipped")
+  # a test that exits 77 is skipped, not failed, whichever helper registered it (CPU only, both builds)
+  basalt_cpu_test(NAME skip_code_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/skip_code_test
+            -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/skip_code_test.cmake)
+  set_tests_properties(skip_code_test PROPERTIES TIMEOUT 300)
 endif()
 # the remote expert peer's link (framing, credits, fake and TCP), CPU only: in both builds
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)

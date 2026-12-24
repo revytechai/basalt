@@ -3,10 +3,13 @@ include_guard(GLOBAL)
 
 # Every test is registered through one of these so it carries a label: `cpu` tests run with no GPU or driver present,
 # `gpu` tests need a device. `ctest -L cpu` is what the hosted CI runs.
+# Exit status 77 is how a test program here says "skipped" (no device, no model pack, no fixture), so every test
+# registered through these reads 77 as a skip; a test with another skip code sets its own SKIP_RETURN_CODE after.
 function(_basalt_labelled_test label)
   add_test(${ARGN})
   cmake_parse_arguments(_t "" "NAME" "" ${ARGN})
   set_property(TEST ${_t_NAME} APPEND PROPERTY LABELS ${label})
+  set_property(TEST ${_t_NAME} PROPERTY SKIP_RETURN_CODE 77)
 endfunction()
 function(basalt_cpu_test)
   _basalt_labelled_test(cpu ${ARGN})
