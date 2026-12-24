@@ -1,4 +1,4 @@
-#include "../../load/worker_mode.hpp"
+#include "../remote_peer_slot.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"

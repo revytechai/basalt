@@ -60,7 +60,18 @@ if [[ -n "${hits}" ]]; then
   status=1
 fi
 
-# 6. targets, names and token ids: see the script
+# 6. qwen4exp's engine (decode/, the model_qwen4exp_engine library) does not reach up into its start (load/, the
+#    model_qwen4exp library): model_qwen4exp links the engine after itself, so a test that links the engine alone or
+#    through model_qwen4exp is left with the start's symbols undefined (2816: remote_peer, R1 merge).
+hits=$(grep -rnE '#[[:space:]]*include[[:space:]]*"([^"]*/)?load/' --include='*.[ch]pp' --include='*.cu' --include='*.cuh' \
+         src/models/qwen4exp/decode || true)
+if [[ -n "${hits}" ]]; then
+  echo "model layering: qwen4exp's engine includes its start (load/):" >&2
+  echo "${hits}" >&2
+  status=1
+fi
+
+# 7. targets, names and token ids: see the script
 python3 tools/check_model_layering.py || status=1
 
 exit ${status}

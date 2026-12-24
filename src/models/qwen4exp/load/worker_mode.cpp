@@ -158,7 +158,9 @@ void set_peer_tier(basalt::core::ExpertDispatch& d, Context& context, basalt::co
     basalt::log::info(kTag, "%lld of the worker's experts read as not resident on this card, so their activations reach the pool", (long long) marked);
 }
 
-void set_remote_worker(std::unique_ptr<basalt::core::RemoteWorker> rw) { g_remote = std::move(rw); }
-basalt::core::ExpertPeer* remote_peer() { return g_remote ? g_remote->peer.get() : nullptr; }
+void set_remote_worker(std::unique_ptr<basalt::core::RemoteWorker> rw) {
+    g_remote = std::move(rw);
+    set_remote_peer(g_remote ? g_remote->peer.get() : nullptr);
+}
 
 }  // namespace basalt::models::qwen4exp::generate
