@@ -1,6 +1,6 @@
 # Unreleased
 
-Changes on `main` since [0.7.3](0.7.3.md), for the next release.
+Changes on `main` since [0.11.0](0.11.0.md), for the next release.
 
 ## Documentation
 

@@ -8,6 +8,7 @@
 #include "basalt/model/flags.hpp"
 #include "basalt/model/kv_formats.hpp"
 #include "basalt/models/builtin.hpp"
+#include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/program/options.hpp"
 #include "basalt/program/grammar/grammar.hpp"
@@ -22,8 +23,33 @@
 #include <sstream>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
+
+// Each worker flag of the Qwen4 adapter, as the command line gives it, sets its own field of the options and no other of them.
+template <class TakeFlag, class Check> void worker_flags(const basalt::model::ModelAdapter& q, const TakeFlag& take_flag, const Check& check) {
+    using basalt::models::qwen4exp::Options;
+    const auto fields = [](const Options& o) { return std::tie(o.expert_worker, o.worker_listen, o.worker_experts, o.worker_connect); };
+    const auto sets = [&](std::vector<std::string> words, const Options& want) {
+        const auto got = q.make_options();
+        words.insert(words.begin(), "basalt");
+        std::vector<char*> argv;
+        for (auto& w : words) argv.push_back(w.data());
+        bool ok = true;
+        for (int i = 1; i < (int) argv.size() && ok; ++i) ok = take_flag(q, argv, i, *got);
+        check(ok && fields(static_cast<const Options&>(*got)) == fields(want), ("qwen4exp: " + words[1] + " sets its own option and no other").c_str());
+    };
+    Options worker, listen, experts, connect;
+    worker.expert_worker = true;
+    sets({"--expert-worker"}, worker);
+    listen.worker_listen = "127.0.0.1:7100";
+    sets({"--worker-listen", listen.worker_listen}, listen);
+    experts.worker_experts = "*/0-127";
+    sets({"--worker-experts", experts.worker_experts}, experts);
+    connect.worker_connect = "[fd00::2]:7100";
+    sets({"--worker-connect", connect.worker_connect}, connect);
+}
 
 int main(int argc, char** argv) {
     using namespace basalt;
@@ -163,6 +189,7 @@ int main(int argc, char** argv) {
         return o->lossy;
     };
     if (const model::ModelAdapter* q = model::find_adapter("qwen4exp")) {
+        worker_flags(*q, take_flag, check);
         const auto o = q->make_options();
         o->spec_given = true;
         o->spec = 1;
