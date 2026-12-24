@@ -587,6 +587,16 @@ bool cpu_has_arm_i8mm() {
     return false;   // an SDK from before the constant: the baseline kernels run
 #endif
 }
+#elif defined(__FreeBSD__)
+// FreeBSD has no getauxval; elf_aux_info reads the same AT_HWCAP words, with the same bit numbers.
+namespace {
+unsigned long freebsd_hwcap(int which) {
+    unsigned long v = 0;
+    return elf_aux_info(which, &v, sizeof v) == 0 ? v : 0;
+}
+}  // namespace
+bool cpu_has_arm_dotprod() { return (freebsd_hwcap(AT_HWCAP) & (1ul << 20)) != 0; }    // HWCAP_ASIMDDP
+bool cpu_has_arm_i8mm() { return (freebsd_hwcap(AT_HWCAP2) & (1ul << 13)) != 0; }      // HWCAP2_I8MM
 #else
 bool cpu_has_arm_dotprod() { return (getauxval(AT_HWCAP) & (1ul << 20)) != 0; }    // HWCAP_ASIMDDP
 bool cpu_has_arm_i8mm() { return (getauxval(AT_HWCAP2) & (1ul << 13)) != 0; }      // HWCAP2_I8MM

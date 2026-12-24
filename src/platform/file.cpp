@@ -26,6 +26,11 @@
 #include <sys/file.h>  // ::flock
 #include <sys/stat.h>  // ::stat
 #include <unistd.h>   // ::open, ::close, ::pread, ::access, ::chdir, ::readlink, fileno
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>  // kern.proc.pathname for module_path
+#include <climits>       // PATH_MAX
+#endif
 #endif
 
 namespace basalt::platform {
@@ -392,11 +397,20 @@ bool path_executable(const std::string& path) {
 }
 
 std::string module_path() {
+#if defined(__FreeBSD__)
+    // FreeBSD mounts no /proc by default; the kernel names the running image through kern.proc.pathname.
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    char exe[PATH_MAX];
+    size_t len = sizeof exe;
+    if (::sysctl(mib, 4, exe, &len, nullptr, 0) != 0 || len <= 1) return std::string();
+    return std::string(exe);
+#else
     char exe[4096];
     const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n <= 0) return std::string();
     exe[n] = 0;
     return std::string(exe);
+#endif
 }
 
 std::string temp_dir() {
