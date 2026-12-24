@@ -136,6 +136,11 @@ if(BUILD_TESTING)
     COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_memory_lock_test
             -DGENERATOR=${CMAKE_GENERATOR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/gpu_memory_lock_test.cmake)
   set_tests_properties(gpu_memory_lock_test PROPERTIES TIMEOUT 300)
+  # whether a GPU test written for a discrete card runs, from the device's cudaDevAttrIntegrated (CPU only, both builds)
+  add_executable(discrete_only_test tests/core/discrete_only_test.cpp)
+  target_link_libraries(discrete_only_test PRIVATE warnings)
+  basalt_cpu_test(NAME discrete_only_test COMMAND discrete_only_test)
+  set_tests_properties(discrete_only_test PROPERTIES TIMEOUT 30)
 endif()
 # the remote expert peer's link (framing, credits, fake and TCP), CPU only: in both builds
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)

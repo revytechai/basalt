@@ -9,6 +9,8 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/platform/file.hpp"
 
+#include "discrete_only.hpp"
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -81,6 +83,21 @@ int main() {
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1) {
         std::printf("expert_tier_grow_test: no GPU, skipped\n");
         return 77;
+    }
+    // On an integrated GPU (the GB10) the tier keeps its homes in RAM and its slots follow the host's memory, so the
+    // ext-slot counts below, written for a discrete card's own memory, do not hold: decided by the device's attribute.
+    {
+        int dev = 0, integrated = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev) != cudaSuccess) {
+            std::printf("expert_tier_grow_test: cudaDevAttrIntegrated could not be read\n");
+            return 1;
+        }
+        const test::DeviceGate gate = test::discrete_only("expert_tier_grow_test", integrated);
+        if (!gate.run) {
+            std::printf("%s\n", gate.reason.c_str());
+            return 77;
+        }
     }
 
     // 1. ExpertCache::open_sized with an explicit non-blocking zero_stream orders subsequent copies on that stream.
