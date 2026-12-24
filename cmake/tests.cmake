@@ -11,6 +11,33 @@ function(_basalt_labelled_test label)
   set_property(TEST ${_t_NAME} APPEND PROPERTY LABELS ${label})
   set_property(TEST ${_t_NAME} PROPERTY SKIP_RETURN_CODE 77)
 endfunction()
+# The GPU tests that take most of the device's free memory, found by what they allocate: batch_graph_memory_test
+# allocates until cudaMalloc fails; ds41_vision_reserve_test fills the card down to 64 MiB; ds41_prefill_ffn_parity
+# reserves the peer card's free memory less a footprint; exl3_gpu_parity's benchmarks take up to a quarter of it. They
+# share one ctest resource lock, so no two run at once, and batch_graph_memory_test (about 110 GiB of a GB10's 121)
+# runs alone: beside other GPU tests under ctest -j4 on a GB10 the OOM killer ended it and six others. The properties
+# go on by name once the directory is read, wherever each test is registered. A CUDA build without one of the names
+# warns: a model turned off leaves its tests out, and a renamed test must not lose the lock without a word.
+set(BASALT_GPU_MEMORY_LOCK "gpu_memory")
+set(BASALT_GPU_MEMORY_TESTS batch_graph_memory_test ds41_vision_reserve_test ds41_prefill_ffn_parity exl3_gpu_parity)
+set(BASALT_GPU_SERIAL_TESTS batch_graph_memory_test)
+function(_basalt_tests_gpu_memory)
+  foreach(_test IN LISTS BASALT_GPU_MEMORY_TESTS)
+    if(TEST "${_test}")
+      set_property(TEST "${_test}" APPEND PROPERTY RESOURCE_LOCK "${BASALT_GPU_MEMORY_LOCK}")
+    elseif(BASALT_CUDA)
+      message(WARNING "basalt: ${_test} is in BASALT_GPU_MEMORY_TESTS but no test has that name (its model is off, or "
+                      "it was renamed): it takes no ${BASALT_GPU_MEMORY_LOCK} lock")
+    endif()
+  endforeach()
+  foreach(_test IN LISTS BASALT_GPU_SERIAL_TESTS)
+    if(TEST "${_test}")
+      set_property(TEST "${_test}" PROPERTY RUN_SERIAL TRUE)
+    endif()
+  endforeach()
+endfunction()
+cmake_language(DEFER CALL _basalt_tests_gpu_memory)
+
 function(basalt_cpu_test)
   _basalt_labelled_test(cpu ${ARGN})
 endfunction()

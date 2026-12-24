@@ -131,6 +131,11 @@ if(BUILD_TESTING)
             -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/skip_code_test.cmake)
   set_tests_properties(skip_code_test PROPERTIES TIMEOUT 300)
+  # the GPU tests that take most of the device's memory hold one lock, and batch_graph_memory_test runs alone (CPU only)
+  basalt_cpu_test(NAME gpu_memory_lock_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_memory_lock_test
+            -DGENERATOR=${CMAKE_GENERATOR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/gpu_memory_lock_test.cmake)
+  set_tests_properties(gpu_memory_lock_test PROPERTIES TIMEOUT 300)
 endif()
 # the remote expert peer's link (framing, credits, fake and TCP), CPU only: in both builds
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)
