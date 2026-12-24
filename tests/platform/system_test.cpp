@@ -5,9 +5,12 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 
+#include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #if defined(_WIN32)
@@ -112,12 +115,56 @@ int main() {
     using namespace basalt::platform;
     check(process_id() > 0, "process_id is positive");
 
-    // the root is two path components above the executable: what is left of the path is "/<dir>/<name>"
+    // the root is two path components above the executable (what is left of the path is "/<dir>/<name>"), or, for a
+    // build directory with no tree above it, the source tree this was built from
     const std::string self = module_path(), root = install_root();
     const std::string rest = self.compare(0, root.size(), root) == 0 ? self.substr(root.size()) : std::string();
     int seps = 0;
     for (char c : rest) seps += c == '/' || c == '\\';
-    check(!root.empty() && seps == 2 && (rest[0] == '/' || rest[0] == '\\'), "install_root is the directory above the executable's own");
+    uint64_t size = 0;
+    const bool above = seps == 2 && (rest[0] == '/' || rest[0] == '\\');
+    check(!root.empty() && (above || file_size(root + "/pyproject.toml", size)),
+          "install_root is the directory above the executable's own, or a source tree");
+
+    // install_root_for on a scratch layout: a release (a tree above bin/), a build directory, and the source tree
+    const std::string t = temp_dir() + "/basalt-install-root-" + std::to_string((long long) process_id());
+    const auto write = [](const std::string& path) { return (bool) std::ofstream(path); };
+    const bool made = make_dirs(t + "/release/bin") && make_dirs(t + "/build/bin") && make_dirs(t + "/src") &&
+                      write(t + "/release/pyproject.toml") && write(t + "/src/pyproject.toml");
+    check(made, "the scratch layout for install_root_for is made");
+    check(install_root_for(t + "/release/bin/basalt", t + "/src") == t + "/release",
+          "a release's programs keep the tree above bin/, whatever source tree they were built from");
+    check(install_root_for(t + "/build/bin/basalt", t + "/src") == t + "/src",
+          "a program in <build>/bin finds the source tree it was built from");
+    check(install_root_for(t + "/build/bin/basalt", "") == t + "/build",
+          "with no source tree named, the directory above the executable's own");
+    check(install_root_for(t + "/build/bin/basalt", t + "/gone") == t + "/build",
+          "a source tree that is not there is not taken");
+    check(install_root_for("basalt", t + "/src").empty(), "a path with no directory above its own has no root");
+
+    // python_interpreter_for: the root's own .venv first (a release or image ships one), then the build's environment
+#if defined(_WIN32)
+    const std::string py = "/Scripts/python.exe", path_python = "python";
+#else
+    const std::string py = "/bin/python", path_python = "python3";
+#endif
+    const auto interpreter = [&](const std::string& venv) {
+        const std::string exe = venv + py;
+        if (!make_dirs(exe.substr(0, exe.find_last_of('/'))) || !write(exe)) return false;
+        std::error_code pe;
+        std::filesystem::permissions(exe, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add, pe);
+        return !pe;
+    };
+    const bool envs = interpreter(t + "/release/.venv") && interpreter(t + "/build/.venv");
+    check(envs, "the scratch environments for python_interpreter_for are made");
+    check(python_interpreter_for(t + "/release", t + "/build/.venv") == t + "/release/.venv" + py,
+          "a tree's own .venv comes before the build's environment");
+    check(python_interpreter_for(t + "/src", t + "/build/.venv") == t + "/build/.venv" + py,
+          "the source tree has no .venv: the build's environment");
+    check(python_interpreter_for(t + "/src", "") == path_python, "neither: the interpreter on PATH");
+    check(python_interpreter_for(t + "/src", t + "/gone") == path_python, "a build environment that is not there is not taken");
+    std::error_code ec;
+    std::filesystem::remove_all(t, ec);
     (void) stderr_is_terminal();   // either answer is valid; the call must not fail
 
     const std::string mi = meminfo_path();

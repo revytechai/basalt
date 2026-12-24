@@ -62,10 +62,15 @@ bool path_executable(const std::string& path);
 /// This executable's own path, as the OS knows it; empty when the OS does not say.
 std::string module_path();
 
-/// The directory above the one holding this executable, with no trailing separator: the top of the source tree for a
-/// build (`bin/` is under it) and of an unpacked release, where `serve/`, `tools/`, `data/` and `.venv/` are. Empty when
-/// the OS does not name the executable.
+/// The top of the tree that holds `serve/`, `tools/`, `data/` and `.venv/`, with no trailing separator:
+/// `install_root_for(module_path(), <the source tree this was built from>)`.
 std::string install_root();
+
+/// The directory above the one holding `exe` when it is such a tree (it has a pyproject.toml): an unpacked release, or
+/// a checkout built with its programs in `<source>/bin`. A program in `<build>/bin` has none above it, and gets
+/// `source_root` instead when that is one. Otherwise the directory above, as before. Empty when `exe` has no
+/// directory above its own.
+std::string install_root_for(const std::string& exe, const std::string& source_root);
 
 /// The directory for scratch files, with no trailing separator: the system's temp directory on Windows, $TMPDIR (when
 /// it is an absolute path) or else /tmp on Linux. Never empty; where the OS cannot name one it says ".".

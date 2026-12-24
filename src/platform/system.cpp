@@ -37,6 +37,29 @@ extern "C" { extern char** environ; }
 
 namespace basalt::platform {
 
+std::string python_interpreter_for(const std::string& root, const std::string& build_venv) {
+#if defined(_WIN32)
+    const char* const python = "/Scripts/python.exe";
+    const char* const fallback = "python";
+#else
+    const char* const python = "/bin/python";
+    const char* const fallback = "python3";
+#endif
+    // a tree that ships its own environment (a release after `uv sync`, the Docker image) keeps it first
+    for (const std::string& venv : {root.empty() ? std::string() : root + "/.venv", build_venv}) {
+        if (!venv.empty() && path_executable(venv + python)) return venv + python;
+    }
+    return fallback;
+}
+
+std::string python_interpreter(const std::string& root) {
+#if defined(BASALT_BUILD_VENV)
+    return python_interpreter_for(root, BASALT_BUILD_VENV);
+#else
+    return python_interpreter_for(root, std::string());
+#endif
+}
+
 /* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr) {
     if (argv.empty()) return std::nullopt;
@@ -164,11 +187,6 @@ int64_t process_id() { return (int64_t) GetCurrentProcessId(); }
 
 std::string host_os_name() { return "Windows"; }
 
-std::string python_interpreter(const std::string& root) {
-    const std::string venv = root + "/.venv/Scripts/python.exe";
-    return path_executable(venv) ? venv : "python";
-}
-
 void prefer_oom_victim() {}
 
 bool keep_full_speed() {
@@ -279,11 +297,6 @@ int64_t process_id() { return (int64_t) getpid(); }
 
 std::string host_os_name() { return "FreeBSD"; }
 
-std::string python_interpreter(const std::string& root) {
-    const std::string venv = root + "/.venv/bin/python";
-    return path_executable(venv) ? venv : "python3";
-}
-
 void prefer_oom_victim() {}   // no per-process OOM score to raise (procctl PROC_SPROTECT only protects)
 
 bool keep_full_speed() { return true; }
@@ -353,11 +366,6 @@ std::string host_os_name() {
     std::getline(in, rel);
     for (char& c : rel) c = (char) std::tolower((unsigned char) c);
     return rel.find("microsoft") != std::string::npos || rel.find("wsl") != std::string::npos ? "WSL2" : "Linux";
-}
-
-std::string python_interpreter(const std::string& root) {
-    const std::string venv = root + "/.venv/bin/python";
-    return path_executable(venv) ? venv : "python3";
 }
 
 void prefer_oom_victim() {

@@ -1,8 +1,14 @@
 # Building and testing
 
-`cmake --workflow --preset release` configures `build/` and builds every model into `bin/` and the server's Python
-environment into `.venv` (the [README](../README.md)'s quick start). The rest of this page is for builds of your own:
+`cmake --workflow --preset release` configures `build/` and builds every model into `build/bin/` and the server's Python
+environment into `build/.venv` (the [README](../README.md)'s quick start). The rest of this page is for builds of your own:
 some models, the tests, another generator. Windows: [platforms](platforms.md).
+
+A build writes its programs into `<build>/bin`, its Python environment into `<build>/.venv`, and nothing into the source
+tree. A program there finds `serve/` and `data/` in the source tree it was built from, and the environment its build
+made; one in an unpacked release finds them, and the release's own `.venv`, above its own `bin/`. A `.venv` you make by
+hand at the top of the source tree is taken before the build's. `-DBASALT_BIN_DIR=<dir>` puts the programs somewhere
+else (`-DBASALT_BIN_DIR=$PWD/bin` gives the layout from before) and `-DBASALT_VENV_DIR=<dir>` the environment.
 
 ## What a build needs
 
@@ -22,10 +28,11 @@ needs 3.24.
 
 ## The server's Python environment
 
-The `python_env` target, part of every build, runs `uv sync --locked --inexact` in the source tree: `.venv` there gets the
+The `python_env` target, part of every build, runs `uv sync --locked --inexact` on the source tree's `pyproject.toml` and
+`uv.lock` with `UV_PROJECT_ENVIRONMENT` set to `BASALT_VENV_DIR` (default `<build>/.venv`): that environment gets the
 packages `pyproject.toml` names at the versions `uv.lock` pins, and uv installs a Python 3.12-3.14 when the machine has none.
-`basalt serve` runs the server with that interpreter. Packages added to `.venv` by hand are left in place. The build runs it
-again after `pyproject.toml` or `uv.lock` changes, or when `.venv` is deleted.
+`basalt serve` runs the server with that interpreter. Packages added to the environment by hand are left in place. The
+build runs it again after `pyproject.toml` or `uv.lock` changes, or when the environment is deleted.
 
 uv is the one on `PATH`, or `-DBASALT_UV=/path/to/uv`. Without one, the configure downloads the uv release
 `cmake/python_env.cmake` pins into the build folder and checks it against its SHA256. `-DBASALT_PYTHON_ENV=OFF` leaves the

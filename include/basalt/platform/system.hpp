@@ -19,9 +19,13 @@ int64_t process_id();
 /// Windows subsystem.
 std::string host_os_name();
 
-/// The Python the server runs under: the virtual environment in `root` (`install_root()`) when it has one, else the interpreter name
-/// the platform puts on PATH.
+/// The Python the server runs under: `python_interpreter_for(root, <the environment the build made>)`.
 std::string python_interpreter(const std::string& root);
+
+/// The interpreter of `<root>/.venv` (`root` is `install_root()`) when it has one: a release or image that ships its
+/// environment. Else that of `build_venv`, the environment the build made (BASALT_VENV_DIR, under the build directory),
+/// when it has one. Else the interpreter name the platform puts on PATH (python3, or python on Windows).
+std::string python_interpreter_for(const std::string& root, const std::string& build_venv);
 
 /// Asks that this process be the one ended first if the machine runs out of memory. No effect where the OS has no
 /// such knob.

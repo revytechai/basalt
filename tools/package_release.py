@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Packs a built tree into the release archive: basalt-<tag>-<platform>.tar.gz (linux-*) or .zip (windows-*).
 
-Run from a tree that has been built (the executables are in bin/). The archive holds one top-level directory with the
-executables, the server and the Python files it imports, the expert profiles, draft vocabularies and bench fixtures,
+Run from a tree that has been built (the executables are in build/bin, or give --bin). The archive holds one top-level
+directory with the executables under bin/, the server and the Python files it imports, the expert profiles, draft vocabularies and bench fixtures,
 pyproject.toml and uv.lock (`uv sync` in the unpacked folder makes the server's environment), the licences and the docs.
 No CUDA libraries and no Python environment are packed.
 
-    python tools/package_release.py --tag v0.3.1 --platform linux-x64 [--root DIR] [--out DIR]
+    python tools/package_release.py --tag v0.3.1 --platform linux-x64 [--root DIR] [--bin DIR] [--out DIR]
 
 Prints the archive's path.
 """
@@ -27,14 +27,17 @@ SKIP_DIRS = {"__pycache__", "tests", "img", "community", "assets"}   # docs/img,
 SKIP_SUFFIXES = (".pyc",)
 
 
-def members(root: Path, windows: bool) -> list[tuple[Path, str, bool]]:
-    """(source, archive path inside the top directory, executable) for every file, in a fixed order."""
+def members(root: Path, windows: bool, bin_dir: Path | None = None) -> list[tuple[Path, str, bool]]:
+    """(source, archive path inside the top directory, executable) for every file, in a fixed order.
+
+    The executables are read from bin_dir (default: root/build/bin, where the build puts them) and packed as bin/."""
     out: list[tuple[Path, str, bool]] = []
+    bin_dir = root / "build" / "bin" if bin_dir is None else bin_dir
     for name in EXECUTABLES:
-        rel = f"bin/{name}{'.exe' if windows else ''}"
-        if not (root / rel).is_file():
-            sys.exit(f"package_release: {root / rel} is missing; build first")
-        out.append((root / rel, rel, True))
+        exe = f"{name}{'.exe' if windows else ''}"
+        if not (bin_dir / exe).is_file():
+            sys.exit(f"package_release: {bin_dir / exe} is missing; build first")
+        out.append((bin_dir / exe, f"bin/{exe}", True))
     for rel in FILES + TOOLS:
         if not (root / rel).is_file():
             sys.exit(f"package_release: {root / rel} is missing")
@@ -60,6 +63,8 @@ def main() -> int:
     ap.add_argument("--platform", required=True,
                     choices=("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"))
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="the built tree")
+    ap.add_argument("--bin", type=Path, default=None,
+                    help="the directory holding the built executables (default: <root>/build/bin)")
     ap.add_argument("--out", type=Path, default=Path("dist"))
     a = ap.parse_args()
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", a.tag):
@@ -72,7 +77,7 @@ def main() -> int:
     top = f"basalt-{a.tag}-{a.platform}"
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / (top + (".zip" if windows else ".tar.gz"))
-    files = members(a.root.resolve(), windows)
+    files = members(a.root.resolve(), windows, a.bin.resolve() if a.bin else None)
     if windows:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             for src, rel, _ in files:

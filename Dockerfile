@@ -48,9 +48,10 @@ RUN apt-get update \
 WORKDIR /opt/basalt
 COPY . /opt/basalt/
 
-# The build makes .venv with uv (cmake/python_env.cmake) on the image's /usr/bin/python3, which the final stage has at the
-# same path: never on a Python uv would download into the builder's home, which the final stage does not copy.
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS="${BASALT_MODELS}" \
+# The build makes /opt/basalt/.venv with uv (cmake/python_env.cmake) on the image's /usr/bin/python3, which the final stage
+# has at the same path: never on a Python uv would download into the builder's home, which the final stage does not copy.
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+        -DBASALT_MODELS="${BASALT_MODELS}" -DBASALT_VENV_DIR=/opt/basalt/.venv \
     && UV_PYTHON=/usr/bin/python3 UV_PYTHON_PREFERENCE=only-system UV_PYTHON_DOWNLOADS=never \
        cmake --build build -j"$(nproc)"
 
@@ -70,7 +71,7 @@ WORKDIR /opt/basalt
 # The runtime tree: the binaries, the server and the tools it imports, the data/
 # the engine reads, the venv, and the licences.
 COPY --from=builder /opt/basalt/.venv            /opt/basalt/.venv
-COPY --from=builder /opt/basalt/bin              /opt/basalt/bin
+COPY --from=builder /opt/basalt/build/bin        /opt/basalt/bin
 COPY --from=builder /opt/basalt/serve            /opt/basalt/serve
 COPY --from=builder /opt/basalt/tools            /opt/basalt/tools
 COPY --from=builder /opt/basalt/data             /opt/basalt/data

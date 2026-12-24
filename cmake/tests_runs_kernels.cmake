@@ -316,10 +316,12 @@ else()
     list(APPEND _iq_candidates ${Python3_EXECUTABLE})
   endif()
   if(WIN32)
-    list(APPEND _iq_candidates "${CMAKE_CURRENT_SOURCE_DIR}/.venv/Scripts/python.exe"
+    list(APPEND _iq_candidates "${BASALT_VENV_DIR}/Scripts/python.exe"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/.venv/Scripts/python.exe"
                                 python)
   else()
-    list(APPEND _iq_candidates "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin/python"
+    list(APPEND _iq_candidates "${BASALT_VENV_DIR}/bin/python"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin/python"
                                 /usr/bin/python3
                                 python3)
   endif()

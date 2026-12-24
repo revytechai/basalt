@@ -600,14 +600,26 @@ bool pread_all(int fd, void* dst, uint64_t n, uint64_t off) {
     return true;
 }
 
-std::string install_root() {
-    std::string dir = module_path();
+std::string install_root_for(const std::string& exe, const std::string& source_root) {
+    std::string dir = exe;
     for (int up = 0; up < 2; ++up) {   // the executable's name, then its directory
         const size_t cut = dir.find_last_of("/\\");
         if (cut == std::string::npos || cut == 0) return std::string();
         dir.resize(cut);
     }
-    return dir;
+    // pyproject.toml is at the top of a checkout and of an unpacked release, never in a build directory
+    uint64_t size = 0;
+    const auto holds_tree = [&size](const std::string& d) { return file_size(d + "/pyproject.toml", size); };
+    if (source_root.empty() || holds_tree(dir) || !holds_tree(source_root)) return dir;
+    return source_root;
+}
+
+std::string install_root() {
+#if defined(BASALT_SOURCE_ROOT)
+    return install_root_for(module_path(), BASALT_SOURCE_ROOT);
+#else
+    return install_root_for(module_path(), std::string());
+#endif
 }
 
 }  // namespace basalt::platform

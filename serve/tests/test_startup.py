@@ -431,9 +431,11 @@ class ListFlags(unittest.TestCase):
         self.assertIsNone(config.engine_build_of("/no/such/engine"))
 
     def test_the_built_engine_lists_the_flags_its_parser_takes(self):
-        binary = Path(__file__).resolve().parents[2] / "bin/basalt"
-        if not binary.exists():
-            self.skipTest("no built bin/basalt")
+        # bin/basalt (an unpacked release, or BASALT_BIN_DIR=<repo>/bin), else build/bin/basalt, where the build puts it
+        root = Path(__file__).resolve().parents[2]
+        binary = next((p for p in (root / "bin/basalt", root / "build/bin/basalt") if p.exists()), None)
+        if binary is None:
+            self.skipTest("no built bin/basalt or build/bin/basalt")
         known = config.engine_flags_of(str(binary))
         self.assertIn("--list-flags", known)
         self.assertIn("--gpu-plan", known)

@@ -51,13 +51,15 @@ cd basalt-vX.Y.Z-linux-x64
 uv sync                                 # .venv with the packages uv.lock pins, and a Python 3.12-3.14 if the machine has none
 ```
 
-Or build from source, which also makes `.venv` (and fetches uv when it is not installed):
+Or build from source, which also makes `build/.venv` (and fetches uv when it is not installed):
 
 ```sh
 git clone https://github.com/jesdga95/basalt
 cd basalt
-cmake --workflow --preset release       # every model: bin/basalt, bin/basalt-bench, bin/basalt-vision, and .venv
+cmake --workflow --preset release       # every model: build/bin/basalt, build/bin/basalt-bench, build/bin/basalt-vision, and build/.venv
 ```
+
+A source build puts the programs in `build/bin`: below, run `build/bin/basalt` where a release runs `bin/basalt`.
 
 Optional, to build only some models:
 

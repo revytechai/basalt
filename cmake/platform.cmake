@@ -88,14 +88,16 @@ add_library(model_file STATIC ${BASALT_CMAKE_ROOT}/src/core/model_file.cpp)
 target_include_directories(model_file PUBLIC ${BASALT_CMAKE_ROOT}/include)
 target_link_libraries(model_file PUBLIC platform warnings)
 
-# The executables a release ships go to <source>/bin for every generator. A plain RUNTIME_OUTPUT_DIRECTORY gets a
-# per-configuration subdirectory (bin/Release) from the multi-config generators (Visual Studio, Ninja Multi-Config),
-# and the engine finds data/ and its sibling programs relative to bin/; the generator expression stops that.
-# BASALT_BIN_DIR redirects the shipped release binaries elsewhere (e.g. a CI/artifacts
-# dir) without writing the source tree; it defaults to <source>/bin.
+# The executables a release ships go to <build>/bin for every generator: a build writes nothing into the source tree.
+# A plain RUNTIME_OUTPUT_DIRECTORY gets a per-configuration subdirectory (bin/Release) from the multi-config generators
+# (Visual Studio, Ninja Multi-Config), and the programs find their siblings beside them; the generator expression stops
+# that. BASALT_BIN_DIR puts them elsewhere (an artifacts directory, or <source>/bin as before).
 if(NOT DEFINED BASALT_BIN_DIR)
-  set(BASALT_BIN_DIR "${BASALT_CMAKE_ROOT}/bin")
+  set(BASALT_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
 endif()
+# A program in <build>/bin has no serve/ or data/ above it: install_root() then answers this source tree, which is
+# where a program in <source>/bin found them (an unpacked release still finds its own, above bin/).
+target_compile_definitions(platform PRIVATE BASALT_SOURCE_ROOT="${BASALT_CMAKE_ROOT}")
 function(basalt_ship_to_bin target)
   set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${BASALT_BIN_DIR}>")
   basalt_version_resource(${target})

@@ -1,14 +1,18 @@
 # cmake/python_env.cmake - the server's Python environment as part of the build: the `python_env` target runs
-# `uv sync --locked --inexact` in the source tree, which makes .venv/ there with the packages uv.lock pins (and a Python
-# 3.12-3.14 when the machine has none). `basalt serve` runs the server with that interpreter. --inexact leaves packages
-# someone added to .venv in place.
+# `uv sync --locked --inexact` on the source tree's pyproject.toml and uv.lock, which makes BASALT_VENV_DIR (default
+# <build>/.venv; nothing is written into the source tree) with the packages uv.lock pins (and a Python 3.12-3.14 when
+# the machine has none). uv is told the path through UV_PROJECT_ENVIRONMENT, uv's setting for a project environment
+# that is not <project>/.venv. `basalt serve` runs the server with that interpreter: the platform library is built
+# knowing the path (BASALT_BUILD_VENV), and python_interpreter_for() takes it when the install root has no .venv of its
+# own. --inexact leaves packages someone added to the environment in place.
 #
 # uv is the one on PATH, or -DBASALT_UV=/path/to/uv. A machine without it gets the pinned release below, downloaded at
 # configure time into the build folder and checked against its SHA256.
 #
 # -DBASALT_PYTHON_ENV=OFF leaves the environment to the caller (the release archives, which ship none).
 
-option(BASALT_PYTHON_ENV "Make the server's Python environment (.venv in the source tree) with uv as part of the build" ON)
+option(BASALT_PYTHON_ENV "Make the server's Python environment (BASALT_VENV_DIR) with uv as part of the build" ON)
+set(BASALT_VENV_DIR "${CMAKE_BINARY_DIR}/.venv" CACHE PATH "Where the build makes the server's Python environment")
 
 set(_basalt_uv_version 0.12.19)
 # SHA256 of each release archive, from the release's own .sha256 files.
@@ -60,17 +64,20 @@ endfunction()
 
 if(BASALT_PYTHON_ENV)
   _basalt_find_uv()
-  message(STATUS "basalt: Python environment ${CMAKE_SOURCE_DIR}/.venv, made by ${BASALT_UV}")
-  # The stamp lives inside .venv, so deleting the environment makes the next build sync it again; a change to the
+  message(STATUS "basalt: Python environment ${BASALT_VENV_DIR}, made by ${BASALT_UV}")
+  # The stamp lives inside the environment, so deleting it makes the next build sync it again; a change to the
   # project's dependencies does too.
-  set(_stamp "${CMAKE_SOURCE_DIR}/.venv/.basalt-synced")
+  set(_stamp "${BASALT_VENV_DIR}/.basalt-synced")
   add_custom_command(OUTPUT "${_stamp}"
-    COMMAND ${CMAKE_COMMAND} -E env --unset=UV_PROJECT_ENVIRONMENT --unset=VIRTUAL_ENV
+    COMMAND ${CMAKE_COMMAND} -E env --unset=VIRTUAL_ENV "UV_PROJECT_ENVIRONMENT=${BASALT_VENV_DIR}"
             "${BASALT_UV}" sync --locked --inexact --project "${CMAKE_SOURCE_DIR}"
     COMMAND ${CMAKE_COMMAND} -E touch "${_stamp}"
     DEPENDS "${CMAKE_SOURCE_DIR}/pyproject.toml" "${CMAKE_SOURCE_DIR}/uv.lock"
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Syncing the server's Python environment (.venv) with uv.lock"
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    COMMENT "Syncing the server's Python environment (${BASALT_VENV_DIR}) with uv.lock"
     VERBATIM)
   add_custom_target(python_env ALL DEPENDS "${_stamp}")
+  if(TARGET platform)
+    target_compile_definitions(platform PRIVATE BASALT_BUILD_VENV="${BASALT_VENV_DIR}")
+  endif()
 endif()

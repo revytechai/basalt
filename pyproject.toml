@@ -1,5 +1,6 @@
 # The Python side of Basalt: the server (serve/) and the tools it imports. Not a package: `uv sync` installs these
-# into .venv at the top of the tree, where `basalt serve` finds its interpreter, and uv.lock pins every version.
+# into .venv at the top of the tree (a release), or the build into <build>/.venv; `basalt serve` finds its interpreter
+# in either, and uv.lock pins every version.
 [project]
 name = "basalt"
 version = "0"            # never published: the release version is in CMakeLists.txt

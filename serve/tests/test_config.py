@@ -816,9 +816,9 @@ class EveryOption(unittest.TestCase):
             check_engine_flags(file_words, known, "config")
 
     def test_the_built_engine_accepts_every_flag(self):
-        engine_bin = ROOT / "bin/basalt"
-        if not engine_bin.exists():
-            self.skipTest("no built bin/basalt")
+        engine_bin = next((p for p in (ROOT / "bin/basalt", ROOT / "build/bin/basalt") if p.exists()), None)
+        if engine_bin is None:
+            self.skipTest("no built bin/basalt or build/bin/basalt")
         listed = engine_flags_of(str(engine_bin)) or set()
         self.assertIsNone(built_flag_mismatch(listed))
 

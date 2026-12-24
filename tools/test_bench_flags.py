@@ -1,6 +1,6 @@
 """Every flag the engine lists in its help reaches the engine through basalt-bench.
 
-    BASALT_BIN=bin/basalt BASALT_BENCH_BIN=bin/basalt-bench python3 -m unittest tools.test_bench_flags
+    BASALT_BIN=build/bin/basalt BASALT_BENCH_BIN=build/bin/basalt-bench python3 -m unittest tools.test_bench_flags
 """
 import json
 import os
@@ -12,8 +12,15 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ENGINE = Path(os.environ.get("BASALT_BIN", ROOT / "bin" / "basalt"))
-BENCH = Path(os.environ.get("BASALT_BENCH_BIN", ROOT / "bin" / "basalt-bench"))
+
+
+def built(name: str) -> Path:
+    """bin/NAME (an unpacked release, or BASALT_BIN_DIR=<repo>/bin), else build/bin/NAME, where the build puts it."""
+    return next((p for p in (ROOT / "bin" / name, ROOT / "build" / "bin" / name) if p.is_file()), ROOT / "build" / "bin" / name)
+
+
+ENGINE = Path(os.environ.get("BASALT_BIN", built("basalt")))
+BENCH = Path(os.environ.get("BASALT_BENCH_BIN", built("basalt-bench")))
 TABLE = tomllib.loads((ROOT / "data/flags.toml").read_text(encoding="utf-8"))
 # bench's own options that share an engine flag's name
 BENCH_OWNED = {"--" + key for key in TABLE["bench"] if key in TABLE["engine"]}
@@ -24,7 +31,7 @@ def engine_flags() -> list[str]:
     return sorted(set(re.findall(r"^\s+(--[a-z0-9][a-z0-9-]*)", out, re.M)))
 
 
-@unittest.skipUnless(ENGINE.is_file() and BENCH.is_file(), "build bin/basalt and bin/basalt-bench first")
+@unittest.skipUnless(ENGINE.is_file() and BENCH.is_file(), "no bin/basalt and bin/basalt-bench, nor build/bin/ ones: build first")
 class BenchFlags(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

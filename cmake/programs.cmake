@@ -79,7 +79,8 @@ if(BASALT_BOLT)
     DEPENDS basalt "${_fdata}" VERBATIM)
 endif()
 include(${CMAKE_CURRENT_LIST_DIR}/doctor.cmake)   # `basalt doctor` and its tests
-# `basalt serve` runs the Python server from the directory above bin/; the engine reads its expert profiles from data/profiles
+# `basalt serve` runs the Python server from install_root() (the source tree for a build, the directory above bin/ for a
+# release); the engine reads its expert profiles from data/profiles there
 
 # The standard benchmark: a host-only program that drives the engine over its stdin/stdout protocol.
 # The commit stamp is refreshed on every build (not only at configure time), by a target that rewrites the header

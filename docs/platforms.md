@@ -217,7 +217,7 @@ Run configure and build with the same console code page and compiler language. I
 On Arm64 the CUDA architecture defaults to 121 and CUDA 13.4 or newer is needed, the first with Windows-on-Arm support
 ([arm64](arm64.md)). An x64 prompt on an Arm64 machine builds an x86-64 binary, which then refuses that GPU at start.
 
-The executables land in `bin/` whatever the generator is (a Visual Studio generator would otherwise put them in `bin/Release`, away from `data/`).
+The executables land in `build/bin/` whatever the generator is (a Visual Studio generator would otherwise put them in `build/bin/Release`).
 
 `-DBASALT_MODELS` builds some models only, as everywhere ([building](building.md#building-only-some-models)).
 

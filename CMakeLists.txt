@@ -65,19 +65,8 @@ if(BUILD_TESTING)
   enable_testing()
 endif()
 
-# Every test is registered through one of these so it carries a label: `cpu` tests run with no GPU or driver present,
-# `gpu` tests need a device. `ctest -L cpu` is what the hosted CI runs.
-function(_basalt_labelled_test label)
-  add_test(${ARGN})
-  cmake_parse_arguments(_t "" "NAME" "" ${ARGN})
-  set_property(TEST ${_t_NAME} APPEND PROPERTY LABELS ${label})
-endfunction()
-function(basalt_cpu_test)
-  _basalt_labelled_test(cpu ${ARGN})
-endfunction()
-function(basalt_gpu_test)
-  _basalt_labelled_test(gpu ${ARGN})
-endfunction()
+# basalt_cpu_test and basalt_gpu_test, which every test is registered through (cmake/tests.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/tests.cmake)
 
 if(BASALT_CUDA)
 # the toolkit libraries (cudart, cuBLAS) come from the CUDA compiler's own toolkit: without a root, FindCUDAToolkit can take
@@ -128,6 +117,15 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/host_tuning.cmake)
 
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
+# A build writes into its build directory and never into the source tree: a copy of the checkout is built host-only,
+# with the shipped-executable rule run on a probe, and its listing compared before and after (CPU only, both builds).
+if(BUILD_TESTING)
+  basalt_cpu_test(NAME source_tree_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source_tree_test
+            -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER} -DC=${CMAKE_C_COMPILER}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/source_tree_test.cmake)
+  set_tests_properties(source_tree_test PROPERTIES TIMEOUT 1800 SKIP_REGULAR_EXPRESSION "source_tree_test: skipped")
+endif()
 # the remote expert peer's link (framing, credits, fake and TCP), CPU only: in both builds
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/ergo.cmake)

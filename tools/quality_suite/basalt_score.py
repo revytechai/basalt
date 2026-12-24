@@ -11,7 +11,9 @@ from common import smoke_convs
 ap = argparse.ArgumentParser()
 ap.add_argument("--pack", required=True); ap.add_argument("--ref", required=True); ap.add_argument("--out", required=True)
 ap.add_argument("--smoke", action="store_true"); ap.add_argument("--top", type=int, default=256)
-ap.add_argument("--engine", default=str(Path(__file__).resolve().parents[2] / "bin" / "basalt"), help="the basalt binary (default: bin/basalt in the repo)"); ap.add_argument("--gpu", default="0")
+REPO = Path(__file__).resolve().parents[2]
+ENGINE = next((p for p in (REPO / "bin" / "basalt", REPO / "build" / "bin" / "basalt") if p.is_file()), REPO / "build" / "bin" / "basalt")
+ap.add_argument("--engine", default=str(ENGINE), help="the basalt binary (default: bin/basalt, else build/bin/basalt, in the repo)"); ap.add_argument("--gpu", default="0")
 ap.add_argument("--max-context", type=int, default=5120); ap.add_argument("--ppl-t", type=int, default=16); ap.add_argument("--limit", type=int)
 a = ap.parse_args()
 for what, path in (("--pack", a.pack), ("--ref", a.ref), ("--engine", a.engine)):

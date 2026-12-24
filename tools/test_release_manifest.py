@@ -15,9 +15,9 @@ SHA = "a" * 40
 @pytest.mark.parametrize("windows", [False, True])
 def test_package_includes_bench_device_helper(tmp_path, windows):
     suffix = ".exe" if windows else ""
-    (tmp_path / "bin").mkdir()
+    (tmp_path / "build" / "bin").mkdir(parents=True)
     for name in set(package.EXECUTABLES) | {"basalt-device"}:
-        (tmp_path / "bin" / (name + suffix)).touch()
+        (tmp_path / "build" / "bin" / (name + suffix)).touch()
     for rel in package.FILES + package.TOOLS:
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)

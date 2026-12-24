@@ -1,6 +1,6 @@
 """`basalt serve` hands the Python server its arguments, with MODEL.basalt and the --config/--model paths made absolute.
 
-    BASALT_BIN=bin/basalt python3 -m unittest tools.test_serve_launcher
+    BASALT_BIN=build/bin/basalt python3 -m unittest tools.test_serve_launcher
 """
 import os
 import subprocess
@@ -9,10 +9,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ENGINE = Path(os.environ.get("BASALT_BIN", ROOT / "bin" / "basalt")).resolve()
+# bin/basalt (an unpacked release, or BASALT_BIN_DIR=<repo>/bin), else build/bin/basalt, where the build puts it
+ENGINE = Path(os.environ.get("BASALT_BIN", next((p for p in (ROOT / "bin" / "basalt", ROOT / "build" / "bin" / "basalt")
+                                                if p.is_file()), ROOT / "build" / "bin" / "basalt"))).resolve()
 
 
-@unittest.skipUnless(ENGINE.is_file(), "build bin/basalt first")
+@unittest.skipUnless(ENGINE.is_file(), "no bin/basalt or build/bin/basalt: build first")
 class ServeLauncher(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
