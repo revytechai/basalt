@@ -23,6 +23,32 @@ using namespace basalt::models::mistral5;
 int g_fail = 0;
 
 void expect(bool ok, const char* what) { if (!ok) { std::printf("FAIL: %s\n", what); ++g_fail; } }
+// The larger error, and NaN once either is NaN. std::max(e, NaN) returns e, so a NaN output (or a NaN reference)
+// used to vanish from the worst error and could read as an exact 0; every "< bound" check then failed open.
+double worst(double acc, double err) { return std::isnan(acc) || std::isnan(err) ? std::nan("") : std::max(acc, err); }
+// fp64 reference of one query head over nk keys: writes softmax(q.k * scale) V to out and returns its largest magnitude.
+// Key i is sel[i] once the row sees more than top keys (qpos + 1 > top), else i; decode(key, part, v) fills v with that
+// cache row's K (part 0) or V (part 1).
+template <class Decode>
+double ref_attend(int nk, const float* q, double scale, int top, int qpos, const int32_t* sel, Decode decode, double out[kSdsaHeadDim]) {
+    const auto key_of = [&](int i) -> int64_t { return qpos + 1 > top ? sel[i] : i; };
+    std::vector<double> scores((size_t) nk);
+    double mx = -1e300, sum = 0.0, acc[kSdsaHeadDim] = {};
+    for (int ki = 0; ki < nk; ++ki) {
+        double kv[kSdsaHeadDim]; decode(key_of(ki), 0, kv);
+        double dot = 0.0;
+        for (int d = 0; d < kSdsaHeadDim; ++d) dot += (double) q[d] * kv[d];
+        scores[(size_t) ki] = dot * scale; mx = std::max(mx, scores[(size_t) ki]);
+    }
+    for (int ki = 0; ki < nk; ++ki) {
+        const double w = std::exp(scores[(size_t) ki] - mx); sum += w;
+        double kv[kSdsaHeadDim]; decode(key_of(ki), 1, kv);
+        for (int d = 0; d < kSdsaHeadDim; ++d) acc[d] += w * kv[d];
+    }
+    double norm = 0.0;
+    for (int d = 0; d < kSdsaHeadDim; ++d) { out[d] = acc[d] / sum; norm = std::max(norm, std::fabs(out[d])); }
+    return norm;
+}
 void ck(cudaError_t e, const char* what) { if (e != cudaSuccess) { std::printf("CUDA ERROR (%s): %s\n", what, cudaGetErrorString(e)); std::exit(1); } }
 std::vector<float> rnd(size_t n, float lo, float hi, unsigned seed) {
     std::mt19937 g(seed); std::uniform_real_distribution<float> d(lo, hi); std::vector<float> v(n);
@@ -145,8 +171,8 @@ void test_idx_scores_parity(cudaStream_t st) {
         }
         const double ref = acc * (double) ks;
         const double err = std::fabs((double) h_wide[(size_t) k] - ref);
-        max_abs = std::max(max_abs, err);
-        max_rel = std::max(max_rel, err / (std::fabs(ref) + 1e-3));
+        max_abs = worst(max_abs, err);
+        max_rel = worst(max_rel, err / (std::fabs(ref) + 1e-3));
     }
     std::printf("idx_scores fp64 parity: max_abs=%.3e max_rel=%.3e\n", max_abs, max_rel);
     expect(max_rel < 1e-4, "idx_scores vs fp64 reference");
@@ -255,7 +281,7 @@ void test_idx_scores_depth(cudaStream_t st, bool bench) {
                             }
                             const double ref = acc * (double) ks;
                             // the error is bounded by the rounding of a 128-term sum: relative to the terms' magnitude
-                            max_rel = std::max(max_rel, std::fabs((double) h[(size_t) k] - ref) / (mag * (double) ks + 1e-30));
+                            max_rel = worst(max_rel, std::fabs((double) h[(size_t) k] - ref) / (mag * (double) ks + 1e-30));
                         }
                         std::snprintf(msg, sizeof(msg), "idx_scores depth=%lld vs fp64 (max_rel=%.2e)", (long long) depth, max_rel);
                         expect(max_rel < 1e-5, msg);
@@ -351,7 +377,7 @@ void test_idx_scores_wide(cudaStream_t st, bool bench) {
                             acc += (double) qw_h[(size_t) r * kH + hh] * std::max(dot, 0.0);
                             mag += (double) qw_h[(size_t) r * kH + hh] * dmag;
                         }
-                        max_rel = std::max(max_rel, std::fabs((double) h[(size_t) r * cs.ld + k] - acc * ks) / (mag * ks + 1e-30));
+                        max_rel = worst(max_rel, std::fabs((double) h[(size_t) r * cs.ld + k] - acc * ks) / (mag * ks + 1e-30));
                     }
                     for (int64_t k = n; k < cs.ld; ++k) if (h[(size_t) r * cs.ld + k] != 0.0f) bounds_ok = false;
                 }
@@ -707,32 +733,18 @@ void test_attend_and_q8_parity(cudaStream_t st) {
             const int nk_r = std::min(qpos_h[(size_t) r] + 1, kTop);
             if (nk_r <= 64) continue;
             for (int h = 0; h < kHeads; ++h) {
-                std::vector<double> scores((size_t) nk_r);
-                double mx = -1e300, sum = 0.0, acc[kSdsaHeadDim] = {};
-                for (int ki = 0; ki < nk_r; ++ki) {
-                    const int64_t key = qpos_h[(size_t) r] + 1 > kTop ? sel_h[(size_t) r * kTop + ki] : ki;
-                    double kv_k[kSdsaHeadDim]; decode_vec(key, 0, kv_k);
-                    double dot = 0.0;
-                    for (int d = 0; d < kSdsaHeadDim; ++d) dot += (double) q_in[(size_t) r * ld_q + h * kSdsaHeadDim + d] * kv_k[d];
-                    scores[(size_t) ki] = dot * (double) scale; mx = std::max(mx, scores[(size_t) ki]);
-                }
-                for (int ki = 0; ki < nk_r; ++ki) {
-                    const int64_t key = qpos_h[(size_t) r] + 1 > kTop ? sel_h[(size_t) r * kTop + ki] : ki;
-                    const double w = std::exp(scores[(size_t) ki] - mx); sum += w;
-                    double kv_v[kSdsaHeadDim]; decode_vec(key, 1, kv_v);
-                    for (int d = 0; d < kSdsaHeadDim; ++d) acc[d] += w * kv_v[d];
-                }
-                double norm_max = 0.0;
-                for (int d = 0; d < kSdsaHeadDim; ++d) norm_max = std::max(norm_max, std::fabs(acc[d] / sum));
+                double refv[kSdsaHeadDim];
+                const double norm_max = ref_attend(nk_r, q_in.data() + (size_t) r * ld_q + h * kSdsaHeadDim, (double) scale,
+                    kTop, qpos_h[(size_t) r], &sel_h[(size_t) r * kTop], decode_vec, refv);
                 for (int d = 0; d < kSdsaHeadDim; ++d) {
-                    const double ref = acc[d] / sum; const size_t ii = ((size_t) r * kHeads + h) * kSdsaHeadDim + d;
+                    const double ref = refv[d]; const size_t ii = ((size_t) r * kHeads + h) * kSdsaHeadDim + d;
                     const double er = std::fabs((double) hrows[ii] - ref);
-                    max_abs_mc = std::max(max_abs_mc, er);
-                    mc_bf16_diff = std::max(mc_bf16_diff, std::fabs((double) hrows[ii] - (double) h16[ii]));
+                    max_abs_mc = worst(max_abs_mc, er);
+                    mc_bf16_diff = worst(mc_bf16_diff, std::fabs((double) hrows[ii] - (double) h16[ii]));
                     if (r == 3) {
                         const double err = std::fabs((double) h1[(size_t) h * kSdsaHeadDim + d] - ref);
-                        max_abs = std::max(max_abs, err); max_rel = std::max(max_rel, err / (norm_max + 1e-2));
-                        max_abs_rows = std::max(max_abs_rows, er);
+                        max_abs = worst(max_abs, err); max_rel = worst(max_rel, err / (norm_max + 1e-2));
+                        max_abs_rows = worst(max_abs_rows, er);
                     }
                 }
             }
@@ -820,8 +832,8 @@ void test_attend_h8_parity(cudaStream_t st) {
             }
             for (int d = 0; d < kSdsaHeadDim; ++d) {
                 const double ref = acc[d] / sum;
-                max_abs = std::max(max_abs, std::fabs((double) h8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
-                max_abs_r = std::max(max_abs_r, std::fabs((double) hr8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
+                max_abs = worst(max_abs, std::fabs((double) h8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
+                max_abs_r = worst(max_abs_r, std::fabs((double) hr8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
             }
         }
         char msg[160];
@@ -930,24 +942,14 @@ void test_attend_stress(cudaStream_t st) {
             for (int r : {0, 2, 3, 5, 6}) {
                 const int nk = std::min(qpos[(size_t) r] + 1, kTop);
                 for (int h = 0; h < H; ++h) {
-                    std::vector<double> sv((size_t) nk); double mx = -1e300, sum = 0.0, acc[kSdsaHeadDim] = {};
-                    for (int ki = 0; ki < nk; ++ki) {
-                        const int64_t k = qpos[(size_t) r] + 1 > kTop ? sel_h[(size_t) r * kTop + ki] : ki;
-                        double kk[kSdsaHeadDim]; dec(k, 0, kk); double dot = 0.0;
-                        for (int d = 0; d < kSdsaHeadDim; ++d) dot += (double) q_in[((size_t) r * H + h) * kSdsaHeadDim + d] * kk[d];
-                        sv[(size_t) ki] = dot * scale; mx = std::max(mx, sv[(size_t) ki]);
-                    }
-                    for (int ki = 0; ki < nk; ++ki) {
-                        const int64_t k = qpos[(size_t) r] + 1 > kTop ? sel_h[(size_t) r * kTop + ki] : ki;
-                        const double w = std::exp(sv[(size_t) ki] - mx); sum += w; double vv[kSdsaHeadDim]; dec(k, 1, vv);
-                        for (int d = 0; d < kSdsaHeadDim; ++d) acc[d] += w * vv[d];
-                    }
-                    double nrm = 0.0; for (int d = 0; d < kSdsaHeadDim; ++d) nrm = std::max(nrm, std::fabs(acc[d] / sum));
+                    double refv[kSdsaHeadDim];
+                    const double nrm = ref_attend(nk, q_in.data() + ((size_t) r * H + h) * kSdsaHeadDim, (double) scale,
+                        kTop, qpos[(size_t) r], &sel_h[(size_t) r * kTop], dec, refv);
                     for (int d = 0; d < kSdsaHeadDim; ++d) {
-                        const double ref = acc[d] / sum; const size_t ii = ((size_t) r * H + h) * kSdsaHeadDim + d;
+                        const size_t ii = ((size_t) r * H + h) * kSdsaHeadDim + d; const double ref = refv[d];
                         const double err = std::fabs((double) hr[ii] - ref);
-                        max_abs = std::max(max_abs, err); max_rel = std::max(max_rel, err / (nrm + 1e-3));
-                        bf_rel = std::max(bf_rel, std::fabs((double) hbf[ii] - ref) / (nrm + 1e-3));
+                        max_abs = worst(max_abs, err); max_rel = worst(max_rel, err / (nrm + 1e-3));
+                        bf_rel = worst(bf_rel, std::fabs((double) hbf[ii] - ref) / (nrm + 1e-3));
                     }
                 }
             }
