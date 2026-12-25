@@ -50,6 +50,25 @@ without the official tuned drafter is slower than the official file.
 
 Each pack's sections, inputs and converter command are on the page for its model.
 
+## Transpose the tensors of a pack
+
+A pack whose tensors were written in the wrong orientation makes the model answer with garbage; such a pack can be
+patched in place, without reconverting it:
+
+```sh
+python3 tools/transpose_tensors.py PACK --match 'blk\.[0-9]+\.ffn_(up|down)_shexp\.weight' --dry-run
+python3 tools/transpose_tensors.py PACK --match 'blk\.[0-9]+\.ffn_(up|down)_shexp\.weight' --backup DIR
+python3 tools/transpose_tensors.py PACK --undo DIR
+```
+
+- **What it transposes.** The tensors are picked by a regular expression over the meta section's tensor table; the whole name must match it. Each picked tensor must be 2-D and BF16 or F32, and two tensors that cover the same bytes are refused. The dry run lists what a pattern picks and changes nothing.
+- **The orientation.** A shape is `[columns, rows]`, and the loader reads the bytes as rows of columns elements. For a shape of `[3, 5]` that is five rows of three values; the bytes of a tensor in the wrong orientation are stored the other way round, as three rows of five values. The tool rewrites them as five rows of three, the orientation the shape declares, so the loader reads the matrix the bytes held, transposed. The shape itself does not change: the loader reads the bytes through the GGUF header's `ne`, and a section cannot grow in place.
+- **The backup.** Use one of the POSIX shell commands above. Choose a new backup directory whose parent already exists if you need the backup to survive a power loss. The tool saves the header, meta and selected tensors, syncs the backup and reads it back before it writes the pack. Keep the backup directory and its contents intact until you have verified the repaired pack. Use the same account for undo. Each selected tensor needs one open file descriptor through verification and recovery. If the open-file limit is too low, the tool stops before writing the pack.
+- **What undo checks.** Undo checks the saved layout, metadata and tensor ranges against the original header. It verifies the remaining section bytes before writing. For a partly written header or tensor, every byte must match its position in the original or transposed version. Undo refuses metadata edits and changes elsewhere in the sections. A change that exactly matches a possible partial write is indistinguishable from one.
+- **What an interrupted run leaves.** The tool holds an advisory lock against other runs. If a transpose write raises an error, it tries to roll back immediately. If rollback fails, the process stops, or undo is interrupted, keep the pack and backup together and run `--undo DIR` again. Undo can recover a partial write when the bytes match the two expected versions. Keep other writers away during transpose and undo.
+- **Warm copies.** If the transpose changes any section digest, the source identity changes and the engine refuses a warm copy with the old identity. The engine logs the copy's path when it refuses the copy. You can remove it. The engine runs without a warm tier, and this build has no command to write a new copy. A symmetric transpose can leave the original identity valid.
+- **One file.** A pack of parts is refused; join it first with `tools/resplit.py`.
+
 ## DeepSeek pack
 
 Sections, the DSpark drafter and how to attach it: [DeepSeek packs](model-file/deepseek.md#deepseek-pack).
