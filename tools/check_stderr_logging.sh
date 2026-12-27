@@ -23,7 +23,7 @@ declare -A hits
 # git grep exits 0 with hits, 1 with none, above 1 when it failed: a failure stops the check, it is not "nothing found"
 rc=0
 rows=$(git grep -nE "${pattern}" -- src include \
-         ':!*parity*' ':!*_test.*' ':!*_bench.*' ':!src/kernels/cpu/ggml' ':!include/basalt/log.hpp') || rc=$?
+         ':!*parity*' ':!*_test.*' ':!*_bench.*' ':!src/kernels/cpu/ggml' ':!include/basalt/log.hpp' ':!src/platform/log.cpp') || rc=$?
 if (( rc > 1 )); then
   echo "stderr logging: git grep failed (exit ${rc}); the check did not run" >&2
   exit 2

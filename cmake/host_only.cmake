@@ -6,10 +6,6 @@
 find_package(Threads REQUIRED)
 include(GNUInstallDirs)
 
-add_library(artifact INTERFACE)
-target_include_directories(artifact INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(artifact INTERFACE platform warnings)
-
 add_executable(basalt-dequant src/artifact/dequant.cpp)
 target_link_libraries(basalt-dequant PRIVATE artifact)
 target_compile_definitions(basalt-dequant PRIVATE DEQUANT_SELFTEST)
