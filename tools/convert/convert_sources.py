@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -20,6 +21,7 @@ import hc8 as H  # noqa: E402
 import model_sections as S  # noqa: E402
 import pack_build as P  # noqa: E402
 import qwen4moe_spec as Q4  # noqa: E402
+import tiktoken_tokenizer as TT  # noqa: E402
 from model_file import TENSOR_ALIGN, ModelFile, ModelWriter, Stream  # noqa: E402
 from convert_job import (Job, MTP_LAYER_SECTIONS, die, fingerprint, mtp_lost_matrices, mtp_lost_note,  # noqa: E402
                          source_record)
@@ -165,8 +167,10 @@ def from_checkpoint(a) -> None:
     draft_vocab = qwen4_draft_vocab(len(kv["tokenizer.ggml.tokens"])) if ck_mtp is not None else None
     if vision:
         import checkpoint_qwen35 as Q35
-        if not (ck.dir / "preprocessor_config.json").is_file():
-            die(f"{ck.dir} has a vision tower and no preprocessor_config.json (its image mean and std); --no-vision leaves the tower out")
+        try:
+            Q35.image_processor(ck)
+        except S.ConvertError as e:
+            die(f"{e}; --no-vision leaves the tower out")
     # #lizard forgives -- from_checkpoint's write steps, moved unchanged into the staged-pack body (the function was over the limits before)
     def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool, contextlib.ExitStack() as stack:
@@ -604,3 +608,48 @@ def requant_dense(a) -> None:
     S.publish_pack(partial, out, a.force)
     print(f"done: {len(job.rows)} sections, {len(plan.plan)} tensors to Q6_K, {out.stat().st_size / (1 << 30):.3f} GiB,"
           f" max BF16-to-Q8_0 distance {plan.worst:.3f} steps -> {out}")
+
+
+def json_safe(v):
+    """GGUF metadata as JSON: non-finite floats become strings, which JSON cannot carry."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return repr(v)
+    if isinstance(v, list):
+        return [json_safe(x) for x in v]
+    return v
+
+
+def source_tensors(model: S.SourceModel, own_sections=()):
+    """(kv, [(name, shard path, absolute offset, size, TensorInfo)]) over every shard, expert tensors and the tensors
+    that get a section of their own (`own_sections`) excluded."""
+    kv, tensors = {}, []
+    for p, g in zip(model.paths, model.files):
+        for k, v in g.metadata.items():
+            kv.setdefault(k, json_safe(v))
+    for name, (g, t, p) in model.where.items():
+        if S.is_expert(name) or name in own_sections:
+            continue
+        a, n = g.data_start + t.offset, t.expected_bytes()
+        tensors.append((name, p, a, n, t))
+    order = {p: i for i, p in enumerate(model.paths)}
+    tensors.sort(key=lambda x: (order[x[1]], x[2]))      # sequential reads per shard
+    return kv, tensors
+
+
+def source_paths(given) -> list[Path]:
+    paths = [Path(p) for p in given]
+    for p in paths:
+        if not p.is_file():
+            die(f"missing input: {p}")
+    try:
+        return S.expand_shards(paths[0]) if len(paths) == 1 else paths
+    except S.ConvertError as e:
+        die(str(e))
+
+
+def same_tokens(a, b) -> bool:
+    """Two token lists of one vocabulary: equal, except that an unused id may be `[PADn]` in one (llama.cpp's name) and
+    `<|reserved_token_n|>` in the other (tiktoken_tokenizer.py's, as in a pack built from the Qwen4 checkpoint)."""
+    if a is None or b is None or len(a) != len(b):
+        return a == b
+    return all(x == y or {x, y} == {f"[PAD{i}]", TT.reserved_name(i)} for i, (x, y) in enumerate(zip(a, b)))

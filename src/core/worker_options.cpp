@@ -50,12 +50,13 @@ bool parse_experts(const std::string& text, int64_t n_expert, std::set<int64_t>&
 
 }  // namespace
 
-bool parse_endpoint(const std::string& text, Endpoint& out, std::string& err) {
+bool parse_endpoint(const std::string& text, const char* flag, Endpoint& out, std::string& err) {
     std::string host, port;
+    const std::string said = std::string(flag) + ": ";
     if (!text.empty() && text[0] == '[') {
         const size_t close = text.find(']');
         if (close == std::string::npos || close + 1 >= text.size() || text[close + 1] != ':') {
-            err = "worker-listen: a bracketed host is [HOST]:PORT, got '" + text + "'";
+            err = said + "a bracketed host is [HOST]:PORT, got '" + text + "'";
             return false;
         }
         host = text.substr(1, close - 1);
@@ -63,7 +64,7 @@ bool parse_endpoint(const std::string& text, Endpoint& out, std::string& err) {
     } else {
         const size_t colon = text.find(':');
         if (colon == std::string::npos || text.find(':', colon + 1) != std::string::npos) {
-            err = "worker-listen: HOST:PORT (an IPv6 host in brackets), got '" + text + "'";
+            err = said + "HOST:PORT (an IPv6 host in brackets), got '" + text + "'";
             return false;
         }
         host = text.substr(0, colon);
@@ -71,7 +72,7 @@ bool parse_endpoint(const std::string& text, Endpoint& out, std::string& err) {
     }
     int64_t p = 0;
     if (host.empty() || !whole_number(port, 65535, p) || p == 0) {
-        err = "worker-listen: a host and a port 1..65535, got '" + text + "'";
+        err = said + "a host and a port 1..65535, got '" + text + "'";
         return false;
     }
     out.host = host;
@@ -119,6 +120,14 @@ std::string worker_flag_conflict(bool expert_worker, bool listen_given, bool exp
         return "the worker flags --worker-listen/--worker-experts cannot be combined with --worker-connect";
     if (!expert_worker && (listen_given || experts_given))
         return "--worker-listen and --worker-experts are for --expert-worker: add --expert-worker or remove them";
+    return {};
+}
+
+std::string worker_adapter_refusal(bool expert_worker, bool connect_given, bool any, bool for_experts) {
+    if (expert_worker && any) return "--expert-worker takes no --adapter: a worker computes its experts from the model file alone. Give the adapter to the main process";
+    if (connect_given && for_experts)
+        return "an adapter that changes routed experts does not go with --worker-connect: the worker would compute its experts without it. "
+               "Leave the adapter or the worker out; an adapter that leaves the routed experts alone works with a worker";
     return {};
 }
 

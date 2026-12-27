@@ -42,7 +42,8 @@ def write_tokenizer_sections(job, kv: dict, tmp: pathlib.Path) -> None:
 
 def write_staged_pack(out: pathlib.Path, force: bool, Job, die, body, size_pass=None):
     """Stage a pack beside out, let body(job) write its sections, then publish it atomically and return the job.
-    A ConvertError from body goes to die; on any failure the staged file is closed and removed, never published."""
+    A ConvertError from body goes to die; on any failure in it the staged file is closed and removed, never published. A finished pack is
+    publish_pack's: it is kept under its staging name, which the error names, unless `out` is taken."""
     partial, w = S.stage_pack(out, size_pass)
     job = Job(w)
     ok = False
@@ -59,14 +60,7 @@ def write_staged_pack(out: pathlib.Path, force: bool, Job, die, body, size_pass=
             except OSError:
                 pass
             partial.unlink(missing_ok=True)
-    try:
-        S.publish_pack(partial, out, force, size_pass)
-    except BaseException:
-        try:
-            partial.unlink(missing_ok=True)   # a failed publish leaves no staged file either
-        except OSError:
-            pass                              # the publish error is the one to report
-        raise
+    S.publish_pack(partial, out, force, size_pass)
     return job
 
 

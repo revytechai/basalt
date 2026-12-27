@@ -2,6 +2,7 @@
 // identity that changes with any section digest, the pack size, the block size or the warm format, and never with
 // the order the sections are listed in.  Any MoE model's warm copy and snapshot carry this identity.
 #include "moe/pack_identity.hpp"
+#include "moe/pack_identity_file.hpp"
 
 #include <cstdio>
 #include <string>
@@ -94,9 +95,45 @@ void test_identity() {
            "a section named twice gives no identity (err '" + err + "')");
 }
 
+// The experts' own identity: their two sections and nothing else of the pack.
+void test_experts() {
+    using Section = basalt::core::ModelFile::Section;
+    const auto section = [](const char* name, uint8_t fill, uint64_t bytes) {
+        Section s;
+        s.name = name;
+        s.bytes = bytes;
+        s.sha256.fill(fill);
+        return s;
+    };
+    const std::vector<Section> pack = {section("meta", 1, 10), section("experts", 2, 1000), section("experts.layout", 3, 50)};
+    std::string err;
+    const auto id = [&](std::vector<Section> s) {
+        moe::PackIdentity out{};
+        return moe::expert_identity(s, out, err) ? out : moe::PackIdentity{};
+    };
+    const moe::PackIdentity base = id(pack);
+    expect(!moe::is_unset(base), "a pack with experts has their identity");
+    auto other = pack;
+    other[0].sha256.fill(9);
+    other[0].bytes = 11;
+    expect(id(other) == base, "another section does not change it");
+    for (const size_t i : {(size_t) 1, (size_t) 2}) {
+        other = pack;
+        other[i].sha256[31] ^= 1;
+        expect(id(other) != base, "one bit of a digest of '" + other[i].name + "' changes it");
+        other = pack;
+        other[i].sha256.fill(0);
+        expect(moe::is_unset(id(other)) && err.find(other[i].name) != std::string::npos, "without the digest there is none (err '" + err + "')");
+        other = pack;
+        other.erase(other.begin() + (std::ptrdiff_t) i);
+        expect(moe::is_unset(id(other)) && err.find("no section") != std::string::npos, "without the section there is none (err '" + err + "')");
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_experts();
     test_known_answer();
     test_sha256();
     test_identity();

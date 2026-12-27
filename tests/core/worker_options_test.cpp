@@ -99,6 +99,15 @@ void pack_checks() {
     check(mixed.find("layer 1's") != std::string::npos, "one expert of another rate is refused, the last one too: " + mixed);
 }
 
+void adapter_checks() {
+    check(worker_adapter_refusal(false, false, true, true).empty(), "adapters without a worker are none of its business");
+    check(worker_adapter_refusal(false, true, true, false).empty(), "an adapter that leaves the routed experts alone goes with a worker");
+    check(worker_adapter_refusal(true, false, false, false).empty() && worker_adapter_refusal(false, true, false, false).empty(), "and so does none at all");
+    const std::string experts = worker_adapter_refusal(false, true, true, true), worker = worker_adapter_refusal(true, false, true, false);
+    check(experts.find("--worker-connect") != std::string::npos && experts.find("routed experts") != std::string::npos, "one that changes them is refused: " + experts);
+    check(worker.find("--expert-worker") != std::string::npos && worker.find("main process") != std::string::npos, "a worker takes no adapter of its own: " + worker);
+}
+
 void listener_checks() {
     std::string err;
     auto l = open_worker_listener({"127.0.0.1", 0}, false, err);
@@ -111,18 +120,28 @@ void listener_checks() {
     check(l != nullptr && listening_text(*l).find("0.0.0.0:") != std::string::npos, "and taken with --worker-allow-network");
 }
 
-int main() {
+void endpoint_checks() {
     std::string err;
     Endpoint ep;
-    check(parse_endpoint("127.0.0.1:7100", ep, err) && ep.host == "127.0.0.1" && ep.port == 7100, "host:port");
-    check(parse_endpoint("[fd00::2]:7100", ep, err) && ep.host == "fd00::2" && ep.port == 7100, "a bracketed IPv6 host");
-    check(!parse_endpoint("127.0.0.1", ep, err) && !err.empty(), "no port is refused with a reason");
-    check(!parse_endpoint("127.0.0.1:0", ep, err), "port 0 is refused");
-    check(!parse_endpoint("127.0.0.1:65536", ep, err), "a port past 65535 is refused");
-    check(!parse_endpoint("127.0.0.1:71x", ep, err), "a port with junk is refused");
-    check(!parse_endpoint(":7100", ep, err), "an empty host is refused");
-    check(!parse_endpoint("fd00::2:7100", ep, err), "an unbracketed IPv6 host is refused (the port would be ambiguous)");
+    check(parse_endpoint("127.0.0.1:7100", kFlagWorkerListen, ep, err) && ep.host == "127.0.0.1" && ep.port == 7100, "host:port");
+    check(parse_endpoint("[fd00::2]:7100", kFlagWorkerListen, ep, err) && ep.host == "fd00::2" && ep.port == 7100, "a bracketed IPv6 host");
+    check(!parse_endpoint("127.0.0.1", kFlagWorkerListen, ep, err) && !err.empty(), "no port is refused with a reason");
+    check(!parse_endpoint("127.0.0.1:0", kFlagWorkerListen, ep, err), "port 0 is refused");
+    check(!parse_endpoint("127.0.0.1:65536", kFlagWorkerListen, ep, err), "a port past 65535 is refused");
+    check(!parse_endpoint("127.0.0.1:71x", kFlagWorkerListen, ep, err), "a port with junk is refused");
+    check(!parse_endpoint(":7100", kFlagWorkerListen, ep, err), "an empty host is refused");
+    check(!parse_endpoint("fd00::2:7100", kFlagWorkerListen, ep, err), "an unbracketed IPv6 host is refused (the port would be ambiguous)");
+    // Every refusal names the flag that was given, so the user is sent to the one they used and not to the other one.
+    for (const char* flag : {kFlagWorkerListen, kFlagWorkerConnect}) {
+        for (const char* text : {"[fd00::2]7100", "127.0.0.1", "127.0.0.1:0"}) {
+            check(!parse_endpoint(text, flag, ep, err) && err.find(flag) == 0,
+                  std::string("the refusal of '") + text + "' names " + flag + ": " + err);
+        }
+    }
+}
 
+void expert_set_checks() {
+    std::string err;
     ExpertSet s;
     check(parse_expert_set("*/0-127", 40, 256, s, err) && s.size() == 40 * 128 && s.count({39, 127}) && !s.count({0, 128}),
           "all layers, experts 0-127");
@@ -137,7 +156,12 @@ int main() {
     check(!parse_expert_set("*/%2=2", 40, 256, s, err), "a remainder not below the modulus is refused");
     check(!parse_expert_set("*", 40, 256, s, err), "a spec without the slash is refused");
     check(!parse_expert_set("*/1-2x", 40, 256, s, err), "junk after a number is refused");
+}
 
+int main() {
+    adapter_checks();
+    endpoint_checks();
+    expert_set_checks();
     worker_mode_checks();
     pack_checks();
     if (basalt::platform::kTcpLinkBuilt) listener_checks();

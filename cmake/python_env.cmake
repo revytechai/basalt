@@ -2,9 +2,9 @@
 # `uv sync --locked --inexact` on the source tree's pyproject.toml and uv.lock, which makes BASALT_VENV_DIR (default
 # <build>/.venv; nothing is written into the source tree) with the packages uv.lock pins (and a Python 3.12-3.14 when
 # the machine has none). uv is told the path through UV_PROJECT_ENVIRONMENT, uv's setting for a project environment
-# that is not <project>/.venv. `basalt serve` runs the server with that interpreter: the platform library is built
-# knowing the path (BASALT_BUILD_VENV), and python_interpreter_for() takes it when the install root has no .venv of its
-# own. --inexact leaves packages someone added to the environment in place.
+# that is not <project>/.venv. `basalt serve` runs the server with that interpreter: the build records the path in the
+# file basalt-build.paths beside the programs (cmake/platform.cmake), and python_interpreter_for() takes it when the
+# install root has no .venv of its own. --inexact leaves packages someone added to the environment in place.
 #
 # uv is the one on PATH, or -DBASALT_UV=/path/to/uv. A machine without it gets the pinned release below, downloaded at
 # configure time into the build folder and checked against its SHA256.
@@ -77,7 +77,8 @@ if(BASALT_PYTHON_ENV)
     COMMENT "Syncing the server's Python environment (${BASALT_VENV_DIR}) with uv.lock"
     VERBATIM)
   add_custom_target(python_env ALL DEPENDS "${_stamp}")
-  if(TARGET platform)
-    target_compile_definitions(platform PRIVATE BASALT_BUILD_VENV="${BASALT_VENV_DIR}")
+  # the programs learn the environment from the record beside them, not from a path inside them
+  if(COMMAND basalt_write_build_paths)
+    basalt_write_build_paths("${BASALT_VENV_DIR}")
   endif()
 endif()

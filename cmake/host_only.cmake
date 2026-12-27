@@ -14,7 +14,7 @@ add_executable(basalt-dequant src/artifact/dequant.cpp)
 target_link_libraries(basalt-dequant PRIVATE artifact)
 target_compile_definitions(basalt-dequant PRIVATE DEQUANT_SELFTEST)
 
-add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/controller.cpp src/spec/draft_policy.cpp)
+add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/fields.cpp src/spec/controller.cpp src/spec/draft_policy.cpp)
 target_include_directories(spec PUBLIC include)
 
 install(TARGETS basalt-dequant RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -36,11 +36,16 @@ if(BUILD_TESTING)
   target_link_libraries(path_utf8_test PRIVATE platform)
   basalt_cpu_test(NAME path_utf8_test COMMAND path_utf8_test)
   # the platform seams: thread placement and topology, the system questions, the piped child, the file writes
-  foreach(_t cpu_test compiler_test region_test process_pipe_test system_test file_write_test)
+  foreach(_t cpu_test compiler_test region_test process_pipe_test system_test build_paths_test file_write_test)
     add_executable(platform_${_t} tests/platform/${_t}.cpp)
     target_link_libraries(platform_${_t} PRIVATE platform Threads::Threads)
     target_include_directories(platform_${_t} PRIVATE include)
     basalt_cpu_test(NAME platform_${_t} COMMAND platform_${_t})
     set_tests_properties(platform_${_t} PROPERTIES TIMEOUT 120)
   endforeach()
+  # a program holds no path of the machine that built it (the one program this build makes, basalt-dequant, goes to its install list)
+  include(${CMAKE_CURRENT_LIST_DIR}/tests_baked_paths.cmake)
+  basalt_baked_paths_tests(PROGRAMS basalt-dequant ARCHIVE_PROGRAM basalt-dequant
+    INSTALL ${CMAKE_INSTALL_BINDIR}/basalt-dequant ${CMAKE_INSTALL_MANDIR}/man1/basalt-convert.1 ${CMAKE_INSTALL_MANDIR}/man5/basalt.5
+    IMAGE basalt basalt-bench basalt-device basalt-vision)
 endif()

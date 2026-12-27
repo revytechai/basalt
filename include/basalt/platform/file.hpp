@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -62,13 +63,49 @@ bool path_executable(const std::string& path);
 /// This executable's own path, as the OS knows it; empty when the OS does not say.
 std::string module_path();
 
+/// What a build records for the programs it makes, in the file `basalt-build.paths` beside them (cmake/build_paths.cmake writes it as the last step of
+/// the build): the source tree and the Python environment of that build, and the folder the file was written for. It is no part of a program, of an
+/// install, of a release archive or of an image, so a shipped program holds no path of the machine that built it, and a program run from its own
+/// build folder still finds both.
+struct BuildPaths {
+    std::string source_root;   ///< the source tree (holds pyproject.toml); empty when not recorded
+    std::string venv;          ///< the environment the build made; empty when not recorded
+    std::string bin_dir;       ///< the folder of the programs the record was written for
+};
+/// The paths of a file's text: lines `source_root=<path>`, `venv=<path>` and `bin_dir=<path>`; other lines are ignored.
+BuildPaths parse_build_paths(const std::string& text);
+/// Why a record is not believed, in words for a log line ("not a regular file", "owned by another user", "writable by group or others"), or nullptr when
+/// it may be: a regular file, owned by root or by the owner of the program, and not writable by group or others (mode bits 022). The owner is the
+/// program's because whoever can change the program can change what it runs anyway, and a service account that runs a program from somebody else's
+/// build folder has to go on working.
+const char* build_paths_refusal(bool regular, uint32_t owner, uint32_t mode, uint32_t program_owner);
+/// How far a folder or file that a program is about to run something from may be believed, from its owner and mode bits: `trusted` (root's or the
+/// program's owner's, nobody else can write it), `group_writable` (the group can: whoever is in it decides what runs, and a program says so and goes on)
+/// or `refused` (another user's, or writable by everyone). `why` (may be null) gets words for a log line when the answer is not `trusted`. A private group
+/// cannot be told from a shared one by these bits alone, so a group-writable folder is warned about and not refused; only_owner_in_group() tells them apart.
+enum class RunTrust { trusted, group_writable, refused };
+RunTrust run_trust(uint32_t owner, uint32_t mode, uint32_t program_owner, const char** why);
+/// Whether a group is its user's private one: the user's own group, under the user's name, with nobody else in its list. Debian and Ubuntu make one for every
+/// user and let new folders be group-writable for that reason, so on them "writable by its group" says nothing.
+bool is_private_group(const std::string& user, uint32_t user_gid, const std::string& group, uint32_t gid, const std::vector<std::string>& members);
+/// The same for the group `gid` of something `owner` owns, from the system's user and group lists; false when either has no entry, and on Windows.
+bool only_owner_in_group(uint32_t owner, uint32_t gid);
+/// The record of the program `exe` (a link to it is followed to the real file, whose folder and owner count): `basalt-build.paths` in the program's own
+/// folder, when it may be believed and names that very folder as bin_dir (a copy of the folder on another machine or in another place is refused:
+/// "written for another folder"). The file is opened without following a link and the opened file is what is checked. A record that is there and
+/// refused is reported once per record and process as one warning line; no record is not. Empty fields when there is none. Windows checks no owner or mode.
+/// The source folder and the environment it names are used only when run_trust() allows it: a `source_root` of another user or writable by everyone is
+/// emptied (and said), so is a `venv` whose folder, bin folder or interpreter is; a group-writable folder is kept and said, a group-writable interpreter is
+/// refused.
+BuildPaths build_paths_for(const std::string& exe);
+
 /// The top of the tree that holds `serve/`, `tools/`, `data/` and `.venv/`, with no trailing separator:
-/// `install_root_for(module_path(), <the source tree this was built from>)`.
+/// `install_root_for(module_path(), build_paths_for(module_path()).source_root)`.
 std::string install_root();
 
 /// The directory above the one holding `exe` when it is such a tree (it has a pyproject.toml): an unpacked release, or
 /// a checkout built with its programs in `<source>/bin`. A program in `<build>/bin` has none above it, and gets
-/// `source_root` instead when that is one. Otherwise the directory above, as before. Empty when `exe` has no
+/// `source_root` (from its record) instead when that is one. Otherwise the directory above, as before. Empty when `exe` has no
 /// directory above its own.
 std::string install_root_for(const std::string& exe, const std::string& source_root);
 
@@ -168,14 +205,41 @@ bool touch_file(const std::string& path);
 /// An exclusive lock several processes take on one path: held from `lock_file` until `unlock_file` (or the end of the
 /// process), by one holder at a time, threads of the same process included. The file is created when missing and
 /// holds no data. A holder that takes it again on the same path waits for itself: callers keep it at one level.
+/// Move-only: a handle copied by value would be unlocked twice. The lock binds to the file's inode, so unlinking
+/// the path while it is held lets a second holder in; nothing deletes lock files.
 struct FileLock {
     intptr_t handle = -1;
+    FileLock() = default;
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+    FileLock(FileLock&& other) noexcept : handle(other.handle) { other.handle = -1; }
+    FileLock& operator=(FileLock&& other) noexcept {
+        if (this != &other) { handle = other.handle; other.handle = -1; }
+        return *this;
+    }
 };
 /// Takes the lock on `path`, waiting while another holds it. False when the file cannot be opened or locked.
 bool lock_file(const std::string& path, FileLock& out);
 /// Takes the lock on `path` if nobody holds it. False when another holder has it (or the file cannot be opened):
 /// how a process tells whether the one that took a lock file is still there.
 bool try_lock_file(const std::string& path, FileLock& out);
+/// Takes the lock on `path`, waiting up to `wait_ms` for another holder to let go and giving up after that:
+/// what a serving thread waits a lock with, so one holder that does not let go costs a dropped write,
+/// never the thread that waited. A failure that is not contention (the file cannot be opened) returns at once
+/// instead of waiting out the bound; contention retries poll with a jittered interval and may overshoot
+/// `wait_ms` by at most one poll. `progress` is called on each poll, so a wait stays visible to a heartbeat.
+bool lock_file_within(const std::string& path, int64_t wait_ms, FileLock& out,
+                      const std::function<void()>& progress = {});
+/// The errno (Windows: the last error code) of this thread's last failed lock_file, try_lock_file or
+/// lock_file_within; 0 when none failed.
+int lock_errno();
+/// How long this thread's last lock_file_within waited, in milliseconds (0 before any); the actual elapsed time,
+/// overshoot included, so a report names what the wait cost rather than the bound it was given.
+int64_t lock_waited_ms();
+/// Whether this thread's last failed lock attempt failed on contention (another holder) rather than on a
+/// permanent failure (the file cannot be opened): the distinction a probe reads instead of treating every
+/// failure as a writer being there.
+bool lock_failed_on_contention();
 /// Lets go of a lock `lock_file` took; a lock not held is left alone.
 void unlock_file(FileLock& lock);
 

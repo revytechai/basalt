@@ -101,7 +101,7 @@ jobs:
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DBUILD_TESTING=OFF
-          -DBASALT_MODELS=all
+          "-DBASALT_MODELS=all;qwen35moe"
           -DBASALT_PYTHON_ENV=OFF
           -DBASALT_CUDA_RUNPATH=OFF
           -DCMAKE_CUDA_ARCHITECTURES=${{ matrix.cuda_arch }}
@@ -109,13 +109,13 @@ jobs:
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
 
-      # a release archive holds every model: the registrations the configure wrote are cmake/models.cmake's whole list
+      # a release archive holds every model, the deprecated ones too: the registrations the configure wrote are the whole list
       - name: Every model is in the build
         run: |
           want=$(sed -n 's/^set(BASALT_BUILTIN_MODELS \(.*\))$/\1/p' cmake/models.cmake | tr ' ' '\n' | sort)
           have=$(tr -d '\r' < build/generated/builtin_models.inc | sed -n 's/^BASALT_BUILT_MODEL(\(.*\))$/\1/p' | sort)
           if [ -z "$want" ] || [ "$want" != "$have" ]; then
-            echo "the build registers [${have//$'\n'/ }], not every model [${want//$'\n'/ }]" >&2
+            echo "the build registers [${have//$'\n'/ }], expected [${want//$'\n'/ }]" >&2
             exit 1
           fi
 

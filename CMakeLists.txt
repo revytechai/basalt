@@ -45,6 +45,11 @@ option(WERROR "Treat compiler warnings as errors" OFF)
 option(PEER_ADA "Compile peer kernels for sm_89 (Ada) in addition to sm_120" OFF)
 option(PEER_AMPERE "Compile peer kernels for sm_86 and sm_80 (Ampere) in addition to sm_120" OFF)
 option(BASALT_NVTX "NVTX ranges and marks in domain basalt (header-only, no cost without a tool attached)" ON)
+# Test-only failure injection in the async loan return (env BASALT_TEST_LOAN_FAIL_BATCH); off in shipped builds.
+option(BASALT_TEST_INJECTION "Compile the loan-return failure-injection test hook" OFF)
+if(BASALT_TEST_INJECTION)
+  add_compile_definitions(BASALT_TEST_INJECTION=1)
+endif()
 # The define and the include stay global on purpose: trace.hpp's inline Scope/mark must compile the same in every
 # translation unit. A CUDA toolkit installed without its nvtx3 headers builds with NVTX off.
 if(BASALT_NVTX AND BASALT_CUDA)
@@ -131,6 +136,20 @@ if(BUILD_TESTING)
             -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/skip_code_test.cmake)
   set_tests_properties(skip_code_test PROPERTIES TIMEOUT 300)
+  # the test files of tools/convert and tools/migrations run under plain unittest, where convert_tests and migration_tests run them: no pytest,
+  # no test function outside a TestCase (a python3 only, no numpy; CPU only, both builds)
+  find_program(BASALT_PYTHON3 NAMES python3 python)
+  if(BASALT_PYTHON3)
+    basalt_cpu_test(NAME unittest_files_test
+      COMMAND ${BASALT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_unittest_files.py ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(unittest_files_test PROPERTIES TIMEOUT 60)
+    # a source the CUDA build adds to a target that cmake/host_only.cmake builds too is on that list as well
+    basalt_cpu_test(NAME host_only_sources_test
+      COMMAND ${BASALT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_host_only.py ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(host_only_sources_test PROPERTIES TIMEOUT 60)
+  else()
+    message(WARNING "basalt tests: no python3 was found: unittest_files_test and host_only_sources_test are NOT registered, so nothing checks that the converter's test files run under plain unittest and that cmake/host_only.cmake lists every source")
+  endif()
   # the GPU tests that take most of the device's memory hold one lock, and batch_graph_memory_test runs alone (CPU only)
   basalt_cpu_test(NAME gpu_memory_lock_test
     COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_memory_lock_test
@@ -196,7 +215,7 @@ if(MSVC)
   set(_isa_avx512_novbmi_flags "/arch:AVX512;-D__F16C__=1;-D__AVX512VNNI__=1")
   set(_isa_avx2_flags "/arch:AVX2;-D__F16C__=1")
   set(_isa_avxvnni_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avxvnniint8_flags "/arch:AVX2;-D__F16C__=1")
+  set(_isa_avxvnniint8_flags "/arch:AVX2;-D__F16C__=1;-D__AVXVNNIINT8__=1")
   set(_isa_avx1_flags "/arch:AVX")
 else()
   set(_isa_avx512_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
