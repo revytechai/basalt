@@ -18,7 +18,7 @@ TYPES = {
 }
 FLAG_KEYS = {
     "engine": {"value", "form", "eq", "parts", "type", "choices", "limit", "min", "min_models", "default", "error", "area",
-               "models", "except", "label", "short", "command", "by_hand"},
+               "models", "except", "label", "short", "command", "by_hand", "scope"},
     "bench": {"value", "form", "eq", "type", "choices", "default", "error", "forward", "section"},
     "launcher": {"value", "eq", "type", "path", "forward"},
     "server": {"value", "type", "action", "const", "choices", "max", "default", "default_none", "scope", "path",
@@ -82,8 +82,9 @@ def problems(table: dict, models: list[str]) -> list[str]:
             if section in ("engine", "server") and "by_hand" not in flag and risky(key, entry):
                 out.append(f"{where}: it takes a path or an address, says who may use the server or is a diagnostic: set by_hand, "
                            "true unless the console's Salty may change it")
-            if "scope" in flag and flag["scope"] not in SCOPES:
-                out.append(f"{where}: scope is one of {', '.join(sorted(SCOPES))}")
+            scopes = SCOPES if section == "server" else {"command-line"}   # an engine flag goes in "engine" or an entry, or in no file
+            if "scope" in flag and flag["scope"] not in scopes:
+                out.append(f"{where}: scope is one of {', '.join(sorted(scopes))}")
             if "action" in flag and flag["action"] not in ACTIONS:
                 out.append(f"{where}: action is one of {', '.join(sorted(ACTIONS))}")
             for block in help_blocks(key, entry):

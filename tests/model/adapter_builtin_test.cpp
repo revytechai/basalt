@@ -30,7 +30,7 @@
 // Each worker flag of the Qwen4 adapter, as the command line gives it, sets its own field of the options and no other of them.
 template <class TakeFlag, class Check> void worker_flags(const basalt::model::ModelAdapter& q, const TakeFlag& take_flag, const Check& check) {
     using basalt::models::qwen4exp::Options;
-    const auto fields = [](const Options& o) { return std::tie(o.expert_worker, o.worker_listen, o.worker_experts, o.worker_connect); };
+    const auto fields = [](const Options& o) { return std::tie(o.expert_worker, o.worker_listen, o.worker_experts, o.worker_connect, o.worker_allow_network); };
     const auto sets = [&](std::vector<std::string> words, const Options& want) {
         const auto got = q.make_options();
         words.insert(words.begin(), "basalt");
@@ -40,7 +40,7 @@ template <class TakeFlag, class Check> void worker_flags(const basalt::model::Mo
         for (int i = 1; i < (int) argv.size() && ok; ++i) ok = take_flag(q, argv, i, *got);
         check(ok && fields(static_cast<const Options&>(*got)) == fields(want), ("qwen4exp: " + words[1] + " sets its own option and no other").c_str());
     };
-    Options worker, listen, experts, connect;
+    Options worker, listen, experts, connect, network;
     worker.expert_worker = true;
     sets({"--expert-worker"}, worker);
     listen.worker_listen = "127.0.0.1:7100";
@@ -49,6 +49,8 @@ template <class TakeFlag, class Check> void worker_flags(const basalt::model::Mo
     sets({"--worker-experts", experts.worker_experts}, experts);
     connect.worker_connect = "[fd00::2]:7100";
     sets({"--worker-connect", connect.worker_connect}, connect);
+    network.worker_allow_network = true;
+    sets({"--worker-allow-network"}, network);
 }
 
 int main(int argc, char** argv) {

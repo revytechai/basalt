@@ -14,7 +14,7 @@ SocketIo TcpSocket::write_all(const void*, size_t, int) { return SocketIo::error
 SocketIo TcpSocket::read_some(void*, size_t, int, size_t& got) { got = 0; return SocketIo::error; }
 void TcpSocket::close() {}
 TcpListenSocket::~TcpListenSocket() = default;
-bool TcpListenSocket::open(const std::string&, uint16_t, std::string& err) {
+bool TcpListenSocket::open(const std::string&, uint16_t, ListenOn, std::string& err) {
     err = "the expert link's TCP backend is not built on Windows yet";
     return false;
 }
@@ -55,6 +55,23 @@ int wait_for(int fd, short events, int timeout_ms) {
     }
 }
 bool gone(int e) { return e == EPIPE || e == ECONNRESET || e == ENOTCONN || e == ECONNABORTED || e == EBADF; }
+
+// 127.0.0.0/8 or ::1. An IPv4 address written as an IPv6 one (::ffff:127.0.0.1) counts as not: the caller names the IPv4 one.
+bool is_loopback(const sockaddr* a) {
+    if (a->sa_family == AF_INET) {
+        sockaddr_in in;
+        std::memcpy(&in, a, sizeof in);
+        return (ntohl(in.sin_addr.s_addr) >> 24) == 127;
+    }
+    if (a->sa_family != AF_INET6) return false;
+    sockaddr_in6 in6;
+    std::memcpy(&in6, a, sizeof in6);
+    return IN6_IS_ADDR_LOOPBACK(&in6.sin6_addr);
+}
+std::string numeric_address(const addrinfo* a) {
+    char text[NI_MAXHOST];
+    return getnameinfo(a->ai_addr, a->ai_addrlen, text, sizeof text, nullptr, 0, NI_NUMERICHOST) == 0 ? text : "?";
+}
 }  // namespace
 
 TcpSocket::~TcpSocket() { close(); }
@@ -139,7 +156,7 @@ TcpListenSocket::~TcpListenSocket() {
     if (fd_ >= 0) ::close((int) fd_);
 }
 
-bool TcpListenSocket::open(const std::string& host, uint16_t port, std::string& err) {
+bool TcpListenSocket::open(const std::string& host, uint16_t port, ListenOn on, std::string& err) {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -148,6 +165,13 @@ bool TcpListenSocket::open(const std::string& host, uint16_t port, std::string& 
     const std::string service = std::to_string(port);
     if (int r = getaddrinfo(host.c_str(), service.c_str(), &hints, &res); r != 0) {
         err = "cannot resolve " + host + ": " + gai_strerror(r);
+        return false;
+    }
+    address_ = numeric_address(res);
+    not_loopback_ = on == ListenOn::loopback && !is_loopback(res->ai_addr);
+    if (not_loopback_) {
+        err = "'" + host + "' (" + address_ + ") is not a loopback address";
+        freeaddrinfo(res);
         return false;
     }
     int fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);

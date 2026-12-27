@@ -63,6 +63,23 @@ bool decode_hello(const std::vector<uint8_t>& payload, int64_t n_embd, ExpertSet
     return true;
 }
 
+std::unique_ptr<link::TcpListener> open_worker_listener(const Endpoint& ep, bool allow_network, std::string& err) {
+    try {
+        return std::make_unique<link::TcpListener>(ep.host, (uint16_t) ep.port, allow_network);
+    } catch (const link::NotLoopback& e) {
+        err = std::string("--worker-listen: ") + e.what() + ". The link has no authentication and no encryption and belongs on a private network only: "
+              "add --worker-allow-network to the worker's command line to listen there";
+    } catch (const std::exception& e) {
+        err = std::string("--worker-listen: ") + e.what();
+    }
+    return nullptr;
+}
+
+std::string listening_text(const link::TcpListener& l) {
+    const bool v6 = l.address().find(':') != std::string::npos;
+    return "listening on " + (v6 ? "[" + l.address() + "]" : l.address()) + ":" + std::to_string(l.port()) + " (not authenticated, not encrypted)";
+}
+
 bool run_expert_worker(link::TcpListener& l, ExpertPeer& local, const ExpertSet& held, int64_t n_embd, int timeout_ms,
                        std::string& err) {
     for (const auto& [layer, expert] : held)

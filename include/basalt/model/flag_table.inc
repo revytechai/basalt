@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 a000e9235d2f61ea8b0d2e5de0cb2da54172c8f82deea35cc2450687079f0106
+// table sha256 4d458f700bb19c144b8305aaa4c71866f56602c156b7fbe0855570be4ce900cb
 // models sha256 8da994fe0592292e7c7495e7cb43c620003b2486c91f23dd4f61484972a11b07
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -161,6 +161,7 @@ BASALT_FLAG(vram_elastic, "--vram-elastic", Switch, false, false, 0x1, 0x0, 0, "
 BASALT_FLAG(vram_reserve_mib, "--vram-reserve-mib", Int, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(vram_segment_mib, "--vram-segment-mib", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(wait_stats, "--wait-stats", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(worker_allow_network, "--worker-allow-network", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(worker_connect, "--worker-connect", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(worker_experts, "--worker-experts", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(worker_listen, "--worker-listen", String, false, false, 0x1, 0x0, 0, "", "", "basalt")

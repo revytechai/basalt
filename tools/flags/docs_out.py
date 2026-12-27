@@ -29,7 +29,7 @@ def row_keys(cell: str) -> list[str]:
 
 def where_cell(section: str, flag: dict) -> str:
     """Where a setting is given, when the entry's doc does not say: the config file's place for a server option."""
-    if section == "server":
+    if section == "server" or "scope" in flag:
         return WHERE[flag.get("scope", "server")]
     return f"entry or engine (`{flag['value']}`)" if flag.get("form") == "optional" else "entry or engine"
 

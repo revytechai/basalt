@@ -2,6 +2,11 @@
 // CPU only.
 #include "basalt/core/worker_options.hpp"
 
+#include "basalt/core/expert_worker.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
+#include "basalt/platform/socket.hpp"
+
 #include <cstdio>
 #include <string>
 
@@ -47,7 +52,63 @@ void worker_mode_checks() {
     check(worker_flag_conflict(true, true, true, false).empty(), "a worker with its address and experts is fine");
     check(worker_flag_conflict(false, false, false, true).empty(), "the main process alone is fine");
     check(worker_flag_conflict(false, false, false, false).empty(), "no worker flag is fine");
+    check(worker_flag_conflict(true, true, true, false, true).empty(), "a worker may be allowed the network");
+    check(worker_flag_conflict(false, false, false, true, true).find("--worker-allow-network") != std::string::npos &&
+              !worker_flag_conflict(false, false, false, false, true).empty(),
+          "--worker-allow-network without --expert-worker is refused");
+}
 
+// Two layers of four experts, Q4_K gate, up and down; `gu` and `d` give layer 1's experts other types from `own` on.
+basalt::kernels::cpu::ExpertLayout pack(int gu, int d, bool per_expert, int own) {
+    basalt::kernels::cpu::ExpertLayout lay;
+    lay.native = true;
+    lay.n_layers = 2;
+    lay.n_expert = 4;
+    lay.fmt.resize(2);
+    for (auto& f : lay.fmt) f.gu_type = f.up_type = f.d_type = 12;
+    if (!per_expert) {
+        lay.fmt[1].gu_type = lay.fmt[1].up_type = gu;
+        lay.fmt[1].d_type = d;
+        return lay;
+    }
+    lay.expert_bytes = {{}, {64, 64, 64, 64}};
+    lay.expert_gu_type = lay.expert_up_type = lay.expert_d_type = {{}, {12, 12, 12, 12}};
+    for (size_t e = (size_t) own; e < 4; ++e) {
+        lay.expert_gu_type[1][e] = lay.expert_up_type[1][e] = gu;
+        lay.expert_d_type[1][e] = d;
+    }
+    return lay;
+}
+
+void pack_checks() {
+    using basalt::kernels::cpu::kExl3TypeBase;
+    using basalt::kernels::cpu::kStqPairTypeBase;
+    check(worker_pack_refusal(pack(12, 12, false, 0)).empty(), "a pack of one ggml format is fine");
+    check(worker_pack_refusal(pack(12, 12, true, 4)).empty(), "experts listed one by one in the layer's format are fine");
+    check(worker_pack_refusal({}).empty(), "a model without experts is fine");
+    const std::string exl3 = worker_pack_refusal(pack(kExl3TypeBase + 4, kExl3TypeBase + 4, false, 0));
+    check(exl3.find("layer 1's") != std::string::npos && exl3.find("EXL3/STQ") != std::string::npos, "EXL3 experts are refused: " + exl3);
+    check(!worker_pack_refusal(pack(kStqPairTypeBase, kStqPairTypeBase, false, 0)).empty(), "STQ experts of one rate are refused");
+    check(!worker_pack_refusal(pack(12, kStqPairTypeBase + 3, false, 0)).empty(), "an STQ down projection alone is refused");
+    for (const int up : {kExl3TypeBase + 4, kStqPairTypeBase + 1}) {   // the loader refuses these too: this rule does not lean on it
+        auto lay = pack(12, 12, false, 0);
+        lay.fmt[1].up_type = up;
+        check(worker_pack_refusal(lay).find("EXL3/STQ") != std::string::npos, "an up projection of type " + std::to_string(up) + " alone is refused");
+    }
+    const std::string mixed = worker_pack_refusal(pack(kStqPairTypeBase + 2, kStqPairTypeBase + 2, true, 3));
+    check(mixed.find("layer 1's") != std::string::npos, "one expert of another rate is refused, the last one too: " + mixed);
+}
+
+void listener_checks() {
+    std::string err;
+    auto l = open_worker_listener({"127.0.0.1", 0}, false, err);
+    check(l != nullptr && listening_text(*l) == "listening on 127.0.0.1:" + std::to_string(l->port()) + " (not authenticated, not encrypted)",
+          "the start line names the address and what the link lacks, on loopback too");
+    check(open_worker_listener({"0.0.0.0", 0}, false, err) == nullptr, "an address other machines reach is refused");
+    for (const char* part : {"0.0.0.0", "not a loopback address", "no authentication and no encryption", "private network only", "--worker-allow-network"})
+        check(err.find(part) != std::string::npos, "the refusal says '" + std::string(part) + "'");
+    l = open_worker_listener({"0.0.0.0", 0}, true, err);
+    check(l != nullptr && listening_text(*l).find("0.0.0.0:") != std::string::npos, "and taken with --worker-allow-network");
 }
 
 int main() {
@@ -78,6 +139,8 @@ int main() {
     check(!parse_expert_set("*/1-2x", 40, 256, s, err), "junk after a number is refused");
 
     worker_mode_checks();
+    pack_checks();
+    if (basalt::platform::kTcpLinkBuilt) listener_checks();
 
     std::printf("worker_options: %s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;

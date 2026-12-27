@@ -60,6 +60,7 @@ struct Options : CommonOptions {
     /// 2816 worker mode. --expert-worker: this process serves experts to one main process.
     bool expert_worker = false;
     std::string worker_listen;    ///< --worker-listen HOST:PORT (the worker)
+    bool worker_allow_network = false;   ///< --worker-allow-network: --worker-listen may be an address other machines reach
     std::string worker_experts;   ///< --worker-experts LAYERS/EXPERTS (the worker)
     std::string worker_connect;   ///< --worker-connect HOST:PORT (the main process)
     /// --serve (opt-in): where to save what the adaptive tier learned, as a profile (the resident experts first,

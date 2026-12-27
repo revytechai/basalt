@@ -98,7 +98,7 @@ class ConfigSchema(unittest.TestCase):
                 continue
             yield key, {"server": ["server"], "entry": ["engine", "entry"], "model-entry": ["entry"]}[scope], VALUES
         for key, entry in table["engine"].items():
-            if key in table["server"] or key == "help" or flag_table.facts(entry).get("command"):
+            if key in table["server"] or key == "help" or flag_table.facts(entry).get("command") or "scope" in flag_table.facts(entry):
                 continue
             optional = flag_table.facts(entry).get("form") == "optional"
             switch = not flag_table.takes_value(entry)
@@ -127,6 +127,9 @@ class ConfigSchema(unittest.TestCase):
                     self.assertFalse(server_takes(config), f"{place}.{key}")
                     self.assertNotEqual(errors(SCHEMA, config), [], f"{place}.{key}")
         for place in ("server", "engine", "entry"):
+            config = at(place, "worker-allow-network", True)   # an engine flag for the command line only
+            self.assertFalse(server_takes(config))
+            self.assertNotEqual(errors(SCHEMA, config), [])
             self.assertNotEqual(errors(SCHEMA, at(place, "no-such-setting", 1)), [])
         self.assertNotEqual(errors(SCHEMA, {"version": 2, "models": []}), [])
         self.assertNotEqual(errors(SCHEMA, {"version": 2, "models": [{"alias": "a"}]}), [])

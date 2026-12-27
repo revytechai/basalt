@@ -65,14 +65,22 @@ std::pair<std::unique_ptr<ByteStream>, std::unique_ptr<ByteStream>> fake_pair(si
 /// The TCP stream (TCP_NODELAY). tcp_connect waits up to timeout_ms for the connection.
 std::unique_ptr<ByteStream> tcp_connect(const std::string& host, uint16_t port, int timeout_ms);
 
+/// What TcpListener throws for an address outside this machine that was not allowed.
+struct NotLoopback : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 class TcpListener {
 public:
-    /// Listens on host:port; port 0 takes a free one (port() tells which).
-    TcpListener(const std::string& host, uint16_t port);
+    /// Listens on host:port; port 0 takes a free one (port() tells which). Only a loopback address, judged by what host resolves to, unless
+    /// allow_network: the link has no authentication and no encryption.
+    TcpListener(const std::string& host, uint16_t port, bool allow_network = false);
     ~TcpListener();
     TcpListener(const TcpListener&) = delete;
     TcpListener& operator=(const TcpListener&) = delete;
     uint16_t port() const;
+    /// The address host resolved to, as numbers.
+    const std::string& address() const;
     /// The next connection; LinkError(timeout) when none comes within timeout_ms.
     std::unique_ptr<ByteStream> accept(int timeout_ms);
 

@@ -29,6 +29,18 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
 - **Shared builder steps.** The checkpoint converters share staging, tokenizer sections, expert writing, atomic publishing
   and the metadata tables in `tools/convert/pack_build.py` ([pull request 39](https://github.com/revytechai/basalt/pull/39): shared builder steps).
 
+## Expert worker
+
+- **What a worker reads is checked.** A worker (`expert-worker`) refuses a launch with a layer, an expert or an entry kind it does not
+  know or hold, says why to the main process and serves on. Each side of the link holds the other to its window of unread frames, and a
+  frame takes memory only as its bytes arrive.
+- **Loopback unless you say otherwise.** `worker-listen` takes a loopback address only. `--worker-allow-network`, on the worker's
+  command line, lets it take another; a config file that names it as a setting is refused. The link has no authentication and no encryption and belongs on a
+  private network only; the worker's start line says so with the address it listens on.
+- **EXL3/STQ packs are refused.** A worker does not compute experts in these formats, or experts with formats of their own within a
+  layer, correctly. A start with `expert-worker` or `worker-connect` on such a pack stops and names the layer. `worker-connect` with
+  `gpu-mode peer` is refused at the start too, no longer after the whole load.
+
 ## Expert cache
 
 - **Model-neutral expert cache.** The block cache and warm-restart snapshot moved from `src/models/ergo/` to the shared

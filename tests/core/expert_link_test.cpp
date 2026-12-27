@@ -20,9 +20,10 @@ using namespace basalt::core::link;
 
 // The largest single request to the heap, for the test that a frame's announced length is not one. BASALT_LINK_TEST_OWN_HEAP turns the
 // count off where the build brings its own operator new (the thread sanitizer).
-static std::atomic<size_t> g_largest{0};
+static std::atomic<size_t> g_largest{0}, g_refuse_from{SIZE_MAX};   // requests of g_refuse_from bytes and more fail
 #if !defined(BASALT_LINK_TEST_OWN_HEAP)
 void* operator new(size_t n) {
+    if (n >= g_refuse_from) throw std::bad_alloc();
     for (size_t seen = g_largest.load(); n > seen && !g_largest.compare_exchange_weak(seen, n);) {}
     if (void* p = std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
@@ -271,6 +272,21 @@ void suite_limits(const char* name, const MakePair& make) {
         check(fails_with(Fail::peer_gone, [&] { cb.recv(); }), n + ": a frame cut after 10 of 256 MiB is 'the other node is gone'");
         check(g_largest < (4u << 20), n + ": and its announced length was never allocated: " + std::to_string(g_largest.load()) + " bytes at most");
     }
+#if !defined(BASALT_LINK_TEST_OWN_HEAP)
+    {   // no memory part way through a frame: the rest of it is still on the stream, so the next read must not start there
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        const auto big = pattern(4u << 20, 3);
+        std::thread sender([&, s = a.get()] { try { raw_frame(*s, kMagic, 1, 0, big, big.size()); } catch (const LinkError&) {} });
+        g_refuse_from = 2u << 20;
+        const bool refused = fails_with(Fail::protocol, [&] { cb.recv(); });
+        g_refuse_from = SIZE_MAX;
+        check(refused, n + ": no memory for a payload is reported as the link's own error");
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": and the channel stays refused, out of step as it is");
+        cb.close();
+        sender.join();
+    }
+#endif
     {   // credits for frames that were never sent
         auto [a, b] = make();
         Channel cb(std::move(b), 2, 2000);
@@ -280,9 +296,27 @@ void suite_limits(const char* name, const MakePair& make) {
         check(fails_with(Fail::protocol, [&] { cb.recv(); }) && cb.credits() <= 2, n + ": more credits back than frames sent is a protocol error");
     }
 }
+
+// Without being told otherwise a listener takes loopback addresses only, judged by the address it would listen on, not by the text.
+void loopback_only() {
+    enum Result { listens, not_loopback, other };   // other: no such address on this machine, or no IPv6
+    const auto result = [](const char* host, bool allow_network) {
+        try { TcpListener l(host, 0, allow_network); return listens; }
+        catch (const NotLoopback&) { return not_loopback; }
+        catch (const std::exception&) { return other; }
+    };
+    check(result("127.0.0.1", false) == listens, "tcp: 127.0.0.1 is loopback");
+    check(result("localhost", false) == listens, "tcp: localhost is judged by what it resolves to");
+    for (const char* host : {"127.1.2.3", "::1"}) check(result(host, false) != not_loopback, "tcp: '" + std::string(host) + "' is loopback");
+    check(result("", false) != listens && result("", true) != listens, "tcp: an empty host is refused, never read as every address");
+    for (const char* host : {"0.0.0.0", "::", "0", "::ffff:127.0.0.1", "128.0.0.1", "192.0.2.1", "::2"})
+        check(result(host, false) == not_loopback, "tcp: '" + std::string(host) + "' is refused");
+    check(result("0.0.0.0", true) == listens, "tcp: 0.0.0.0 is taken when the network is allowed");
+}
 }  // namespace
 
 int main() {
+    if constexpr (basalt::platform::kTcpLinkBuilt) loopback_only();
     header_codec();
     const MakePair fake = [] { return fake_pair(64 << 10); };
     const MakePair tcp = [] {

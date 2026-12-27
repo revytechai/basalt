@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <new>
 
 namespace basalt::core::link {
 
@@ -138,12 +139,15 @@ struct TcpListener::Impl {
     platform::TcpListenSocket l;
 };
 
-TcpListener::TcpListener(const std::string& host, uint16_t port) : impl_(std::make_unique<Impl>()) {
+TcpListener::TcpListener(const std::string& host, uint16_t port, bool allow_network) : impl_(std::make_unique<Impl>()) {
     std::string err;
-    if (!impl_->l.open(host, port, err)) throw std::runtime_error("expert link: " + err);
+    if (impl_->l.open(host, port, allow_network ? platform::ListenOn::any : platform::ListenOn::loopback, err)) return;
+    if (impl_->l.not_loopback()) throw NotLoopback(err);
+    throw std::runtime_error("expert link: " + err);
 }
 TcpListener::~TcpListener() = default;
 uint16_t TcpListener::port() const { return impl_->l.port(); }
+const std::string& TcpListener::address() const { return impl_->l.address(); }
 
 std::unique_ptr<ByteStream> TcpListener::accept(int timeout_ms) {
     platform::TcpSocket s;
@@ -264,12 +268,17 @@ void Channel::take_one() {
     f.kind = h.kind;
     f.seq = h.seq;
     // the length is only announced: the payload grows with the bytes that came, by at most as many again
-    while (f.payload.size() < h.len) {
-        const size_t have = f.payload.size(), more = std::min<size_t>(h.len - have, std::max(have, kFirstPiece));
-        f.payload.resize(have + more);
-        read_exact(f.payload.data() + have, more, true);
+    try {
+        while (f.payload.size() < h.len) {
+            const size_t have = f.payload.size(), more = std::min<size_t>(h.len - have, std::max(have, kFirstPiece));
+            f.payload.resize(have + more);
+            read_exact(f.payload.data() + have, more, true);
+        }
+        pending_.push_back(std::move(f));
+    } catch (const std::bad_alloc&) {
+        broken_ = true;   // the rest of the payload is still unread on the stream
+        throw LinkError(Fail::protocol, "expert link: no memory for a frame of " + std::to_string(h.len) + " bytes");
     }
-    pending_.push_back(std::move(f));
 }
 
 }  // namespace basalt::core::link

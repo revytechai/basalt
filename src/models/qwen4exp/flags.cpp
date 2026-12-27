@@ -27,6 +27,7 @@ bool apply_worker_flag(const model::FlagRow& row, const std::string& text, Optio
     switch (row.id) {
     case Flag::expert_worker: o.expert_worker = true; return true;
     case Flag::worker_listen: o.worker_listen = text; return true;
+    case Flag::worker_allow_network: o.worker_allow_network = true; return true;
     case Flag::worker_experts: o.worker_experts = text; return true;
     case Flag::worker_connect: o.worker_connect = text; return true;
     default: return false;

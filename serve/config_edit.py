@@ -35,7 +35,7 @@ NEW = "new"                                 # the target that adds a model entry
 # the keys of each block, as the config reader takes them (load_config_file), and those only a person changes (`by_hand`)
 SERVER_KEYS = tuple(k for k, e in SERVER_FLAGS.items() if facts(e).get("scope", "server") == "server")
 ENGINE_KEYS = tuple(sorted(MODEL_OPTIONS)) + tuple(
-    k for k, e in ENGINE_FLAGS.items() if k not in SERVER_FLAGS and k != "help" and not facts(e).get("command"))
+    k for k, e in ENGINE_FLAGS.items() if k not in SERVER_FLAGS and k != "help" and not facts(e).get("command") and "scope" not in facts(e))
 ENTRY_KEYS = (*sorted(ENTRY_OPTIONS), *ENGINE_KEYS)
 BY_HAND = frozenset(k for k, e in {**ENGINE_FLAGS, **SERVER_FLAGS}.items() if by_hand(k, e))
 API_KEYS = ("api-key", "api-key-file")
@@ -249,7 +249,7 @@ def by_hand_text(keys: list[str]) -> str:
     key = keys[0]
     if key in API_KEYS:
         where = "only on the command line, with --api-key or --api-key-file; a config file can't hold an API key"
-    elif facts(SERVER_FLAGS.get(key, {})).get("scope") == "command-line":
+    elif facts(SERVER_FLAGS.get(key) or ENGINE_FLAGS.get(key, {})).get("scope") == "command-line":
         where = "on the command line only"
     else:
         block = 'under "server"' if key in SERVER_KEYS else 'in the model\'s entry or under "engine"'

@@ -161,7 +161,8 @@ class Allowed(unittest.TestCase):
         for block in ("server", "engine", "entry"):
             for key in ("api-key", "api-key-file"):
                 self.refused("by hand only on the command line, with --api-key or --api-key-file; a config file can't hold an API key$", {key: "x"}, block)
-            self.refused("by hand on the command line only$", {"engine-bin": "x"}, block)
+            for key in ("engine-bin", "worker-allow-network"):
+                self.refused("by hand on the command line only$", {key: "x"}, block)
         # who gets in, programs and diagnostics, by name: a mark that goes missing shows here
         self.assertLessEqual({"api-key", "api-key-file", "host", "web-host", "listen-fd", "allowed-host", "cors-origin", "image-url-host", "image-dir",
                               "image-remote-only", "vision-exe", "engine-bin", "debug", "trace-dir", "draft-log", "exp", "totals-file",

@@ -22,7 +22,7 @@ void check(bool ok, const char* what) {
 void link_works() {
     std::string err;
     TcpListenSocket l;
-    check(l.open("127.0.0.1", 0, err), "listen on 127.0.0.1:0");
+    check(l.open("127.0.0.1", 0, ListenOn::loopback, err), "listen on 127.0.0.1:0");
     TcpSocket c = TcpSocket::connect("127.0.0.1", l.port(), 2000, err);
     check(c.valid(), "connect to the listener");
     TcpSocket s;
@@ -50,7 +50,7 @@ void link_works() {
 void link_refuses() {
     std::string err;
     TcpListenSocket l;
-    check(!l.open("127.0.0.1", 0, err) && !err.empty(), "listen refuses with a reason");
+    check(!l.open("127.0.0.1", 0, ListenOn::loopback, err) && !err.empty(), "listen refuses with a reason");
     err.clear();
     TcpSocket c = TcpSocket::connect("127.0.0.1", 1, 100, err);
     check(!c.valid() && !err.empty(), "connect refuses with a reason");

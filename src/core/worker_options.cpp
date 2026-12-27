@@ -1,6 +1,9 @@
 // src/core/worker_options.cpp - see basalt/core/worker_options.hpp
 #include "basalt/core/worker_options.hpp"
 
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
+
 #include <charconv>
 
 namespace basalt::core {
@@ -92,7 +95,23 @@ bool parse_expert_set(const std::string& text, int64_t n_layers, int64_t n_exper
     return true;
 }
 
-std::string worker_flag_conflict(bool expert_worker, bool listen_given, bool experts_given, bool connect_given) {
+std::string worker_pack_refusal(const kernels::cpu::ExpertLayout& layout) {
+    const auto own_format = [](int type) { return kernels::cpu::exl3_supported(type) || kernels::cpu::stq_pair_supported(type); };
+    for (size_t l = 0; l < layout.fmt.size(); ++l) {
+        const auto& f = layout.fmt[l];
+        const auto layer = (int64_t) l;
+        const char* why = own_format(f.gu_type) || own_format(f.up_type) || own_format(f.d_type) ? "are EXL3/STQ" : nullptr;
+        for (int64_t e = 0; why == nullptr && layout.has_per_expert(layer) && e < layout.n_expert; ++e)
+            if (layout.gu_type(layer, e) != f.gu_type || layout.d_type(layer, e) != f.d_type || layout.up_type(layer, e) != f.up_type)
+                why = "have formats of their own";
+        if (why != nullptr)
+            return "layer " + std::to_string(l) + "'s experts " + why + ": an expert worker cannot compute them (remove --expert-worker or --worker-connect)";
+    }
+    return {};
+}
+
+std::string worker_flag_conflict(bool expert_worker, bool listen_given, bool experts_given, bool connect_given, bool allow_network) {
+    if (!expert_worker && allow_network) return "--worker-allow-network is for --expert-worker: add --expert-worker or remove it";
     if (expert_worker && connect_given) return "--expert-worker and --worker-connect exclude each other";
     if (expert_worker && (!listen_given || !experts_given))
         return "--expert-worker needs --worker-listen HOST:PORT and --worker-experts LAYERS/EXPERTS";

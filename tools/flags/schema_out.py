@@ -69,7 +69,7 @@ def schema(table: dict) -> dict:
         if scope in scopes and not flag.get("hidden"):
             scopes[scope][key] = described(server_value(key, flag), entry, server)
     flags = {key: described(engine_value(facts(entry)), entry, engine) for key, entry in engine.items()
-             if key not in server and key != "help" and not facts(entry).get("command")}
+             if key not in server and key != "help" and not facts(entry).get("command") and "scope" not in facts(entry)}
     parts = {"modelSettings": scopes["entry"], "engineFlags": flags}
     refs = [{"$ref": f"#/$defs/{name}"} for name in parts]
     return {

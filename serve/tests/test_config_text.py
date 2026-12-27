@@ -211,7 +211,7 @@ class Text(unittest.TestCase):
                             self.assertIn(refused, self.tab._problems(after, before, False))
                             self.assertNotIn(refused, self.tab._problems(after, before, True))
                         self.assertIn(key, [p.get("by_hand") for p in self.tab._problems(TEXT, one, False)])
-                        self.assertNotIn(key, [p.get("by_hand") for p in self.tab._problems(one, one.replace("two", "2"), False)])
+                        self.assertNotIn(key, [p.get("by_hand") for p in self.tab._problems(one, one.replace("// two", "// 2"), False)])
         got = self.read()
         with self.assertRaisesRegex(ValueError, "only be changed"):
             self.tab.save(got["text"].replace("8080", '8080, "host": "0.0.0.0"'), got["revision"], False)

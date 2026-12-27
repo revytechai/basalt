@@ -27,6 +27,12 @@ bool encode_hello(int64_t n_embd, const ExpertSet& held, std::vector<uint8_t>& o
 /// Reads a hello; false with the reason when it is short, long, of another version or width, or names a negative pair.
 bool decode_hello(const std::vector<uint8_t>& payload, int64_t n_embd, ExpertSet& held, std::string& err);
 
+/// The worker's listener on worker-listen's address; null with the reason on any failure. An address that is not a loopback one is refused
+/// unless allow_network (--worker-allow-network).
+std::unique_ptr<link::TcpListener> open_worker_listener(const Endpoint& ep, bool allow_network, std::string& err);
+/// What the worker's start line says of it: the address it took, and that the link is neither authenticated nor encrypted.
+std::string listening_text(const link::TcpListener& l);
+
 /// The worker: checks that local holds every pair of held, accepts one main process on l, sends the hello, serves local
 /// until the main side closes (true) or the link fails (false, err says why).
 bool run_expert_worker(link::TcpListener& l, ExpertPeer& local, const ExpertSet& held, int64_t n_embd, int timeout_ms,

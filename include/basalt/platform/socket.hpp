@@ -44,19 +44,29 @@ private:
     intptr_t fd_ = -1;
 };
 
+/// Which addresses a listener may take: only this machine's own (127.0.0.0/8 and ::1), or any.
+enum class ListenOn { loopback, any };
+
 class TcpListenSocket {
 public:
     TcpListenSocket() = default;
     ~TcpListenSocket();
     TcpListenSocket(const TcpListenSocket&) = delete;
     TcpListenSocket& operator=(const TcpListenSocket&) = delete;
-    bool open(const std::string& host, uint16_t port, std::string& err);
+    /// Listens on the first address `host` resolves to. With ListenOn::loopback that address, not the text, must be a loopback one (an empty
+    /// host or a wildcard is not); otherwise nothing is opened and not_loopback() is true.
+    bool open(const std::string& host, uint16_t port, ListenOn on, std::string& err);
     uint16_t port() const { return port_; }
+    /// The address `host` resolved to, as numbers.
+    const std::string& address() const { return address_; }
+    bool not_loopback() const { return not_loopback_; }
     SocketIo accept(int timeout_ms, TcpSocket& out, std::string& err);
 
 private:
     intptr_t fd_ = -1;
     uint16_t port_ = 0;
+    std::string address_;
+    bool not_loopback_ = false;
 };
 
 }  // namespace basalt::platform

@@ -96,6 +96,16 @@ def split_engine_extras(extras: list[str]) -> list[str]:
 ENGINE_VALUE_FORMS = {k: flag_table.facts(e)["parts"] for k, e in ENGINE_FLAGS.items() if flag_table.facts(e).get("form") == "two"}
 # the engine flags that take one value or a comma-separated list (form "list"): a config list is joined with commas
 ENGINE_COMMA_LISTS = frozenset(k for k, e in ENGINE_FLAGS.items() if flag_table.facts(e).get("form") == "list")
+# the engine flags no config file may set
+ENGINE_COMMAND_LINE = frozenset(k for k, e in ENGINE_FLAGS.items() if flag_table.facts(e).get("scope") == "command-line")
+
+
+def engine_key(key) -> str:
+    """The engine flag a key names, without its dashes; ValueError for one that no config file may set."""
+    name = str(key).strip().lower().replace("_", "-").removeprefix("--")
+    if name in ENGINE_COMMAND_LINE:
+        raise ValueError(f"{name} can't be set in a config file; pass --{name} on the command line")
+    return name
 
 
 def engine_words(key: str, value) -> list[str]:
@@ -104,7 +114,7 @@ def engine_words(key: str, value) -> list[str]:
     Booleans toggle switches. Strings and numbers take one word. Lists must
     match the flag's argument count or supply nonnegative integers joined by commas.
     """
-    name = str(key).strip().lower().replace("_", "-").removeprefix("--")
+    name = engine_key(key)
     flag = "--" + name
     if isinstance(value, bool):
         return [flag] if value else []
