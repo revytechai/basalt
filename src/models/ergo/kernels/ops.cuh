@@ -1,4 +1,4 @@
-// src/models/ergo/kernels/ops.cuh - Amazon Ergo (2823) CUDA kernels: the declarations of kernels/ops.cu, one launcher
+// src/models/ergo/kernels/ops.cuh - Amazon Ergo CUDA kernels: the declarations of kernels/ops.cu, one launcher
 // per op of src/models/ergo/ref_ops.hpp in float on the device.  The kernels themselves are in kernels/ops.cu.
 #pragma once
 

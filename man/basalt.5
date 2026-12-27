@@ -34,8 +34,9 @@ All numbers are little-endian.
 A 64 KiB header starts with the magic
 .Ql BASALTMF
 and a 32-bit version.
-Every pack written now is version 3; the engine also reads version 2 packs,
-which are always one file.
+A pack of one file is written as version 2, so older engines read it; a pack of
+parts is version 3 in every file.
+The engine reads both.
 .It
 The header holds up to 511 section entries, each with a name, offset, size and
 SHA-256 hash.

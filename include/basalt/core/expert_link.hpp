@@ -4,7 +4,9 @@
 // payload length) and its payload. Kind 0 is the link's own credit frame; callers use kinds from 1. Data frames carry
 // one sequence each, counted from 0 per direction, and a frame out of order is a protocol error. Flow control is by
 // credits: a sender holds 'window' credits, spends one per data frame and gets one back each time the other side
-// takes a frame with recv(), so at most 'window' frames wait unread. Every wait has the channel's timeout. A stream
+// takes a frame with recv(), so at most 'window' frames wait unread. The receiver holds the other side to it: both use
+// the same window, a data frame beyond it or a credit nobody spent is a protocol error, and a payload takes memory only
+// as its bytes arrive, whatever length its header announces. Every wait has the channel's timeout. A stream
 // that closes, also part way through a frame, ends in LinkError with Fail::peer_gone ("the other node is gone"),
 // never a hang. A timeout part way through a frame, or a protocol error, leaves the stream out of step, so the channel
 // then refuses every call with Fail::protocol; a timeout before any byte of a frame moved (waiting for a credit or for a frame) does not.
@@ -34,6 +36,7 @@ constexpr uint32_t kMagic = 0x4b4c5342u;          // "BSLK" read as little-endia
 constexpr uint64_t kMaxPayload = 256ull << 20;    // a 16,384-token prompt chunk of bf16 rows fits with room
 constexpr size_t kHeaderBytes = 24;
 constexpr uint32_t kCreditKind = 0;
+constexpr int kFrameSilenceMs = 60 * 1000;        // a sender writes a frame in one go: a minute without a byte of it is a dead link
 
 struct Header {
     uint32_t magic = kMagic;
@@ -63,14 +66,22 @@ std::pair<std::unique_ptr<ByteStream>, std::unique_ptr<ByteStream>> fake_pair(si
 /// The TCP stream (TCP_NODELAY). tcp_connect waits up to timeout_ms for the connection.
 std::unique_ptr<ByteStream> tcp_connect(const std::string& host, uint16_t port, int timeout_ms);
 
+/// What TcpListener throws for an address outside this machine that was not allowed.
+struct NotLoopback : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 class TcpListener {
 public:
-    /// Listens on host:port; port 0 takes a free one (port() tells which).
-    TcpListener(const std::string& host, uint16_t port);
+    /// Listens on host:port; port 0 takes a free one (port() tells which). Only a loopback address, judged by what host resolves to, unless
+    /// allow_network: the link has no authentication and no encryption.
+    TcpListener(const std::string& host, uint16_t port, bool allow_network = false);
     ~TcpListener();
     TcpListener(const TcpListener&) = delete;
     TcpListener& operator=(const TcpListener&) = delete;
     uint16_t port() const;
+    /// The address host resolved to, as numbers.
+    const std::string& address() const;
     /// The next connection; LinkError(timeout) when none comes within timeout_ms.
     std::unique_ptr<ByteStream> accept(int timeout_ms);
 
@@ -87,7 +98,12 @@ struct Frame {
 
 class Channel {
 public:
-    Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms);
+    /// `timeout_ms` is the longest wait for a frame, a credit or room to write; once a frame has begun to arrive its next bytes must come
+    /// within the shorter of it and `frame_ms`.
+    Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms, int frame_ms = kFrameSilenceMs);
+    void set_timeout(int timeout_ms) { timeout_ms_ = timeout_ms; }
+    /// Waits until the other side has taken every frame sent so far.
+    void await_taken();
     /// Sends one data frame (kind >= 1) and returns its sequence; waits for a credit when none is left.
     uint64_t send(uint32_t kind, const void* data, size_t n);
     /// The next data frame, in order; returns one credit to the sender.
@@ -102,8 +118,10 @@ private:
     void take_one();   // reads one frame: a credit adds to credits_, a data frame is checked and queued
 
     std::unique_ptr<ByteStream> stream_;
+    uint32_t window_;       // both sides are given the same one
     uint32_t credits_;
     int timeout_ms_;
+    int frame_ms_;
     uint64_t send_seq_ = 0;
     uint64_t recv_seq_ = 0;
     std::deque<Frame> pending_;

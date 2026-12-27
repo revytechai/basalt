@@ -1,4 +1,4 @@
-// src/models/ergo/pack_test.cpp - Amazon Ergo (2823): open_pack on a tiny synthetic ergo pack: the tensor table, the
+// src/models/ergo/pack_test.cpp - Amazon Ergo: open_pack on a tiny synthetic ergo pack: the tensor table, the
 // expert layout and offsets, the expert blob read back through the pack against ref::expert_forward, and every refusal.
 #include "basalt/core/model_format.hpp"
 #include "basalt/platform/file.hpp"

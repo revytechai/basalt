@@ -4,6 +4,8 @@
 
 namespace basalt::models::qwen4exp::generate {
 
+static void tensor_parts(std::vector<std::string>& parts, const std::string& rank0, const std::string& rank1);
+
 int dispatch(Context& context) {
     auto& o = *context.o;
     auto& ppl_base = *context.ppl_base;
@@ -34,6 +36,7 @@ int dispatch(Context& context) {
     auto& vis_enc = *context.vis_enc;
     auto& stages = *context.stages;
     auto& last_st = *context.last_st;
+    auto& tp = *context.tp;
     auto& stage_of = context.stage_of;
     auto& profile_all = *context.profile_all;
     auto& kv_floor = *context.kv_floor;
@@ -79,7 +82,7 @@ int dispatch(Context& context) {
     auto& split_tuner = *context.split_tuner;
     auto& split_stages = *context.split_stages;
 
-    if (context.peer_tier_refusal) return context.peer_tier_refusal;   // 2816: set_peer_tier refused the tier
+    if (context.peer_tier_refusal) return context.peer_tier_refusal;   // set_peer_tier refused the tier
 
     // Where the routed experts live, fastest tier first, and a warning when any of them is only in the file (decode
     // reads those from the SSD).  Called once the tiers are final.
@@ -96,6 +99,7 @@ int dispatch(Context& context) {
                 const size_t i = (size_t) (l * g.n_expert + e);
                 bool on_gpu = (i < host_res.size() && host_res[i] >= 0);
                 for (const auto& st : stages) on_gpu = on_gpu || st->cache.slot_of(l, e) >= 0;
+                if (tp.active) on_gpu = on_gpu || tp.cache.slot_of(l, e) >= 0;
                 bool on_peer = peer.valid() && peer.has(l, e);
                 for (const auto& xpe : xpeers) on_peer = on_peer || (xpe->valid() && xpe->has(l, e));
                 if (on_gpu) b_vram += blob;
@@ -143,6 +147,8 @@ int dispatch(Context& context) {
             };
             for (size_t c = 0; c < parts.size(); ++c) parts[c] = context.split->split_report(c);
             context.split->part = nullptr;   // (its captures end with this block)
+        } else if (o.gpus.mode == basalt::program::GpuMode::Tensor) {
+            tensor_parts(parts, experts(xcache.slots(), xcache.gib()), experts(tp.cache.slots(), tp.cache.gib()));
         } else {
             for (size_t c = 0; c < parts.size(); ++c) parts[c] = context.peers->peer_report(c);
         }
@@ -183,6 +189,7 @@ int dispatch(Context& context) {
             .vis_enc = vis_enc,
             .stages = stages,
             .last_st = last_st,
+            .tp = tp,
             .stage_of = stage_of,
             .profile_all = profile_all,
             .kv_floor = kv_floor,
@@ -237,4 +244,10 @@ int dispatch(Context& context) {
     return prefill(context);
 }
 
+// the part line of each card of a tensor-parallel run
+static void tensor_parts(std::vector<std::string>& parts, const std::string& rank0, const std::string& rank1) {
+    parts[0] = "TP=2 rank 0, " + rank0;
+    if (parts.size() > 1) parts[1] = "TP=2 rank 1, " + rank1;
 }
+
+}  // namespace basalt::models::qwen4exp::generate

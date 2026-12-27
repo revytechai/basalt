@@ -1,4 +1,4 @@
-// src/models/ergo/cache_snapshot_test.cpp - Amazon Ergo (2823): warm restart: the snapshot round trip, the
+// src/models/ergo/cache_snapshot_test.cpp - Amazon Ergo: warm restart: the snapshot round trip, the
 // refusals that send the cache cold (another pack, another block size, damage, truncation, bad magic, no file), the
 // atomic write, and the preload order hottest first.
 #include "models/ergo/cache_snapshot.hpp"

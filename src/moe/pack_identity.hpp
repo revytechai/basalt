@@ -1,4 +1,4 @@
-// src/moe/pack_identity.hpp - the source-pack identity (2823), the same for every MoE model.
+// src/moe/pack_identity.hpp - the source-pack identity, the same for every MoE model.
 //
 // A warm copy or a warm-restart snapshot is only good for the exact model files it was made from: a model update
 // can keep every name and shape and change every weight.  So both carry an identity of the source pack:

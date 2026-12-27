@@ -1,4 +1,4 @@
-"""The selectable warm-tier formats (Track 2823), the converter's side of src/moe/warm_format.hpp.
+"""The selectable warm-tier formats, the converter's side of src/moe/warm_format.hpp.
 
 The converter takes --warm-format NAME and records it in the pack metadata under WARM_FORMAT_KEY, so the warm-file
 writer and the MoE expert cache read the same choice for any model. The names, key and default are checked against the

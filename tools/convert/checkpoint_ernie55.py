@@ -200,7 +200,7 @@ def _pread_bytes(path: str, off: int, n: int) -> bytearray:
         got = 0
         while got < n:
             if hasattr(os, "preadv"):
-                k = os.preadv(fd, [mv[got:]], off + got)  # nosemgrep: home.box..config.scan-tools.rules.semgrep.python.lang.compatibility.python37.python37-compatibility-os1 -- basalt needs Python 3.10+
+                k = os.preadv(fd, [mv[got:]], off + got)  # basalt needs Python 3.10+, where os.preadv exists on every POSIX system but this fallback covers the rest
             else:
                 os.lseek(fd, off + got, os.SEEK_SET)
                 k = os.read(fd, n - got)

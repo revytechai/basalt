@@ -18,6 +18,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "discrete_only.hpp"
 #include "exl3_reference.hpp"
 
 #include <cuda_runtime.h>
@@ -37,6 +38,15 @@ namespace k = basalt::kernels;
 using namespace exl3_reference;
 
 namespace {
+
+// The bytes a benchmark may take for its rotated blob sets: a quarter of free memory on a discrete card; on an
+// integrated GPU, whose memory is the host's, the bounded share of tests/core/discrete_only.hpp (0: skip the bench).
+size_t bench_budget(size_t free_b, size_t total_b) {
+    int dev = 0, integrated = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev) != cudaSuccess)
+        return 0;   // unknown: take nothing rather than guess the device's memory is its own
+    return (size_t) basalt::test::integrated_budget(free_b / 4, free_b, total_b, integrated);
+}
 constexpr int kMaxWidth = 8;                                      // the widest pass of one expert tested
 constexpr double kRelTol = 1e-4;
 
@@ -445,11 +455,13 @@ void gpu_bench_fmt(const cpu::NativeFmt& f, const std::string& lab, int groups, 
     size_t free_b = 0, total_b = 0;
     CK(cudaMemGetInfo(&free_b, &total_b));
     // a serving engine may hold the card: skip rather than abort the whole bench
-    if (free_b / 4 < (size_t) groups * f.bytes + ((size_t) 64 << 20)) {
-        std::printf("bench %s: skipped, %zu MiB free of %zu MiB\n", lab.c_str(), free_b >> 20, total_b >> 20);
+    const size_t budget = bench_budget(free_b, total_b);
+    if (budget < (size_t) groups * f.bytes + ((size_t) 64 << 20)) {
+        std::printf("bench %s: skipped, %zu MiB free of %zu MiB (budget %zu MiB)\n", lab.c_str(), free_b >> 20,
+                    total_b >> 20, budget >> 20);
         return;
     }
-    const int rot = (int) std::max<size_t>(1, std::min<size_t>(256 / groups + 1, free_b / 4 / (f.bytes * groups)));
+    const int rot = (int) std::max<size_t>(1, std::min<size_t>(256 / groups + 1, budget / (f.bytes * groups)));
     Gpu g(f, groups * rot, ne, per);   // blobs [r * groups, (r + 1) * groups) are rotation r's
     std::mt19937 rng(3);
     std::vector<uint8_t> blob(f.bytes);
@@ -865,11 +877,13 @@ void gpu_bench_pair_v8_dev(int h, int ff, int groups, int per, cudaStream_t s) {
     const size_t set_bytes = offs[(size_t) groups];
     size_t free_b = 0, total_b = 0;
     CK(cudaMemGetInfo(&free_b, &total_b));
-    if (free_b / 4 < set_bytes + ((size_t) 64 << 20)) {
-        std::printf("bench PAIR1 v8_dev (%dx%d): skipped, %zu MiB free of %zu MiB\n", h, ff, free_b >> 20, total_b >> 20);
+    const size_t budget = bench_budget(free_b, total_b);
+    if (budget < set_bytes + ((size_t) 64 << 20)) {
+        std::printf("bench PAIR1 v8_dev (%dx%d): skipped, %zu MiB free of %zu MiB (budget %zu MiB)\n", h, ff,
+                    free_b >> 20, total_b >> 20, budget >> 20);
         return;
     }
-    const int rot = (int) std::max<size_t>(1, std::min<size_t>(256 / (size_t) groups + 1, free_b / 4 / set_bytes));
+    const int rot = (int) std::max<size_t>(1, std::min<size_t>(256 / (size_t) groups + 1, budget / set_bytes));
     uint8_t* d_blobs = nullptr;
     float *d_x = nullptr, *d_out = nullptr;
     void* d_scr = nullptr;

@@ -94,7 +94,7 @@ and whether each fits a part of
 Every real Ergo conversion runs the same size pass first.
 With any other
 .Fl -checkpoint
-(except DeepSeek-V4.1, below) it runs the converter in a size pass: the writer records every section's size
+(except DeepSeek-V4.1, Mistral 5 and Muse Glimmer 1.5, below) it runs the converter in a size pass: the writer records every section's size
 from what the converter declares, reads no expert or tensor payload it can
 stream, writes nothing, prints the large sections and refuses one that does not
 fit a part of
@@ -102,9 +102,10 @@ fit a part of
 A size pass that records no section at all is refused with
 .Dq no sections recorded ,
 never reported as a fit.
-Three cases refuse
+These cases refuse
 .Fl -dry-run
-with an error and write nothing: an Inkling 2 GGUF; a DeepSeek-V4.1
+with an error and write nothing: an Inkling 2 GGUF; a DeepSeek-V4.1,
+Mistral 5 or Muse Glimmer 1.5
 .Fl -checkpoint
 (no dry run exists; the real run refuses an oversized section as it reaches
 it); and

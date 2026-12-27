@@ -1,4 +1,4 @@
-// src/models/ergo/q2_fixtures.hpp - Amazon Ergo (2823): test fixtures for the 2-bit warm tier, shared by the CPU
+// src/models/ergo/q2_fixtures.hpp - Amazon Ergo: test fixtures for the 2-bit warm tier, shared by the CPU
 // test (q2_test.cpp) and the GPU test (kernels/ops_gpu_test.cu) so the two cannot drift apart.
 #pragma once
 

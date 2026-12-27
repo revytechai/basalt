@@ -1,4 +1,4 @@
-// src/models/ergo/kernels/ops.cu - Amazon Ergo (2823) CUDA kernels: the ops of src/models/ergo/ref_ops.hpp in float
+// src/models/ergo/kernels/ops.cu - Amazon Ergo CUDA kernels: the ops of src/models/ergo/ref_ops.hpp in float
 // on the device (the RMS norm, the residual gate, the sigmoid top-k router, the two MXFP4 products of a routed expert
 // and the BF16 rounding that closes it), each with a launcher over a stream.
 #include "models/ergo/kernels/ops.cuh"

@@ -1,4 +1,4 @@
-# cmake/spec_generic.cmake - generic speculative decoding (2823): drafter selection, acceptance, the expert union of a
+# cmake/spec_generic.cmake - generic speculative decoding: drafter selection, acceptance, the expert union of a
 # verify window, KV rollback, result columns and the DSpark config reader.  Host-only.
 # the library is built whether or not the tests are, so the engine can link it in a release build
 add_library(generic_spec STATIC src/spec/generic_spec.cpp)
@@ -9,7 +9,7 @@ if(BUILD_TESTING)
   target_link_libraries(generic_spec_test PRIVATE generic_spec warnings)
   basalt_cpu_test(NAME generic_spec_test COMMAND generic_spec_test)
   set_tests_properties(generic_spec_test PROPERTIES TIMEOUT 30)
-  add_executable(verify_rows_test src/spec/verify_rows_test.cpp)
+  add_executable(verify_rows_test tests/spec/verify_rows_test.cpp)
   target_include_directories(verify_rows_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR}/../include)
   target_link_libraries(verify_rows_test PRIVATE warnings)
   basalt_cpu_test(NAME verify_rows_test COMMAND verify_rows_test)
@@ -24,7 +24,7 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME drafter_loader_test COMMAND drafter_loader_test ${CMAKE_CURRENT_BINARY_DIR})
   if(UNIX)
     add_executable(dspark_dump src/spec/dspark_dump.cpp)
-    target_link_libraries(dspark_dump PRIVATE spec_drafter warnings)
+    target_link_libraries(dspark_dump PRIVATE spec_drafter platform warnings)
   endif()
   add_executable(drafter_adapter_test src/spec/drafter_adapter_test.cpp)
   target_link_libraries(drafter_adapter_test PRIVATE spec_drafter warnings)

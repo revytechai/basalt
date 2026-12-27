@@ -87,6 +87,7 @@ constexpr int kGroupMaxEntries = 8;
 }  // namespace
 
 /* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
+// This fork adds the remote worker's share (peer_first) in three places of this function.
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out) {
     using namespace basalt::kernels::cpu;
@@ -131,7 +132,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     const auto c0 = std::chrono::steady_clock::now();
     if (!d.usage.empty())
         for (int64_t i = 0; i < n_tok * k; ++i)
-            if (ids[i] >= 0 && ids[i] < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] += 1.0f;
+            if (ids[i] >= 0 && ids[i] < d.n_expert)
+                d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] += d.usage_weight;
     // ---- the GPU's share, decided and published FIRST so the GPU starts while the CPU works.  Distinct experts in
     // routing order; resident ones and the last pcie_num/256 of the missed ones go to the GPU.
     if (n <= kMaxWindowEntries) advise_routed(d, ids, n);
@@ -194,7 +196,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (e >= 0 && e < d.n_expert) {
                 const int32_t slot = d.host_res != nullptr ? d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] : -1;
                 if (d.peer_first && d.peer != nullptr && d.peer->has(d.layers, e)) {
-                    kd = 2;                        // 2816: the remote worker computes it, resident here or not
+                    kd = 2;                        // the remote worker computes it, resident here or not
                 } else if (slot >= 0) {
                     kd = 0;
                     ptr = (unsigned long long) (d.cache_base + (d.cache_slot_off ? (size_t) d.cache_slot_off[slot]

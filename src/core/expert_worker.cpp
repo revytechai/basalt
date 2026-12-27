@@ -1,6 +1,8 @@
 // src/core/expert_worker.cpp - see basalt/core/expert_worker.hpp
 #include "basalt/core/expert_worker.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -30,6 +32,20 @@ bool read_pairs(const std::vector<uint8_t>& payload, uint64_t count, ExpertSet& 
     return true;
 }
 
+}  // namespace
+
+namespace {
+// Whether the connection is a main process: it reads the hello, which gives its credit back at once. If not, `skipped` is told why.
+bool takes_hello(link::Channel& ch, const std::vector<uint8_t>& hello, const std::function<void(const std::string&)>& skipped) {
+    try {
+        ch.send(kHello, hello.data(), hello.size());
+        ch.await_taken();
+        return true;
+    } catch (const link::LinkError& e) {
+        if (skipped) skipped(std::string("a connection did not take the worker's hello and is closed: ") + e.what());
+        return false;
+    }
+}
 }  // namespace
 
 bool encode_hello(int64_t n_embd, const ExpertSet& held, std::vector<uint8_t>& out, std::string& err) {
@@ -63,8 +79,25 @@ bool decode_hello(const std::vector<uint8_t>& payload, int64_t n_embd, ExpertSet
     return true;
 }
 
+std::unique_ptr<link::TcpListener> open_worker_listener(const Endpoint& ep, bool allow_network, std::string& err) {
+    try {
+        return std::make_unique<link::TcpListener>(ep.host, (uint16_t) ep.port, allow_network);
+    } catch (const link::NotLoopback& e) {
+        err = std::string("--worker-listen: ") + e.what() + ". The link has no authentication and no encryption and belongs on a private network only: "
+              "add --worker-allow-network to the worker's command line to listen there";
+    } catch (const std::exception& e) {
+        err = std::string("--worker-listen: ") + e.what();
+    }
+    return nullptr;
+}
+
+std::string listening_text(const link::TcpListener& l) {
+    const bool v6 = l.address().find(':') != std::string::npos;
+    return "listening on " + (v6 ? "[" + l.address() + "]" : l.address()) + ":" + std::to_string(l.port()) + " (not authenticated, not encrypted)";
+}
+
 bool run_expert_worker(link::TcpListener& l, ExpertPeer& local, const ExpertSet& held, int64_t n_embd, int timeout_ms,
-                       std::string& err) {
+                       std::string& err, int hello_ms, const std::function<void(const std::string&)>& skipped) {
     for (const auto& [layer, expert] : held)
         if (!local.has(layer, expert)) {
             err = "worker: told to serve layer " + std::to_string(layer) + " expert " + std::to_string(expert) + ", which it does not hold";
@@ -72,10 +105,23 @@ bool run_expert_worker(link::TcpListener& l, ExpertPeer& local, const ExpertSet&
         }
     std::vector<uint8_t> hello;
     if (!encode_hello(n_embd, held, hello, err)) return false;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);   // for the whole wait, not for each connection
     try {
-        link::Channel ch(l.accept(timeout_ms), kWorkerWindow, timeout_ms);
-        ch.send(kHello, hello.data(), hello.size());
-        return serve_expert_peer(ch, local, n_embd, err);
+        for (;;) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+            if (left <= 0) { err = "worker: no main process within " + std::to_string(timeout_ms) + " ms"; return false; }
+            // the system's buffers can take the whole hello at once: only its size says how long a slow link still carries it
+            const int64_t limit = hello_ms + (int64_t) hello.size() / kHelloBytesPerMs;
+            link::Channel ch(l.accept((int) left), kWorkerWindow, (int) std::min<int64_t>(left, limit));
+            if (!takes_hello(ch, hello, skipped)) continue;
+            ch.set_timeout(timeout_ms);   // a main process may be quiet for long between its launches
+            bool launched = false;
+            const bool closed = serve_expert_peer(ch, local, n_embd, err, &launched);
+            if (launched) return closed;
+            // it took the hello and never used the worker: a start that was refused or stopped, and is made again
+            if (skipped) skipped("a main process ended before its first launch" + (closed ? std::string() : ": " + err));
+            err.clear();
+        }
     } catch (const link::LinkError& e) {
         err = std::string("worker: ") + e.what();
         return false;

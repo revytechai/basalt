@@ -2,6 +2,8 @@
 // ran direct, the batch goes on without a graph for that composition, and a composition captured once the card has room
 // again gets its graph.
 #include "basalt/model/batch_driver.hpp"
+#include "basalt/platform/system.hpp"
+#include "discrete_only.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -55,6 +57,27 @@ int main() {
         std::printf("skip: no CUDA device\n");
         return 77;
     }
+    // A driver that pages device memory (Windows' WDDM) lets the allocations below run past the card into system
+    // memory: the graph then still builds on the full card, or, once they take the driver's whole budget,
+    // nothing launches at all, even after they are freed. The no-memory path cannot be reached there
+    if (basalt::platform::gpu_memory_pages()) {
+        std::printf("skip: this driver pages device memory, so the card never runs out of it\n");
+        return 77;
+    }
+    {   // on an integrated GPU the device's memory is the host's (tests/core/discrete_only.hpp)
+        int dev = 0, integrated = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev) != cudaSuccess) {
+            std::printf("batch_graph_memory_test: cudaDevAttrIntegrated could not be read\n");
+            return 1;
+        }
+        const basalt::test::DeviceGate gate = basalt::test::discrete_only("batch_graph_memory_test", integrated,
+            "it allocates until cudaMalloc fails, which here takes the host's memory and starves the machine");
+        if (!gate.run) {
+            std::printf("%s\n", gate.reason.c_str());
+            return 77;
+        }
+    }
     cudaStream_t st;
     cudaStreamCreate(&st);
     int* buf = nullptr;
@@ -78,26 +101,6 @@ int main() {
         void* p = nullptr;
         while (cudaMalloc(&p, chunk) == cudaSuccess) hog.push_back(p);
         (void) cudaGetLastError();
-    }
-    // A driver that pages device memory (Windows' WDDM) still builds such a graph on a full card: the no-memory path
-    // cannot be reached there
-    {
-        cudaStream_t probe;
-        cudaStreamCreate(&probe);
-        cudaGraph_t g = nullptr;
-        cudaGraphExec_t ex = nullptr;
-        cudaStreamBeginCapture(probe, cudaStreamCaptureModeThreadLocal);
-        for (int i = 0; i < kLaunches; ++i) touch<<<1, 1, 0, probe>>>(buf, i);
-        const bool built = cudaStreamEndCapture(probe, &g) == cudaSuccess && cudaGraphInstantiate(&ex, g, 0) == cudaSuccess;
-        if (ex) cudaGraphExecDestroy(ex);
-        if (g) cudaGraphDestroy(g);
-        cudaStreamDestroy(probe);
-        (void) cudaGetLastError();
-        if (built) {
-            for (void* p : hog) cudaFree(p);
-            std::printf("skip: this driver builds a %d-launch graph on a full card\n", kLaunches);
-            return 77;
-        }
     }
     bool ok = true;
     for (int i = 0; i < 4; ++i) ok = window(10 + i).ok() && ok;

@@ -8,6 +8,7 @@
 #include "basalt/model/flags.hpp"
 #include "basalt/model/kv_formats.hpp"
 #include "basalt/models/builtin.hpp"
+#include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/program/options.hpp"
 #include "basalt/program/grammar/grammar.hpp"
@@ -22,8 +23,35 @@
 #include <sstream>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
+
+// Each worker flag of the Qwen4 adapter, as the command line gives it, sets its own field of the options and no other of them.
+template <class TakeFlag, class Check> void worker_flags(const basalt::model::ModelAdapter& q, const TakeFlag& take_flag, const Check& check) {
+    using basalt::models::qwen4exp::Options;
+    const auto fields = [](const Options& o) { return std::tie(o.expert_worker, o.worker_listen, o.worker_experts, o.worker_connect, o.worker_allow_network); };
+    const auto sets = [&](std::vector<std::string> words, const Options& want) {
+        const auto got = q.make_options();
+        words.insert(words.begin(), "basalt");
+        std::vector<char*> argv;
+        for (auto& w : words) argv.push_back(w.data());
+        bool ok = true;
+        for (int i = 1; i < (int) argv.size() && ok; ++i) ok = take_flag(q, argv, i, *got);
+        check(ok && fields(static_cast<const Options&>(*got)) == fields(want), ("qwen4exp: " + words[1] + " sets its own option and no other").c_str());
+    };
+    Options worker, listen, experts, connect, network;
+    worker.expert_worker = true;
+    sets({"--expert-worker"}, worker);
+    listen.worker_listen = "127.0.0.1:7100";
+    sets({"--worker-listen", listen.worker_listen}, listen);
+    experts.worker_experts = "*/0-127";
+    sets({"--worker-experts", experts.worker_experts}, experts);
+    connect.worker_connect = "[fd00::2]:7100";
+    sets({"--worker-connect", connect.worker_connect}, connect);
+    network.worker_allow_network = true;
+    sets({"--worker-allow-network"}, network);
+}
 
 int main(int argc, char** argv) {
     using namespace basalt;
@@ -70,6 +98,8 @@ int main(int argc, char** argv) {
     expect("hy4flash", true);
     // and under the architecture its test pack (made from the AngelSlim GGUF) carries
     check(model::find_adapter("hy_v4_flash") != nullptr, "hy4flash also answers to hy_v4_flash");
+    check(model::find_adapter("hy_v4_flash") != nullptr && std::string(model::find_adapter("hy_v4_flash")->arch()) == "hy4flash",
+          "found by hy_v4_flash, the adapter reports hy4flash (the flag table's key)");
     ++built;
 #else
     expect("hy4flash", false);
@@ -93,9 +123,23 @@ int main(int argc, char** argv) {
     expect("glm5next", true);
     // and under the architecture a pack converted from the release's GGUF keeps in its gguf_kv
     check(model::find_adapter("glm5-next") != nullptr, "glm5next also answers to glm5-next");
+    check(model::find_adapter("glm5-next") != nullptr && std::string(model::find_adapter("glm5-next")->arch()) == "glm5next",
+          "found by glm5-next, the adapter reports glm5next (the flag table's key)");
+    check(model::find_flag("--spec", model::find_adapter("glm5-next")->arch()) != nullptr,
+          "a glm5-next pack takes --spec (#2877)");
     ++built;
 #else
     expect("glm5next", false);
+#endif
+#ifdef BASALT_MODEL_MISTRAL5
+    expect("mistral5", true);
+#else
+    expect("mistral5", false);
+#endif
+#ifdef BASALT_MODEL_MUSEGLIMMER
+    expect("museglimmer", true);
+#else
+    expect("museglimmer", false);
 #endif
     check(model::adapter_names().size() == built, "registering twice keeps one adapter per name");
     if (const model::ModelAdapter* ds = model::find_adapter("deepseek41")) {
@@ -147,6 +191,22 @@ int main(int argc, char** argv) {
         return o->lossy;
     };
     if (const model::ModelAdapter* q = model::find_adapter("qwen4exp")) {
+        worker_flags(*q, take_flag, check);
+        const auto o = q->make_options();
+        o->spec_given = true;
+        o->spec = 1;
+        check(q->planned_spec(*o) == 0, "qwen4exp plans plain decode with --spec 1");
+        o->spec = 2;
+        check(q->planned_spec(*o) == 4, "qwen4exp plans two extra rows for prompt lookup");
+        o->spec = 7;
+        check(q->planned_spec(*o) == 8, "qwen4exp caps the lookup window at the verifier width");
+        o->spec = 6;
+        o->suffix_draft = 0;
+        check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec without prompt lookup");
+        o->suffix_draft = 3;
+        o->mtp_max_t = 4;
+        check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec with a separate MTP cap");
+
         check(lossy_of(*q, {}).empty(), "qwen4exp with no flag is not lossy");
         const auto one = lossy_of(*q, {"--route-tail-skip", "7"});
         check(one.size() == 1 && one[0].flag == "--route-tail-skip" &&
@@ -175,6 +235,9 @@ int main(int argc, char** argv) {
     check(model::find_flag("--route-prior", "qwen35") == nullptr && model::find_flag("--route-prior", "hy4flash") != nullptr,
           "a dense model does not take the routing flags");
     if (const model::ModelAdapter* e = model::find_adapter("ernie55")) {
+        const program::GpuModes gm = e->gpu_modes();
+        check(gm.peer == 6 && gm.split == 2 && gm.tensor == 0,
+              "ernie55 peer takes the main card and five peers, split two cards");
         const auto tf = e->tool_form();
         check(tf.call_open == "<ernie:tool_call>\n" && tf.call_close == "\n</ernie:tool_call>" &&
                   tf.fn_open == "<invoke name=\"" && tf.fn_mid == "\">" && tf.fn_close == "</invoke>" &&
@@ -186,6 +249,11 @@ int main(int argc, char** argv) {
         check(rf.think_open == "<ernie:think>" && rf.think_close == "</ernie:think>" &&
                   rf.header.empty() && rf.answer_open.empty(),
               "ernie55 reply_form uses <ernie:think> / </ernie:think>");
+    }
+    if (const model::ModelAdapter* mt = model::find_adapter("mistral5")) {
+        const program::GpuModes gm = mt->gpu_modes();
+        check(gm.peer == 6 && gm.split == 0 && gm.tensor == 2,
+              "mistral5 peer takes the main card and five peers, tensor takes two cards, no split");
     }
     if (const model::ModelAdapter* k = model::find_adapter("inkling2")) {
         namespace gr = program::grammar;
@@ -221,6 +289,8 @@ int main(int argc, char** argv) {
         {"ernie55", {"fp8", "fp16"}, {}},
         {"gemma4", {"fp16", "fp8"}, {}},
         {"glm5next", {}, {}},
+        {"mistral5", {"fp8", "int8"}, {}},
+        {"museglimmer", {"fp16", "fp8", "int8", "nvfp4"}, {}},
     };
     const auto names_of = [](const model::KvFormats& f, bool experimental_only) {
         std::vector<std::string> out;
@@ -285,7 +355,7 @@ int main(int argc, char** argv) {
         const std::map<std::string, std::string> doc_arch = {
             {"Flash-Next", "qwen4exp"}, {"Qwen4-35B-A3B", "qwen4exp"}, {"DeepSeek", "deepseek41"}, {"Qwen3.8-27B", "qwen35"},
             {"Qwen3.6-35B-A3B", "qwen35moe"}, {"Hy4-flash", "hy4flash"}, {"Inkling 2 Mini", "inkling2"},
-            {"ERNIE-5.5-Flash", "ernie55"}, {"Gemma 4", "gemma4"}};
+            {"ERNIE-5.5-Flash", "ernie55"}, {"Gemma 4", "gemma4"}, {"Mistral 5 Nano", "mistral5"}, {"Muse Glimmer 1.5", "museglimmer"}};
         const auto trim = [](std::string t) {
             const size_t b = t.find_first_not_of(' '), e = t.find_last_not_of(' ');
             return b == std::string::npos ? std::string() : t.substr(b, e - b + 1);

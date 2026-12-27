@@ -1,4 +1,4 @@
-// src/moe/pack_identity_test.cpp - the source-pack identity (2823): SHA-256 against the FIPS 180-4 vectors, and an
+// src/moe/pack_identity_test.cpp - the source-pack identity: SHA-256 against the FIPS 180-4 vectors, and an
 // identity that changes with any section digest, the pack size, the block size or the warm format, and never with
 // the order the sections are listed in.  Any MoE model's warm copy and snapshot carry this identity.
 #include "moe/pack_identity.hpp"

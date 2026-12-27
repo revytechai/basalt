@@ -71,6 +71,7 @@ struct Context {
     float ** d_parts = nullptr;
     std::vector<std::unique_ptr<GpuStage>>* stages = nullptr;
     GpuStage *const* last_st = nullptr;
+    engine_local::TpPeer* tp = nullptr;
     std::function<int(int64_t)> stage_of;
     std::vector<std::pair<int32_t, int32_t>>* profile_all = nullptr;
     const int64_t* kv_floor = nullptr;
@@ -160,7 +161,7 @@ struct Context {
     basalt::model::StageTuner* split_tuner = nullptr;
     int* split_stages = nullptr;
     int64_t* spec_pos = nullptr;
-    /// 2816: the start's exit code when set_peer_tier refused the peer tier (0: it did not); the reason is logged.
+    /// The start's exit code when set_peer_tier refused the peer tier (0: it did not); the reason is logged.
     int peer_tier_refusal = 0;
 };
 
@@ -183,7 +184,7 @@ int dispatch(Context& context);
 int prefill(Context& context);
 int decode(Context& context);
 
-/// 2816: the dispatch's peer tier, set by prompt_split once the start's bytes have landed. `local` is this card's own
+/// The dispatch's peer tier, set by prompt_split once the start's bytes have landed. `local` is this card's own
 /// peer (null without one); a remote expert worker (--worker-connect) takes the tier instead: its experts go to it
 /// first and read as not resident on this card, so their activations reach the pool. Declared with the phases because
 /// prompt_split's caller of it includes this header and not worker_mode.hpp.

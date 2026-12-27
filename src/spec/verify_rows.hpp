@@ -1,4 +1,4 @@
-// src/spec/verify_rows.hpp - the rows of a k-token verify window through one attention branch (2823), CPU reference,
+// src/spec/verify_rows.hpp - the rows of a k-token verify window through one attention branch, CPU reference,
 // header-only.
 //
 // A verify window is the anchor row (the last committed token) plus up to k draft rows. Every row of the window goes

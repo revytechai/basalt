@@ -42,6 +42,8 @@ int run_expert_worker_mode(Context& context) {
     if (held.empty()) return fail("--worker-experts names no expert");
     basalt::core::ExpertSource* src = *context.srcp;
     if (src == nullptr) return fail("the worker needs the model's experts");
+    const auto listener = basalt::core::open_worker_listener(ep, o.worker_allow_network, err);   // before the experts load: a refusal comes at once
+    if (!listener) return fail(err);
 
     const auto& lay = basalt::kernels::cpu::expert_layout();
     basalt::core::PeerExperts local;
@@ -60,11 +62,11 @@ int run_expert_worker_mode(Context& context) {
         local.admit(l, e, slot++);
         bytes += n;
     }
-    basalt::log::info(kTag, "holding %zu experts, %.2f GiB on GPU 0; listening on %s:%d", held.size(), (double) bytes / (1024.0 * 1024 * 1024),
-                      ep.host.c_str(), ep.port);
+    basalt::log::info(kTag, "holding %zu experts, %.2f GiB on GPU 0; %s", held.size(), (double) bytes / (1024.0 * 1024 * 1024),
+                      basalt::core::listening_text(*listener).c_str());
     try {
-        basalt::core::link::TcpListener listener(ep.host, (uint16_t) ep.port);
-        if (!basalt::core::run_expert_worker(listener, local, held, g.n_embd, kAcceptMs, err)) return fail(err);
+        const auto skipped = [](const std::string& why) { basalt::log::warn(kTag, "%s; waiting for the next", why.c_str()); };
+        if (!basalt::core::run_expert_worker(*listener, local, held, g.n_embd, kAcceptMs, err, basalt::core::kHelloTakenMs, skipped)) return fail(err);
     } catch (const std::exception& e) {
         return fail(std::string("worker listen: ") + e.what());
     }
@@ -87,9 +89,13 @@ std::unique_ptr<basalt::core::RemoteWorker> connect_worker(Context& context, std
 std::optional<int> start_worker_mode(Context& context) {
     auto& o = *context.o;
     auto& g = *context.g;
-    if (const std::string why = basalt::core::worker_flag_conflict(o.expert_worker, !o.worker_listen.empty(),
-                                                                  !o.worker_experts.empty(), !o.worker_connect.empty());
-        !why.empty()) {
+    std::string why = basalt::core::worker_flag_conflict(o.expert_worker, !o.worker_listen.empty(), !o.worker_experts.empty(),
+                                                         !o.worker_connect.empty(), o.worker_allow_network);
+    const bool either_side = o.expert_worker || !o.worker_connect.empty();
+    if (why.empty() && either_side && !g.dense()) why = basalt::core::worker_pack_refusal(basalt::kernels::cpu::expert_layout());
+    if (why.empty() && !o.worker_connect.empty() && o.peer_device >= 1)   // set_peer_tier would refuse it, after the whole load
+        why = "--worker-connect cannot be combined with a local peer GPU (gpu-mode peer): remove --worker-connect or use another --gpu-mode";
+    if (!why.empty()) {
         basalt::log::error(kTag, "%s", why.c_str());
         return 2;
     }
@@ -158,7 +164,9 @@ void set_peer_tier(basalt::core::ExpertDispatch& d, Context& context, basalt::co
     basalt::log::info(kTag, "%lld of the worker's experts read as not resident on this card, so their activations reach the pool", (long long) marked);
 }
 
-void set_remote_worker(std::unique_ptr<basalt::core::RemoteWorker> rw) { g_remote = std::move(rw); }
-basalt::core::ExpertPeer* remote_peer() { return g_remote ? g_remote->peer.get() : nullptr; }
+void set_remote_worker(std::unique_ptr<basalt::core::RemoteWorker> rw) {
+    g_remote = std::move(rw);
+    set_remote_peer(g_remote ? g_remote->peer.get() : nullptr);
+}
 
 }  // namespace basalt::models::qwen4exp::generate

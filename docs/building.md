@@ -1,8 +1,14 @@
 # Building and testing
 
-`cmake --workflow --preset release` configures `build/` and builds every model into `bin/` and the server's Python
-environment into `.venv` (the [README](../README.md)'s quick start). The rest of this page is for builds of your own:
+`cmake --workflow --preset release` configures `build/` and builds every model into `build/bin/` and the server's Python
+environment into `build/.venv` (the [README](../README.md)'s quick start). The rest of this page is for builds of your own:
 some models, the tests, another generator. Windows: [platforms](platforms.md).
+
+A build writes its programs into `<build>/bin`, its Python environment into `<build>/.venv`, and nothing into the source
+tree. A program there finds `serve/` and `data/` in the source tree it was built from, and the environment its build
+made; one in an unpacked release finds them, and the release's own `.venv`, above its own `bin/`. A `.venv` you make by
+hand at the top of the source tree is taken before the build's. `-DBASALT_BIN_DIR=<dir>` puts the programs somewhere
+else (`-DBASALT_BIN_DIR=$PWD/bin` gives the layout from before) and `-DBASALT_VENV_DIR=<dir>` the environment.
 
 ## What a build needs
 
@@ -22,10 +28,11 @@ needs 3.24.
 
 ## The server's Python environment
 
-The `python_env` target, part of every build, runs `uv sync --locked --inexact` in the source tree: `.venv` there gets the
-packages `pyproject.toml` names at the versions `uv.lock` pins, and uv installs a Python 3.12+ when the machine has none.
-`basalt serve` runs the server with that interpreter. Packages added to `.venv` by hand are left in place. The build runs it
-again after `pyproject.toml` or `uv.lock` changes, or when `.venv` is deleted.
+The `python_env` target, part of every build, runs `uv sync --locked --inexact` on the source tree's `pyproject.toml` and
+`uv.lock` with `UV_PROJECT_ENVIRONMENT` set to `BASALT_VENV_DIR` (default `<build>/.venv`): that environment gets the
+packages `pyproject.toml` names at the versions `uv.lock` pins, and uv installs a Python 3.12-3.14 when the machine has none.
+`basalt serve` runs the server with that interpreter. Packages added to the environment by hand are left in place. The
+build runs it again after `pyproject.toml` or `uv.lock` changes, or when the environment is deleted.
 
 uv is the one on `PATH`, or `-DBASALT_UV=/path/to/uv`. Without one, the configure downloads the uv release
 `cmake/python_env.cmake` pins into the build folder and checks it against its SHA256. `-DBASALT_PYTHON_ENV=OFF` leaves the
@@ -81,6 +88,42 @@ compile takes up to about 1 GB); give the number, as in `cmake --build build -j 
 
 The generator is fixed when a build folder is first configured: to change it, configure into a new folder or delete the old one.
 
+## Optional host optimizations
+
+These three settings are disabled by default and work independently on Linux with GCC for C, C++ and the nvcc host passes.
+Each build folder holds its own `bin/`, so one source tree can have several. Replace `PACK` with the model file.
+
+- `-DBASALT_HOST_TUNE=<cpu>` passes `-mtune=<cpu>` to C, C++ and the nvcc host compiler. For example, use
+  `-DBASALT_HOST_TUNE=znver5` or `-DBASALT_HOST_TUNE=skylake`. CMake checks that all three accept the target.
+  Tuning preserves the baseline ISA, per-file vector flags and runtime CPU checks. To restore the compiler default,
+  reconfigure with `-DBASALT_HOST_TUNE=`.
+- `-DBASALT_PGO=GENERATE` instruments C and C++ with thread-safe counters. Train on representative requests and
+  reconfigure the same build folder with `-DBASALT_PGO=USE` to read its `pgo/` profiles. Keep the source, compiler,
+  paths and other options fixed between stages. Use a fresh build folder when any of them change.
+
+```sh
+cmake -S . -B build-pgo -G Ninja -DBASALT_MODELS=mistral5 -DBASALT_PGO=GENERATE
+cmake --build build-pgo --target basalt-bench
+build-pgo/bin/basalt-bench --model PACK -t conv,struct,prose
+cmake -S . -B build-pgo -DBASALT_PGO=USE
+cmake --build build-pgo --target basalt-bench
+```
+
+- `-DBASALT_BOLT=ON` keeps relocations in `basalt` and adds two targets. Install `llvm-bolt` and its instrumentation
+  runtime. The instrumented engine writes `basalt.fdata` in the build folder at exit. Train it in one session and
+  optimize the same binary before rebuilding. The optimized copy leaves `<build>/bin/basalt` in place.
+
+```sh
+cmake -S . -B build-bolt -G Ninja -DBASALT_MODELS=mistral5 -DBASALT_BOLT=ON
+cmake --build build-bolt --target basalt-bench bolt-instrument
+build-bolt/bin/basalt-bench --engine build-bolt/bin/basalt-instrument --model PACK -t conv,struct,prose
+cmake --build build-bolt --target bolt-optimize
+build-bolt/bin/basalt-bench --engine build-bolt/bin/basalt-bolt --model PACK -t conv,struct,prose
+```
+
+To combine all three, add `-DBASALT_HOST_TUNE=znver5 -DBASALT_BOLT=ON` to the first PGO configure. After the `USE` build,
+run the BOLT steps starting with the `bolt-instrument` build, replacing `build-bolt` with `build-pgo`.
+
 ## Building only some models
 
 `-DBASALT_MODELS=<ids>` is a semicolon list of architecture ids, or `all`, the default, which builds every model, including any added later. A model left out is not compiled at
@@ -120,7 +163,7 @@ model).
 Configure with `-DBUILD_TESTING=ON`, build, and run `ctest --test-dir build`.
 
 - Kernel parity tests need the GPU. `expert_parity` and `pool_test` use a synthetic fixture; `--file experts.bin` checks real blobs.
-- Server tests: `uv sync --group test`, then `.venv/bin/python -m pytest serve/tests -q`.
+- Python tests: `uv sync --group test`, then `.venv/bin/python -m pytest -q` from the repository root. `pytest.ini` names `serve/tests` and `tools`, so the server, tool, converter and migration tests run in one pass. CTest runs drivers that take a native executable as an argument.
 - Tokenizer parity: register `tokenizer_parity` with `-DBASALT_TOKENIZER_DIR=<a pack's tokenizer/ directory>`.
 
 A tail over-read is a read past the last byte a tensor owns, and the driver hands out device memory in slabs, so a plain

@@ -4,9 +4,9 @@ One file holds everything the engine, the server and the vision sidecar load: we
 drafter, 8-bit hyper-connection copies, vision projector, and the GGUF metadata with default sampling. Flags and the expert profile are
 not in it.
 
-- **Layout:** a 64 KiB header (magic `BASALTMF`, version 3, up to 511 named sections with offset, size and SHA-256), then sections aligned
+- **Layout:** a 64 KiB header (magic `BASALTMF`, version 2 for one file and 3 for parts, up to 511 named sections with offset, size and SHA-256), then sections aligned
   to 2 MiB; a pack too large for one file comes in [parts](#packs-in-parts). Authoritative: [model_format.hpp](../include/basalt/core/model_format.hpp).
-- **Versions:** every pack written now is version 3, in one file or in parts; the engine reads version 2 packs (one file) too. Version 1 files convert with
+- **Versions:** a pack of one file is written as version 2, so older engines read it; a pack in parts is version 3 in every file, which an older engine refuses with its version error. Version 1 files convert with
   [tools/migrations/basalt_v1_to_v2.py](../tools/migrations/README.md), without a download. What changed:
   [file format changes](basalt-file-changelog.md).
 
@@ -37,6 +37,11 @@ python3 tools/resplit.py PACK.basalt --in-place --max-part-gb 480       # cut on
 - **Tools.** `verify_pack.py`, `tools/model_file.py` and the server read a pack of parts through part 1 and count it once, with its
   size the parts together. Tools that add a section to a pack (`--into`) or take a pack as input (`--sections-from`, `--splice`)
   read one file: join the parts first with `resplit.py`.
+- **Verification memory.** The standard verifier checks tensor bytes in bounded reads. It takes an optional memory
+  budget with `python3 tools/convert/verify_pack.py PACK.basalt --gguf SOURCE.gguf --max-ram 4G`. The budget limits
+  worker buffers (at least `64M`), with interpreter and metadata overhead additional. On Windows the option also
+  caps the process working set. Packs converted from the special BF16 source format use a separate verifier and
+  require omitting `--max-ram`.
 
 ## Build a pack from a GGUF
 
@@ -46,7 +51,9 @@ python3 tools/convert/convert.py --gguf MODEL-00001-of-0000N.gguf --mmproj MMPRO
 ```
 
 `--help` describes every input. `--compat-bf16` converts GGUF projections stored as BF16 in another type. A pack built this way
-without the official tuned drafter is slower than the official file.
+without the official tuned drafter is slower than the official file. `--mmproj` takes the projector as llama.cpp's converter
+writes it: a model whose encoder reads its matrices as BF16 or F32 (qwen4exp) gets them rewritten on the way into the pack
+(`pack_vision.projector_target_type`), so an F16 projector is not a problem.
 
 Each pack's sections, inputs and converter command are on the page for its model.
 
@@ -92,6 +99,14 @@ The NVFP4 pack: [Hy4-flash packs](model-file/hy4-flash.md#hy4-flash-nvfp4-pack).
 
 [ERNIE-5.5-Flash pack](model-file/ernie55.md).
 
+## Mistral 5 Nano pack
+
+[Mistral 5 Nano pack](model-file/mistral5.md).
+
+## Muse Glimmer 1.5 pack
+
+[Muse Glimmer 1.5 pack](model-file/museglimmer.md).
+
 ## Check the sizes before a long conversion
 
 A conversion of a very large model can run for hours. Run the size check first, so a pack that cannot fit fails in seconds
@@ -106,11 +121,11 @@ python3 tools/convert/convert.py --checkpoint ERGO_DIR --out ERGO.basalt --dry-r
   of `--max-part-gb`. A section larger than one part is refused, and the message names the section, its size and the
   `--max-part-gb` value that would hold it. Every real Ergo conversion runs this pass first.
 - **`--dry-run`** plans without writing the output pack. With `--gguf` (except GGUF files of [Inkling 2](model-file/inkling2.md), a model family) it prints every section's offset
-  and size. With an Ergo `--checkpoint` it runs only the size pass. With any other `--checkpoint` (except DeepSeek-V4.1, below) it runs that converter
+  and size. With an Ergo `--checkpoint` it runs only the size pass. With any other `--checkpoint` (except DeepSeek-V4.1, Mistral 5 and Muse Glimmer 1.5, below) it runs that converter
   in a size pass: the writer records each section's declared size, writes nothing, prints the large sections and refuses one
   larger than a part; a size pass that records no section at all is refused ("no sections recorded"), never reported as a
-  fit. Three cases refuse `--dry-run` with an error and write nothing: an Inkling 2 GGUF; a DeepSeek-V4.1 `--checkpoint`
-  (no dry run exists; the real run refuses an oversized section as it reaches it); and `--sections-from` combined with
+  fit. These cases refuse `--dry-run` with an error and write nothing: an Inkling 2 GGUF; a DeepSeek-V4.1, Mistral 5 or
+  Muse Glimmer 1.5 `--checkpoint` (no dry run exists; the real run refuses an oversized section as it reaches it); and `--sections-from` combined with
   `--checkpoint` (drop `--dry-run` or one of the two).
 - **Every family refuses an oversized section.** The pack writer checks each section's declared size against
   `--max-part-gb` before it reads the first byte of that section, with the same message as the size pass; a section the

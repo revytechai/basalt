@@ -28,7 +28,9 @@ import sys
 import time
 from pathlib import Path
 
-ENGINE_BIN = Path(__file__).resolve().parents[1] / "bin" / "basalt"
+# the build puts it in build/bin; an unpacked release (or a build with BASALT_BIN_DIR=<repo>/bin) has it in bin/
+ENGINE_BIN = next((p for p in (Path(__file__).resolve().parents[1] / d / "basalt" for d in ("bin", "build/bin"))
+                   if p.is_file()), Path(__file__).resolve().parents[1] / "build" / "bin" / "basalt")
 SHUTDOWN_TIMEOUT_S = 60
 
 
@@ -344,7 +346,7 @@ def main() -> int:
     ap.add_argument("--architecture", choices=("qwen4exp", "inkling2", "other"),
                     help="model architecture; selects architecture-specific measurement controls")
     ap.add_argument("--engine-bin", default=str(ENGINE_BIN) if ENGINE_BIN.is_file() else None,
-                    help="the engine binary (default: bin/basalt in the repo)")
+                    help="the engine binary (default: bin/basalt, else build/bin/basalt, in the repo)")
     ap.add_argument("--base")
     ap.add_argument("--out")
     ap.add_argument("--chunks", type=int, default=0, help="the first N chunks (0: all)")

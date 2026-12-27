@@ -62,14 +62,18 @@ bool path_executable(const std::string& path);
 /// This executable's own path, as the OS knows it; empty when the OS does not say.
 std::string module_path();
 
-/// The directory above the one holding this executable, with no trailing separator: the top of the source tree for a
-/// build (`bin/` is under it) and of an unpacked release, where `serve/`, `tools/`, `data/` and `.venv/` are. Empty when
-/// the OS does not name the executable.
+/// The top of the tree that holds `serve/`, `tools/`, `data/` and `.venv/`, with no trailing separator:
+/// `install_root_for(module_path(), <the source tree this was built from>)`.
 std::string install_root();
 
-/// The directory for scratch files, with no trailing separator (the root itself excepted): the system's temp directory
-/// on Windows; elsewhere TMPDIR when it is an absolute path to a writable directory, else /tmp. Never empty; where the
-/// OS cannot name one it says ".".
+/// The directory above the one holding `exe` when it is such a tree (it has a pyproject.toml): an unpacked release, or
+/// a checkout built with its programs in `<source>/bin`. A program in `<build>/bin` has none above it, and gets
+/// `source_root` instead when that is one. Otherwise the directory above, as before. Empty when `exe` has no
+/// directory above its own.
+std::string install_root_for(const std::string& exe, const std::string& source_root);
+
+/// The directory for scratch files, with no trailing separator: the system's temp directory on Windows, $TMPDIR (when
+/// it is an absolute path) or else /tmp on Linux. Never empty; where the OS cannot name one it says ".".
 std::string temp_dir();
 
 /// Reads up to `n` bytes at the absolute offset `off` into `dst`, without moving any file position. Returns the
@@ -160,6 +164,20 @@ bool remove_file(const std::string& path);
 
 /// Sets a file's last write time to now. False when the file cannot be touched.
 bool touch_file(const std::string& path);
+
+/// An exclusive lock several processes take on one path: held from `lock_file` until `unlock_file` (or the end of the
+/// process), by one holder at a time, threads of the same process included. The file is created when missing and
+/// holds no data. A holder that takes it again on the same path waits for itself: callers keep it at one level.
+struct FileLock {
+    intptr_t handle = -1;
+};
+/// Takes the lock on `path`, waiting while another holds it. False when the file cannot be opened or locked.
+bool lock_file(const std::string& path, FileLock& out);
+/// Takes the lock on `path` if nobody holds it. False when another holder has it (or the file cannot be opened):
+/// how a process tells whether the one that took a lock file is still there.
+bool try_lock_file(const std::string& path, FileLock& out);
+/// Lets go of a lock `lock_file` took; a lock not held is left alone.
+void unlock_file(FileLock& lock);
 
 /// The present on the clock `list_files` gives write times on, in seconds.
 int64_t file_time_now();

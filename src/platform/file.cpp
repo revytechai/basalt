@@ -23,8 +23,14 @@
 #include <unordered_set>
 #else
 #include <fcntl.h>    // O_RDONLY, posix_fadvise
+#include <sys/file.h>  // ::flock
 #include <sys/stat.h>  // ::stat
 #include <unistd.h>   // ::open, ::close, ::pread, ::access, ::chdir, ::readlink, fileno
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>  // kern.proc.pathname for module_path
+#include <climits>       // PATH_MAX
+#endif
 #endif
 
 namespace basalt::platform {
@@ -313,6 +319,39 @@ std::filesystem::path fs_path(const std::string& utf8) { return std::filesystem:
 std::string fs_name(const std::filesystem::path& p) { return to_utf8(p.filename().wstring().c_str()); }
 }  // namespace
 
+namespace {
+bool lock_file_with(const std::string& path, FileLock& out, DWORD flags) {
+    const HANDLE h = CreateFileW(to_wide_path(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    OVERLAPPED ov{};
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | flags, 0, MAXDWORD, MAXDWORD, &ov)) {
+        CloseHandle(h);
+        return false;
+    }
+    out.handle = (intptr_t) h;
+    return true;
+}
+}  // namespace
+
+bool lock_file(const std::string& path, FileLock& out) {
+    return lock_file_with(path, out, 0);
+}
+
+bool try_lock_file(const std::string& path, FileLock& out) {
+    return lock_file_with(path, out, LOCKFILE_FAIL_IMMEDIATELY);
+}
+
+void unlock_file(FileLock& lock) {
+    if (lock.handle == -1) return;
+    const HANDLE h = (HANDLE) lock.handle;
+    OVERLAPPED ov{};
+    UnlockFileEx(h, 0, MAXDWORD, MAXDWORD, &ov);
+    CloseHandle(h);
+    lock.handle = -1;
+}
+
 bool make_dirs(const std::string& path) {
     // the new directories take the parent's inherited access list
     std::error_code ec;
@@ -358,23 +397,28 @@ bool path_executable(const std::string& path) {
 }
 
 std::string module_path() {
+#if defined(__FreeBSD__)
+    // FreeBSD mounts no /proc by default; the kernel names the running image through kern.proc.pathname.
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    char exe[PATH_MAX];
+    size_t len = sizeof exe;
+    if (::sysctl(mib, 4, exe, &len, nullptr, 0) != 0 || len <= 1) return std::string();
+    return std::string(exe);
+#else
     char exe[4096];
     const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n <= 0) return std::string();
     exe[n] = 0;
     return std::string(exe);
+#endif
 }
 
 std::string temp_dir() {
-    // TMPDIR when it names a writable directory by an absolute path (POSIX's variable for this), else /tmp, as it was:
-    // a relative one would follow the engine's working directory, a stale one would fail every scratch write.
-    const char* t = std::getenv("TMPDIR");
-    if (t == nullptr || t[0] != '/') return "/tmp";
-    std::string s(t);
-    while (s.size() > 1 && s.back() == '/') s.pop_back();
-    struct stat st{};
-    if (::stat(s.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || ::access(s.c_str(), W_OK | X_OK) != 0) return "/tmp";
-    return s;
+    // $TMPDIR when it names an absolute path, as GetTempPathW follows TMP and TEMP on Windows; else /tmp
+    const char* env = std::getenv("TMPDIR");
+    std::string dir = env != nullptr && env[0] == '/' ? env : "/tmp";
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    return dir;
 }
 
 int64_t pread(int fd, void* dst, size_t n, uint64_t off) {
@@ -455,6 +499,38 @@ namespace {
 std::filesystem::path fs_path(const std::string& utf8) { return std::filesystem::path(utf8); }
 std::string fs_name(const std::filesystem::path& p) { return p.filename().string(); }
 }  // namespace
+
+namespace {
+bool lock_file_with(const std::string& path, FileLock& out, int flags) {
+    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    // flock locks the open file description: a second open in the same process waits like another process does
+    int r;
+    do r = ::flock(fd, LOCK_EX | flags);
+    while (r != 0 && errno == EINTR);
+    if (r != 0) {
+        ::close(fd);
+        return false;
+    }
+    out.handle = fd;
+    return true;
+}
+}  // namespace
+
+bool lock_file(const std::string& path, FileLock& out) {
+    return lock_file_with(path, out, 0);
+}
+
+bool try_lock_file(const std::string& path, FileLock& out) {
+    return lock_file_with(path, out, LOCK_NB);
+}
+
+void unlock_file(FileLock& lock) {
+    if (lock.handle == -1) return;
+    const int fd = (int) lock.handle;
+    ::close(fd);
+    lock.handle = -1;
+}
 
 bool make_dirs(const std::string& path) {
     // each missing directory is made owner-only; existing ones keep their mode
@@ -538,14 +614,26 @@ bool pread_all(int fd, void* dst, uint64_t n, uint64_t off) {
     return true;
 }
 
-std::string install_root() {
-    std::string dir = module_path();
+std::string install_root_for(const std::string& exe, const std::string& source_root) {
+    std::string dir = exe;
     for (int up = 0; up < 2; ++up) {   // the executable's name, then its directory
         const size_t cut = dir.find_last_of("/\\");
         if (cut == std::string::npos || cut == 0) return std::string();
         dir.resize(cut);
     }
-    return dir;
+    // pyproject.toml is at the top of a checkout and of an unpacked release, never in a build directory
+    uint64_t size = 0;
+    const auto holds_tree = [&size](const std::string& d) { return file_size(d + "/pyproject.toml", size); };
+    if (source_root.empty() || holds_tree(dir) || !holds_tree(source_root)) return dir;
+    return source_root;
+}
+
+std::string install_root() {
+#if defined(BASALT_SOURCE_ROOT)
+    return install_root_for(module_path(), BASALT_SOURCE_ROOT);
+#else
+    return install_root_for(module_path(), std::string());
+#endif
 }
 
 }  // namespace basalt::platform

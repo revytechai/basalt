@@ -18,6 +18,7 @@
     python3 tools/convert/convert.py --checkpoint INKLING2_DIR --out MODEL.basalt [--dflash2 DFLASH2_DIR] [--trunk bf16] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERNIE55_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERGO_DIR --out MODEL.basalt [--core-q8] [--warm-format NAME] [--name NAME] [--workers N] [--force]
+    python3 tools/convert/convert.py --checkpoint MISTRAL5_DIR --out MODEL.basalt [--no-vision] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --sections-from BASE.basalt --exl3 DIR --out MODEL.basalt [--dense-q8-0] [--ngram-from-base] \\
         [--name NAME] [--workers N] [--force]
 
@@ -34,10 +35,10 @@ Inputs
   --nvfp4            hy4flash: the release pack from the BF16 GGUF (tools/convert/hy4flash_bf16.py): routed experts rounded
                      to NVFP4, projections to Q8_0 (--dense-q6k: Q6_K where rows are whole blocks), the Engram table to
                      E4M3; needs --hf-dir (its tokenizer files must equal the GGUF's); --dfly FILE adds the drafter
-  --verify PACK      read PACK back against its source --gguf: every section's SHA-256, and every source tensor's
+  --verify PACK      read PACK back against its source --gguf (a mistral5 or museglimmer pack: its release, --checkpoint DIR): every section's SHA-256, and every source tensor's
                      bytes (type, shape and SHA-256) at the place the pack's index and layout name; writes nothing.
                      A pack made with --nvfp4 is checked by repeating its roundings
-  --dspark FILE      deepseek41 only: the DSpark drafter GGUF, stored whole as the dspark/gguf section
+  --dspark FILE|DIR  deepseek41 only: the drafter GGUF or the matching release directory with its mtp.* shards
   --mtp-source DIR   the draft layer's BF16 tensors from `mtp_fetch.py fetch --out DIR`; without it there is no drafter
   --mtp-dense FILE   a tuned `mtp/dense` section (raw bytes, same layout as the source; needs --mtp-source); the packs
                      with a self-distilled MTP layer carry one. Its size is checked and its SHA-256 goes to meta.mtp.
@@ -118,6 +119,19 @@ From an Amazon Ergo checkpoint (no --sections-from; tools/convert/checkpoint_erg
                      warm tier, and the copy pass then refuses to write one. The flag only records the choice: there is
                      no warm tier until the copy pass (the step that reads a finished pack and writes its warm copy
                      beside it) has run, and there is no command for that step yet; basalt(5) also tells how to choose a format.
+
+From Meta's Muse Glimmer 1.5 NVFP4 release (no --sections-from; tools/convert/checkpoint_museglimmer.py)
+  --checkpoint DIR   meta-models/Muse-Glimmer-1.5-30B-NVFP4: every NVFP4 matrix (projections, embedding, head) keeps its
+                     codes and scales as NVFP4_PLANES, an attention layer's q, gate, k and v as one matrix; norms F32;
+                     tokenizer and metadata from the release's files. The text model only (no vision)
+  --drafter DIR      Meta's DFlash 2 drafter for it (meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant) as dflash.*
+                     tensors: its NVFP4 projections as NVFP4_PLANES, the rest BF16, every byte as released. --verify
+                     takes the same --drafter DIR and compares every drafter tensor byte for byte
+  A BF16 checkpoint of the model (meta-models/Muse-Glimmer-1.5-30B or a tune of it; config.json names no quantization)
+  becomes an 8-bit pack: every text matrix rounded to MXFP8 (type 46, scales computed as for Mistral 5), norms BF16.
+  --vision-from DIR  with a BF16 checkpoint: the vision tower taken from the NVFP4 release in DIR, every byte as
+                     released (a BF16 tower is not rounded); without it the pack has no tower. --verify takes the same
+                     --vision-from DIR
 
 From an EXL3 checkpoint (--sections-from with --exl3)
   --exl3 DIR         an ExLlamaV3 EXL3 checkpoint of the model (config.json and the model-NNNNN-of-NNNNN shards). The
@@ -289,10 +303,12 @@ def convert(a) -> None:
     if arch.needs_hf_dir != (hf_dir is not None):
         die(f"{arch.name} packs {'need' if arch.needs_hf_dir else 'take no'} --hf-dir")
     dspark = Path(a.dspark) if getattr(a, "dspark", None) else None
+    draft_dir = dspark is not None and dspark.is_dir()
     if dspark is not None:
         if not arch.dspark_ok:
             die(f"{arch.name} packs take no --dspark drafter")
-        check_dspark(dspark)
+        if not draft_dir:
+            check_dspark(dspark)
     vision = arch.side_sections and not a.no_vision
     if arch.mmproj_only and a.mmproj and not a.no_vision:
         vision = True
@@ -319,6 +335,7 @@ def convert(a) -> None:
         die("--mtp-dense needs --mtp-source")
 
     err = None
+    model = None
     try:
         print("reading the source GGUFs ...", flush=True)
         model = S.SourceModel(paths, frozenset(arch.own_sections) if base is not None else frozenset(),
@@ -356,7 +373,9 @@ def convert(a) -> None:
     except S.ConvertError as e:
         err = str(e)
     if err is not None:
-        # Drop every view of the source files so they are unmapped (and deletable) before the process exits.
+        # Close the source handles so the files are deletable before the process exits.
+        if model is not None:
+            model.close()
         model = dense = experts = mtp = None
         gc.collect()
         die(err)
@@ -367,7 +386,8 @@ def convert(a) -> None:
         if fn is None:
             print("note: pack_vision.py (vision_sections) not found; only vision/mmproj is written")
         else:
-            vision_extra = list(fn(str(mmproj), [str(p) for p in model.paths]))
+            vision_extra = list(fn(str(mmproj), [str(p) for p in model.paths],
+                                   fix_types=getattr(arch, "vision_projector_types", False)))
 
     if out.parent and not out.parent.exists():
         die(f"{out.parent} does not exist")
@@ -379,6 +399,10 @@ def convert(a) -> None:
             print("planning sections:" if dry else "writing sections:", flush=True)
             for p in export_tokenizer(model.paths[0], Path(tmp)):
                 job.file(f"tokenizer/{p.name}", p)
+            draft_sources = []
+            if draft_dir:
+                import checkpoint_deepseek41 as D
+                draft_sources = D.write_dspark(job, dspark, kv, a.name, a.workers, source_record)
             job.chunks("dense", dense.chunks())
             job.bytes("dense.index", dense.index_text())
             if experts is not None:
@@ -473,19 +497,21 @@ def convert(a) -> None:
                 job.hc8()
             written = {e[0] for e in w.entries}
             if vision and base is None:
-                job.file("vision/mmproj", mmproj)
+                if not any(e[0] == "vision/mmproj" for e in vision_extra):
+                    job.file("vision/mmproj", mmproj)
                 for name, data, src, off, size in vision_extra:
-                    if name in written or name == "vision/mmproj":
+                    if name in written:
                         print(f"note: vision section {name} already written, skipped")
                         continue
                     if data is not None:
                         job.bytes(name, data)
                     else:
                         job.file(name, src, off, size)
-            if dspark is not None:
+            if dspark and not draft_dir:
                 job.file("dspark/gguf", dspark)
+                draft_sources.append(source_record(dspark))
 
-            sources = [source_record(p) for p in model.paths + ([mmproj] if vision and base is None else []) + ([dspark] if dspark else [])]
+            sources = [source_record(p) for p in model.paths + ([mmproj] if vision and base is None else [])] + draft_sources
             meta = {
                 "format": "basalt", "version": 2, "name": a.name,
                 "converter": {"tool": "tools/convert/convert.py"},
@@ -503,7 +529,7 @@ def convert(a) -> None:
                                                             if mtp.tuned else {"tuning": None})},
                 "vision": base_meta.get("vision") if base is not None else None if not vision else {"mmproj": "vision/mmproj", "mmproj_bytes": mmproj.stat().st_size,
                                                     "extra": [v[0] for v in vision_extra]},
-                **({"dspark": dspark_record(dspark)} if dspark else {}),
+                **({"dspark": dspark_record(dict(job.rows)["dspark/gguf"])} if dspark else {}),
                 **({"dspark": base_meta["dspark"]} if base is not None and "dspark" in base_meta else {}),
                 **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
                 **({"dflash2": base_meta["dflash2"]} if base is not None and "dflash2" in base_meta else {}),
@@ -541,6 +567,8 @@ def convert(a) -> None:
             except OSError:
                 pass
             partial.unlink(missing_ok=True)
+        if model is not None:
+            model.close()
     if err is not None:
         model = dense = experts = mtp = job = None
         gc.collect()
@@ -635,7 +663,18 @@ def _ergo_builder():
 PLAIN_MOE_BUILDERS = {"ernie5_5_moe": _ernie55_builder, "ergo": _ergo_builder}
 
 
-def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this change and unchanged by it; the staged scan dates it by the new lines inside
+def build_plain_moe(a, ap, model_type) -> None:
+    """Build the checkpoint of a PLAIN_MOE_BUILDERS type; ergo plans its two large sections itself, the others run under build_or_plan."""
+    if a.drafter or a.head:
+        ap.error("--drafter and --head go with a qwen35 checkpoint")
+    builder = PLAIN_MOE_BUILDERS[model_type]()
+    if model_type == "ergo":      # ergo's own up-front size pass (it plans its two large sections)
+        builder.build(a, Job, fingerprint, die)
+    else:
+        build_or_plan(lambda sp: builder.build(a, Job, fingerprint, die, size_pass=sp), a, die)
+
+
+def main():
     # #lizard forgives -- upstream jesdga95/basalt main(), over the length limit before this change
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sections-from", metavar="PACK.basalt",
@@ -646,7 +685,7 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
     ap.add_argument("--mmproj", help="vision projector GGUF (required unless --no-vision)")
     ap.add_argument("--hf-dir", metavar="DIR", help="hy_v4_flash: the tencent/Hy4-flash directory (LICENSE, config.json)")
     ap.add_argument("--verify", metavar="PACK.basalt", help="read PACK back against its source --gguf and report; writes nothing")
-    ap.add_argument("--dspark", metavar="FILE", help="deepseek41: the DSpark drafter GGUF, stored whole as dspark/gguf")
+    ap.add_argument("--dspark", metavar="FILE|DIR", help="deepseek41: DSpark GGUF or (with --gguf) the matching release directory")
     ap.add_argument("--dfly", metavar="FILE", help="hy4flash: the DFly2 drafter's safetensors (model.dfly_layers.*), stored whole as dfly")
     ap.add_argument("--experts-mxfp8", metavar="LAYERS",
                     help="the layers (e.g. 0,5,10-12) whose routed experts are MXFP8, rounded once from BF16: with a gemma4 "
@@ -669,6 +708,8 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
     ap.add_argument("--compat-bf16", action="store_true",
                     help="convert small projections stored in another form to BF16 (rounds)")
     ap.add_argument("--no-vision", action="store_true")
+    ap.add_argument("--no-checkpoint-mtp", action="store_true",
+                    help="omit the embedded draft layer from a standalone Qwen4 MoE checkpoint")
     ap.add_argument("--expert-stats", metavar="STATS.npz",
                     help="round each routed expert to NVFP4 against its inputs' statistics (tools/convert/"
                          "qwen4_expert_stats.py; see checkpoint.expert_stats): mean squares weigh each column's error, "
@@ -738,6 +779,8 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
                     "--checkpoint: Google's assistant drafter added as assistant.* tensors; with --into a qwen4exp pack: "
                     "a DFlash 2 block drafter as the dflash2 section (its projections rounded to Q8_0); with --splice PACK and --out: "
                          "that section in place of PACK's")
+    ap.add_argument("--vision-from", metavar="DIR", help="with a BF16 Muse Glimmer --checkpoint: the NVFP4 release whose "
+                    "vision tower the 8-bit pack carries, byte for byte")
     ap.add_argument("--dmtp", metavar="DIR", help="with --into a qwen4exp pack: the DMTP block drafter (a DFlash2DraftModel over hyper-connections with the T1 conditioner: model.safetensors and config.json) stored whole as dmtp; the pack's model must be one a published draft exists for")
     ap.add_argument("--dflash2", metavar="DIR", help="with an inkling2 --checkpoint: a DFlash 2 block drafter "
                     "(DFlash2DraftModel safetensors and config.json) embedded as dflash2.* tensors in place of dspark.*")
@@ -756,6 +799,10 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
                          "with an ergo --checkpoint: the size pass alone (the large sections against --max-part-gb), "
                          "in seconds, which every real ergo conversion also runs first")
     a = ap.parse_args()
+    if a.vision_from and not Path(a.vision_from).is_dir():
+        ap.error(f"missing input: {a.vision_from}")
+    if a.vision_from and not (a.checkpoint and checkpoint_model_type(Path(a.checkpoint)) == "muse_glimmer"):
+        ap.error("--vision-from DIR goes with a BF16 Muse Glimmer --checkpoint")
     if a.warm_format is not None:   # before any branch: only a checkpoint whose loader reads the key takes it
         model_type, given = WF.warm_format_input(a.checkpoint, a.sections_from, checkpoint_model_type)
         WF.check_warm_format_target(a, ap, model_type, given)
@@ -765,6 +812,12 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
     a.part_limit_bytes = int(a.max_part_gb * 1e9)   # the one byte limit: the writer, the cut and the ergo size pass
     _PART_CUT = (a.out, a.part_limit_bytes) if a.out and not (a.into or a.dry_run or a.verify) else None
     ModelWriter.section_limit = a.part_limit_bytes
+    if a.no_checkpoint_mtp:
+        if not a.checkpoint or a.sections_from or a.requant_dense_q6k or a.drafter or a.dflash2 or a.splice or a.into:
+            ap.error("--no-checkpoint-mtp needs a standalone Qwen4 MoE --checkpoint")
+        model_type = checkpoint_model_type(Path(a.checkpoint))
+        if model_type not in Q4.TEXT_TYPES or model_type in Q4.DENSE_TYPES:
+            ap.error("--no-checkpoint-mtp needs a Qwen4 MoE checkpoint")
     if a.ngram_from_base and not a.exl3:
         ap.error("--ngram-from-base needs --exl3")
     if a.exl3 and (a.verify or a.dspark or a.dfly or a.dmtp or a.into or a.undo_dir or a.roll_back or a.requant_dense_q6k
@@ -846,6 +899,21 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
         ap.error("--dfly takes --into and --undo-dir, or --nvfp4")
     if a.dense_q6k and not a.nvfp4:
         ap.error("--dense-q6k needs --nvfp4")
+    if a.verify and a.checkpoint and not a.gguf:   # a pack built from Mistral's or Meta's release: repeat its conversion
+        glimmer = checkpoint_model_type(Path(a.checkpoint)) == "muse_glimmer"
+        if a.out or a.sections_from or a.dspark or a.dflash2 or (a.drafter and not glimmer):
+            ap.error("--verify with --checkpoint takes nothing else but --workers (and --drafter and --vision-from for a Muse "
+                     "Glimmer pack)")
+        try:
+            if glimmer:
+                import verify_museglimmer
+                ok = verify_museglimmer.verify(a.verify, a.checkpoint, a.drafter, a.vision_from)
+            else:
+                import verify_mistral5
+                ok = verify_mistral5.verify(a.verify, a.checkpoint, a.workers)
+        except S.ConvertError as e:
+            die(str(e))
+        sys.exit(0 if ok else 1)
     if a.verify:
         if not a.gguf or a.out or a.sections_from or a.checkpoint or a.dspark or a.dflash2:
             ap.error("--verify takes --gguf and nothing else")
@@ -907,7 +975,7 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
             ap.error("--checkpoint without --sections-from takes only --out, --name, --drafter, --dflash2, --head, "
                      "--experts-mxfp8, --mlp-nvfp4, --core-q8 (ergo only), --warm-format (%s only), --workers, --dry-run and --force (an ergo checkpoint's "
                      "--dry-run is its own size pass; a Qwen4 checkpoint also "
-                     "--dense-q8-0, --ple-q, --head-i8, --expert-stats and the --dense-i8 options)" % ", ".join(WF.WARM_FORMAT_READERS))
+                     "--dense-q8-0, --ple-q, --head-i8, --expert-stats, --no-checkpoint-mtp and the --dense-i8 options)" % ", ".join(WF.WARM_FORMAT_READERS))
         if a.head_i8 and not qwen4:
             ap.error("--head-i8 goes with a Qwen4 --checkpoint")
         if a.drafter and not Path(a.drafter).is_dir():
@@ -926,6 +994,13 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
             import checkpoint_gemma4 as G
             build_or_plan(lambda sp: G.build(a, Job, fingerprint, die, size_pass=sp), a, die)
             return
+        if checkpoint_model_type(Path(a.checkpoint)) == "muse_glimmer":
+            if a.head or a.dflash2 or a.dry_run:
+                ap.error("a Muse Glimmer --checkpoint takes only --out, --drafter, --vision-from, --name, --workers and --force "
+                         "(no --dry-run: the real run refuses an oversized section as it reaches it)")
+            import checkpoint_museglimmer as MG
+            MG.build(a, Job, fingerprint, die)
+            return
         if checkpoint_model_type(Path(a.checkpoint)) == "inkling2_loop":
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint; Inkling 2 uses --dflash2 or its built-in drafter")
@@ -936,14 +1011,17 @@ def main():  # NOSONAR -- upstream main(): cognitive complexity 193 before this 
             ap.error("--dflash2 goes with an inkling2 checkpoint; use --drafter for qwen35")
         if a.trunk:
             ap.error("--trunk goes with an inkling2 checkpoint")
-        if checkpoint_model_type(Path(a.checkpoint)) in PLAIN_MOE_BUILDERS:
+        if (Path(a.checkpoint) / "params.json").is_file() and (Path(a.checkpoint) / "tekken.json").is_file():
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint")
-            builder = PLAIN_MOE_BUILDERS[checkpoint_model_type(Path(a.checkpoint))]()
-            if model_type == EG.ARCH:      # ergo's own up-front size pass (it plans its two large sections)
-                builder.build(a, Job, fingerprint, die)
-            else:
-                build_or_plan(lambda sp: builder.build(a, Job, fingerprint, die, size_pass=sp), a, die)
+            if a.dry_run:
+                ap.error("--dry-run is not supported for a Mistral 5 --checkpoint (the real run refuses an oversized "
+                         "section as it reaches it)")
+            import checkpoint_mistral5 as M5
+            M5.build(a, Job, fingerprint, die)
+            return
+        if checkpoint_model_type(Path(a.checkpoint)) in PLAIN_MOE_BUILDERS:
+            build_plain_moe(a, ap, model_type)
             return
         if qwen4:
             if a.head:

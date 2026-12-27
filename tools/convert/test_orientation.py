@@ -1,5 +1,5 @@
 """Every checkpoint tensor the converter reads is taken in the orientation its model's transformers loader declares
-(Track 2823: Ergo's shared-expert matrices are stored [in, out], and being square in the real model, no shape check
+(Ergo's shared-expert matrices are stored [in, out], and being square in the real model, no shape check
 caught the converter copying them as [out, in]).  Runs under pytest and unittest alike."""
 
 import pathlib

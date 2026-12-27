@@ -57,7 +57,8 @@ private:
     std::vector<int64_t> remote_entries_;   // the entries of the running launch with kind kExpertKindPeer, in order
 };
 
-/// Serves local over ch until the main side sends kClose (true) or the link fails (false, err says why).
-bool serve_expert_peer(link::Channel& ch, ExpertPeer& local, int64_t n_embd, std::string& err);
+/// Serves local over ch until the main side sends kClose (true) or the link fails (false, err says why). `launched` says whether a launch
+/// came, a refused one included.
+bool serve_expert_peer(link::Channel& ch, ExpertPeer& local, int64_t n_embd, std::string& err, bool* launched = nullptr);
 
 }  // namespace basalt::core

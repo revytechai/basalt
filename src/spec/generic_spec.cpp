@@ -1,4 +1,4 @@
-// src/spec/generic_spec.cpp - generic speculative decoding (2823), the same for every model. See generic_spec.hpp.
+// src/spec/generic_spec.cpp - generic speculative decoding, the same for every model. See generic_spec.hpp.
 #include "spec/generic_spec.hpp"
 
 #include <functional>

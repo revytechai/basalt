@@ -37,6 +37,29 @@ extern "C" { extern char** environ; }
 
 namespace basalt::platform {
 
+std::string python_interpreter_for(const std::string& root, const std::string& build_venv) {
+#if defined(_WIN32)
+    const char* const python = "/Scripts/python.exe";
+    const char* const fallback = "python";
+#else
+    const char* const python = "/bin/python";
+    const char* const fallback = "python3";
+#endif
+    // a tree that ships its own environment (a release after `uv sync`, the Docker image) keeps it first
+    for (const std::string& venv : {root.empty() ? std::string() : root + "/.venv", build_venv}) {
+        if (!venv.empty() && path_executable(venv + python)) return venv + python;
+    }
+    return fallback;
+}
+
+std::string python_interpreter(const std::string& root) {
+#if defined(BASALT_BUILD_VENV)
+    return python_interpreter_for(root, BASALT_BUILD_VENV);
+#else
+    return python_interpreter_for(root, std::string());
+#endif
+}
+
 /* #lizard forgives -- upstream jesdga95/basalt function, kept as upstream wrote it */
 std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr) {
     if (argv.empty()) return std::nullopt;
@@ -164,11 +187,6 @@ int64_t process_id() { return (int64_t) GetCurrentProcessId(); }
 
 std::string host_os_name() { return "Windows"; }
 
-std::string python_interpreter(const std::string& root) {
-    const std::string venv = root + "/.venv/Scripts/python.exe";
-    return path_executable(venv) ? venv : "python";
-}
-
 void prefer_oom_victim() {}
 
 bool keep_full_speed() {
@@ -179,7 +197,52 @@ bool keep_full_speed() {
     return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s) != 0;
 }
 
+bool leave_background_priority() {
+    HANDLE self = GetCurrentProcess();
+    bool raised = false;
+    const DWORD cls = GetPriorityClass(self);
+    if (cls == IDLE_PRIORITY_CLASS) return false;   // asked for (start /low): no task default gives it
+    if (cls == BELOW_NORMAL_PRIORITY_CLASS && SetPriorityClass(self, NORMAL_PRIORITY_CLASS)) raised = true;
+    MEMORY_PRIORITY_INFORMATION mp{};
+    if (GetProcessInformation(self, ProcessMemoryPriority, &mp, sizeof mp) && mp.MemoryPriority < MEMORY_PRIORITY_NORMAL) {
+        mp.MemoryPriority = MEMORY_PRIORITY_NORMAL;
+        if (SetProcessInformation(self, ProcessMemoryPriority, &mp, sizeof mp)) raised = true;
+    }
+    return raised;
+}
+
 bool gpu_memory_pages() { return true; }
+
+bool StayAwake::supported() noexcept { return true; }
+
+StayAwake StayAwake::acquire(const char* reason) {
+    std::wstring wreason = to_wide(reason != nullptr && reason[0] != '\0' ? reason : "Basalt serving");
+    REASON_CONTEXT ctx{};
+    ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
+    ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+    ctx.Reason.SimpleReasonString = wreason.data();
+    const HANDLE h = PowerCreateRequest(&ctx);
+    if (h == nullptr || h == INVALID_HANDLE_VALUE) return StayAwake{};
+    if (!PowerSetRequest(h, PowerRequestSystemRequired)) {
+        CloseHandle(h);
+        return StayAwake{};
+    }
+    if (!PowerSetRequest(h, PowerRequestDisplayRequired)) {
+        (void) PowerClearRequest(h, PowerRequestSystemRequired);
+        CloseHandle(h);
+        return StayAwake{};
+    }
+    return StayAwake(static_cast<void*>(h));
+}
+
+void StayAwake::release() noexcept {
+    if (handle_ == nullptr) return;
+    const HANDLE h = static_cast<HANDLE>(handle_);
+    handle_ = nullptr;
+    (void) PowerClearRequest(h, PowerRequestDisplayRequired);
+    (void) PowerClearRequest(h, PowerRequestSystemRequired);
+    CloseHandle(h);
+}
 
 bool stderr_is_terminal() {
     if (!_isatty(_fileno(stderr))) return false;
@@ -212,6 +275,9 @@ ProcessMemory process_memory() {
         m.commit_mib = pmc.PrivateUsage > pmc.WorkingSetSize ? (pmc.PrivateUsage - pmc.WorkingSetSize) >> 20 : 0;
         m.footprint_mib = pmc.PrivateUsage >> 20;
     }
+    PERFORMANCE_INFORMATION pi{};
+    pi.cb = sizeof pi;
+    if (K32GetPerformanceInfo(&pi, sizeof pi)) m.file_cache_mib = (unsigned long long) pi.SystemCache * pi.PageSize >> 20;
     return m;
 }
 
@@ -231,16 +297,19 @@ int64_t process_id() { return (int64_t) getpid(); }
 
 std::string host_os_name() { return "FreeBSD"; }
 
-std::string python_interpreter(const std::string& root) {
-    const std::string venv = root + "/.venv/bin/python";
-    return path_executable(venv) ? venv : "python3";
-}
-
 void prefer_oom_victim() {}   // no per-process OOM score to raise (procctl PROC_SPROTECT only protects)
 
 bool keep_full_speed() { return true; }
+bool leave_background_priority() { return false; }   // a nice value is the user's to choose here, as on Linux
 
 bool gpu_memory_pages() { return false; }
+
+// no host wake request to hold here, as on Linux
+bool StayAwake::supported() noexcept { return false; }
+
+StayAwake StayAwake::acquire(const char*) { return StayAwake{}; }
+
+void StayAwake::release() noexcept { handle_ = nullptr; }
 
 bool stderr_is_terminal() { return isatty(STDERR_FILENO) != 0; }
 
@@ -299,19 +368,21 @@ std::string host_os_name() {
     return rel.find("microsoft") != std::string::npos || rel.find("wsl") != std::string::npos ? "WSL2" : "Linux";
 }
 
-std::string python_interpreter(const std::string& root) {
-    const std::string venv = root + "/.venv/bin/python";
-    return path_executable(venv) ? venv : "python3";
-}
-
 void prefer_oom_victim() {
     if (std::FILE* f = std::fopen("/proc/self/oom_score_adj", "w")) { std::fputs("1000", f); std::fclose(f); }
 }
 
 bool keep_full_speed() { return true; }   // the scheduler does not slow a process for its window's state
+bool leave_background_priority() { return false; }   // a nice value is the user's to choose here
 
 // WSL2 reaches the GPU through the Windows driver, which pages
 bool gpu_memory_pages() { return host_os_name() == "WSL2"; }
+
+bool StayAwake::supported() noexcept { return false; }
+
+StayAwake StayAwake::acquire(const char*) { return StayAwake{}; }
+
+void StayAwake::release() noexcept { handle_ = nullptr; }
 
 bool stderr_is_terminal() { return isatty(STDERR_FILENO) != 0; }
 

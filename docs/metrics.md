@@ -35,6 +35,15 @@ its context running out. A KV refusal ends a request with `error` and counts in 
 GPU memory: `basalt_gpu_memory_used_bytes{gpu,name}` and `basalt_gpu_memory_total_bytes{gpu,name}` per card,
 sampled once a second.
 
+Expert RAM:
+
+| Metric | Type | What it is |
+| --- | --- | --- |
+| `basalt_resident_budget_requested_bytes` | gauge | Expert RAM budget requested at startup in bytes. Reported only when `--resident-budget-gib` was set explicitly. |
+| `basalt_ram_experts_bytes` | gauge | Observed expert RAM in bytes rounded down to whole MiB. Includes pageable memory when present. Reported when the engine supplies a value, including zero. |
+
+In a replica pool, both gauges sum the values reported by the replicas. Pageable bytes can overlap across replicas.
+
 ## High-water marks
 
 These gauges hold the most each figure has been since the server started. They read without any Prometheus history, so
@@ -102,8 +111,8 @@ rate(basalt_preemptions_total[5m]) * 60
 
 How to read them:
 
-- Peak running at the slots, queue p95 growing, no KV refusals: the slots are the limit. More slots (`--batch`) serve
-  more at once if the KV fill leaves room.
+- Peak running at the slots, queue p95 growing, no KV refusals: the slots are the limit. More slots
+  (`--max-running`) serve more at once if the KV fill leaves room.
 - KV refusals, preemptions or a KV fill near 1 at the peaks: the KV cache is the limit. A shorter context, fewer slots or
   more VRAM for the KV (fewer experts on the card) moves it.
 - Neither: the server has headroom; a longer context or more slots fit the same traffic.

@@ -1,4 +1,4 @@
-// src/spec/generic_spec_test.cpp - generic speculative decoding (2823): drafter selection (auto, off, named, no
+// src/spec/generic_spec_test.cpp - generic speculative decoding: drafter selection (auto, off, named, no
 // compatible drafter), greedy and sampling-correct acceptance, the expert union of a verify window, KV rollback,
 // the result columns and the DSpark config reader.
 #include "spec/generic_spec.hpp"

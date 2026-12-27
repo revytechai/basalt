@@ -1,4 +1,4 @@
-# cmake/ergo.cmake - Amazon Ergo (2823): the CPU-only pieces of the ergo architecture, built in the host-only build too, and
+# cmake/ergo.cmake - Amazon Ergo: the CPU-only pieces of the ergo architecture, built in the host-only build too, and
 # (BASALT_CUDA) the CUDA kernels of kernels/ops.cu with the GPU test that holds them to the CPU reference.  The model
 # adapter joins BASALT_BUILTIN_MODELS once it exists.
 if(BUILD_TESTING)

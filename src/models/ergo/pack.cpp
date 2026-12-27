@@ -1,4 +1,4 @@
-// src/models/ergo/pack.cpp - Amazon Ergo (2823): see pack.hpp.
+// src/models/ergo/pack.cpp - Amazon Ergo: see pack.hpp.
 #include "models/ergo/pack.hpp"
 
 #include <algorithm>

@@ -5,15 +5,32 @@
 #include "basalt/platform/socket.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
 
 using namespace basalt::core::link;
+
+// The largest single request to the heap, for the test that a frame's announced length is not one. BASALT_LINK_TEST_OWN_HEAP turns the
+// count off where the build brings its own operator new (the thread sanitizer).
+static std::atomic<size_t> g_largest{0}, g_refuse_from{SIZE_MAX};   // requests of g_refuse_from bytes and more fail
+#if !defined(BASALT_LINK_TEST_OWN_HEAP)
+void* operator new(size_t n) {
+    if (n >= g_refuse_from) throw std::bad_alloc();
+    for (size_t seen = g_largest.load(); n > seen && !g_largest.compare_exchange_weak(seen, n);) {}
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+#endif
 
 namespace {
 int failures = 0;
@@ -198,6 +215,17 @@ void suite_partial(const char* name, const MakePair& make) {
         a->write_all(body.data() + 10, 90, 1000);
         check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": the channel is broken after that, recv refused");
     }
+    {   // silence between frames may last the channel's timeout, silence inside a frame only the shorter one
+        for (const size_t sent : {(size_t) 0, (size_t) 10}) {
+            auto [a, b] = make();
+            Channel cb(std::move(b), 2, 800, 100);
+            if (sent != 0) raw_frame(*a, kMagic, 1, 0, pattern(100, 1), sent);
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool out = fails_with(Fail::timeout, [&] { cb.recv(); });
+            const long ms = ms_since(t0);
+            check(out && (sent == 0 ? ms >= 700 : ms < 600), n + (sent == 0 ? ": between frames recv waits its whole timeout" : ": part way through a frame it waits less"));
+        }
+    }
     {   // the sender's last frame, then it closes: recv returns the frame, then reports the other node gone
         auto [a, b] = make();
         Channel ca(std::move(a), 2, 1000), cb(std::move(b), 2, 1000);
@@ -211,9 +239,114 @@ void suite_partial(const char* name, const MakePair& make) {
         check(fails_with(Fail::peer_gone, [&] { cb.recv(); }), n + ": the next recv is peer_gone");
     }
 }
+
+// What the other side can make this one keep: no more unread frames than the window, no more memory than the bytes that came, no more credits than were spent.
+void suite_limits(const char* name, const MakePair& make) {
+    const std::string n = name;
+    const auto p = pattern(16, 1);
+    {   // this side waits for a credit that never comes, and the other keeps sending: the frame past the window is refused, not queued
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        cb.send(1, p.data(), p.size());
+        cb.send(1, p.data(), p.size());
+        for (uint64_t seq = 0; seq < 2; ++seq) raw_frame(*a, kMagic, 1, seq, p, 16);
+        raw_frame(*a, kMagic, 1, 2, p, 16);
+        const auto t0 = std::chrono::steady_clock::now();
+        check(fails_with(Fail::protocol, [&] { cb.send(1, p.data(), p.size()); }), n + ": a third unread frame on a window of 2 is a protocol error");
+        check(ms_since(t0) < 1000, n + ": and is seen at once, not at the timeout");
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": after it the channel stays refused");
+    }
+    {   // a full window is not past it, and a frame taken makes room for one more
+        auto [a, b] = make();
+        Channel ca(std::move(a), 2, 2000), cb(std::move(b), 2, 2000);
+        bool ok = true;
+        try {
+            for (int round = 0; round < 50; ++round) {
+                for (Channel* c : {&ca, &cb}) for (int i = 0; i < 2; ++i) c->send(1, p.data(), p.size());
+                for (Channel* c : {&cb, &ca}) for (int i = 0; i < 2; ++i) ok &= c->recv().payload == p;
+            }
+        } catch (const LinkError&) { ok = false; }
+        check(ok, n + ": both sides may fill the whole window, again and again");
+    }
+    {   // a frame announced as 256 MiB of which 10 bytes come
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        Header h;
+        h.kind = 1;
+        h.len = kMaxPayload;
+        uint8_t head[kHeaderBytes];
+        encode_header(h, head);
+        a->write_all(head, kHeaderBytes, 1000);
+        a->write_all(p.data(), 10, 1000);
+        a->close();
+        g_largest = 0;
+        check(fails_with(Fail::peer_gone, [&] { cb.recv(); }), n + ": a frame cut after 10 of 256 MiB is 'the other node is gone'");
+        check(g_largest < (4u << 20), n + ": and its announced length was never allocated: " + std::to_string(g_largest.load()) + " bytes at most");
+    }
+#if !defined(BASALT_LINK_TEST_OWN_HEAP)
+    {   // no memory part way through a frame: the rest of it is still on the stream, so the next read must not start there
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        const auto big = pattern(4u << 20, 3);
+        std::thread sender([&, s = a.get()] { try { raw_frame(*s, kMagic, 1, 0, big, big.size()); } catch (const LinkError&) {} });
+        g_refuse_from = 2u << 20;
+        const bool refused = fails_with(Fail::protocol, [&] { cb.recv(); });
+        g_refuse_from = SIZE_MAX;
+        check(refused, n + ": no memory for a payload is reported as the link's own error");
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": and the channel stays refused, out of step as it is");
+        cb.close();
+        sender.join();
+    }
+#endif
+    {   // credits for frames that were never sent
+        auto [a, b] = make();
+        Channel cb(std::move(b), 2, 2000);
+        cb.send(1, p.data(), p.size());
+        raw_frame(*a, kMagic, kCreditKind, 1, {}, 0);
+        raw_frame(*a, kMagic, kCreditKind, 1, {}, 0);
+        check(fails_with(Fail::protocol, [&] { cb.recv(); }) && cb.credits() <= 2, n + ": more credits back than frames sent is a protocol error");
+    }
+}
+
+// Forty connections that nobody has accepted yet all wait in the listener's queue: counted by taking them without waiting, so one that the system
+// left out and would let in later does not count.
+void burst_waits() {
+    TcpListener l("127.0.0.1", 0);
+    std::vector<std::unique_ptr<ByteStream>> callers, taken;
+    try {
+        for (int i = 0; i < 40; ++i) callers.push_back(tcp_connect("127.0.0.1", l.port(), 2000));
+    } catch (const LinkError&) {}   // a full queue may show here already
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    try {
+        while (taken.size() < 40) taken.push_back(l.accept(0));
+    } catch (const LinkError&) {}
+    check(callers.size() == 40 && taken.size() == 40,
+          "tcp: of 40 connections at once " + std::to_string(callers.size()) + " connect and " + std::to_string(taken.size()) + " wait to be accepted");
+}
+
+// Without being told otherwise a listener takes loopback addresses only, judged by the address it would listen on, not by the text.
+void loopback_only() {
+    enum Result { listens, not_loopback, other };   // other: no such address on this machine, or no IPv6
+    const auto result = [](const char* host, bool allow_network) {
+        try { TcpListener l(host, 0, allow_network); return listens; }
+        catch (const NotLoopback&) { return not_loopback; }
+        catch (const std::exception&) { return other; }
+    };
+    check(result("127.0.0.1", false) == listens, "tcp: 127.0.0.1 is loopback");
+    check(result("localhost", false) == listens, "tcp: localhost is judged by what it resolves to");
+    for (const char* host : {"127.1.2.3", "::1"}) check(result(host, false) != not_loopback, "tcp: '" + std::string(host) + "' is loopback");
+    check(result("", false) != listens && result("", true) != listens, "tcp: an empty host is refused, never read as every address");
+    for (const char* host : {"0.0.0.0", "::", "0", "::ffff:127.0.0.1", "128.0.0.1", "192.0.2.1", "::2"})
+        check(result(host, false) == not_loopback, "tcp: '" + std::string(host) + "' is refused");
+    check(result("0.0.0.0", true) == listens, "tcp: 0.0.0.0 is taken when the network is allowed");
+}
 }  // namespace
 
 int main() {
+    if constexpr (basalt::platform::kTcpLinkBuilt) {
+        loopback_only();
+        burst_waits();
+    }
     header_codec();
     const MakePair fake = [] { return fake_pair(64 << 10); };
     const MakePair tcp = [] {
@@ -228,6 +361,7 @@ int main() {
         suite_frames(name, make);
         suite_errors(name, make);
         suite_partial(name, make);
+        suite_limits(name, make);
         suite_latency(name, make);
     }
     std::printf("expert_link: %s\n", failures ? "FAILED" : "all ok");

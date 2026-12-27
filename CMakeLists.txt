@@ -18,7 +18,7 @@ set(_basalt_languages C CXX)
 if(BASALT_CUDA)
   list(APPEND _basalt_languages CUDA)
 endif()
-project(basalt VERSION 0.7.3 LANGUAGES ${_basalt_languages})
+project(basalt VERSION 0.11.0 LANGUAGES ${_basalt_languages})
 list(REMOVE_ITEM CMAKE_PROJECT_TOP_LEVEL_INCLUDES "${CMAKE_CURRENT_LIST_DIR}/cmake/default_build_type.cmake")
 if("${CMAKE_PROJECT_TOP_LEVEL_INCLUDES}" STREQUAL "")
   unset(CMAKE_PROJECT_TOP_LEVEL_INCLUDES)
@@ -65,19 +65,8 @@ if(BUILD_TESTING)
   enable_testing()
 endif()
 
-# Every test is registered through one of these so it carries a label: `cpu` tests run with no GPU or driver present,
-# `gpu` tests need a device. `ctest -L cpu` is what the hosted CI runs.
-function(_basalt_labelled_test label)
-  add_test(${ARGN})
-  cmake_parse_arguments(_t "" "NAME" "" ${ARGN})
-  set_property(TEST ${_t_NAME} APPEND PROPERTY LABELS ${label})
-endfunction()
-function(basalt_cpu_test)
-  _basalt_labelled_test(cpu ${ARGN})
-endfunction()
-function(basalt_gpu_test)
-  _basalt_labelled_test(gpu ${ARGN})
-endfunction()
+# basalt_cpu_test and basalt_gpu_test, which every test is registered through (cmake/tests.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/tests.cmake)
 
 if(BASALT_CUDA)
 # the toolkit libraries (cudart, cuBLAS) come from the CUDA compiler's own toolkit: without a root, FindCUDAToolkit can take
@@ -122,10 +111,37 @@ if(WIN32)
   endif()
 endif()
 
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/cuda_host_flags.cmake)
 endif()
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/host_tuning.cmake)
 
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
+# A build writes into its build directory and never into the source tree: a copy of the checkout is built host-only,
+# with the shipped-executable rule run on a probe, and its listing compared before and after (CPU only, both builds).
+if(BUILD_TESTING)
+  basalt_cpu_test(NAME source_tree_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source_tree_test
+            -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER} -DC=${CMAKE_C_COMPILER}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/source_tree_test.cmake)
+  set_tests_properties(source_tree_test PROPERTIES TIMEOUT 1800 SKIP_REGULAR_EXPRESSION "source_tree_test: skipped")
+  # a test that exits 77 is skipped, not failed, whichever helper registered it (CPU only, both builds)
+  basalt_cpu_test(NAME skip_code_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/skip_code_test
+            -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/skip_code_test.cmake)
+  set_tests_properties(skip_code_test PROPERTIES TIMEOUT 300)
+  # the GPU tests that take most of the device's memory hold one lock, and batch_graph_memory_test runs alone (CPU only)
+  basalt_cpu_test(NAME gpu_memory_lock_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_memory_lock_test
+            -DGENERATOR=${CMAKE_GENERATOR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/gpu_memory_lock_test.cmake)
+  set_tests_properties(gpu_memory_lock_test PROPERTIES TIMEOUT 300)
+  # whether a GPU test written for a discrete card runs, from the device's cudaDevAttrIntegrated (CPU only, both builds)
+  add_executable(discrete_only_test tests/core/discrete_only_test.cpp)
+  target_link_libraries(discrete_only_test PRIVATE warnings)
+  basalt_cpu_test(NAME discrete_only_test COMMAND discrete_only_test)
+  set_tests_properties(discrete_only_test PROPERTIES TIMEOUT 30)
+endif()
 # the remote expert peer's link (framing, credits, fake and TCP), CPU only: in both builds
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/ergo.cmake)
@@ -153,12 +169,12 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/flag_table.cmake)
 # The application manifest, for every program that names a file path in its command line. Windows decodes argv and
 # the CRT's narrow opens in the machine's ANSI code page unless the image says otherwise, so the same pack path
 # opens at one call site and fails at another. The manifest says the process code page is UTF-8 and that long paths
-# are in use; `link.exe` merges the file into the RT_MANIFEST resource it already writes, so there is no mt.exe step
-# and no external .manifest beside the exe. Nothing changes on Linux, where a path is bytes.
+# are in use; it is listed as a source, so CMake hands it to its own manifest step, which embeds it in the
+# RT_MANIFEST resource. Nothing changes on Linux, where a path is bytes.
 set(_basalt_manifest ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/basalt.exe.manifest)
 function(basalt_embed_manifest target)
   if(MSVC)
-    target_link_options(${target} PRIVATE "/MANIFEST:EMBED" "/MANIFESTINPUT:${_basalt_manifest}")
+    target_sources(${target} PRIVATE ${_basalt_manifest})
     # a manifest edit has to relink the program, and the link command is the only thing that reads the file
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${_basalt_manifest})
   endif()
@@ -174,19 +190,23 @@ endfunction()
 # without it a file compiles down its no-VNNI path and runs slower than the same build on Linux. __BMI2__ is left
 # alone because -mavx2 and -mavx512* do not enable BMI2 either, so that branch is out on both platforms.
 if(MSVC)
+  # /arch:AVX512 also permits conflict detection instructions in the dispatched objects.
+  set_property(SOURCE src/kernels/cpu/expert_layout.cpp APPEND PROPERTY COMPILE_DEFINITIONS BASALT_REQUIRE_AVX512CD)
   set(_isa_avx512_flags "/arch:AVX512;-D__F16C__=1;-D__AVX512VNNI__=1;-D__AVX512VBMI__=1")
+  set(_isa_avx512_novbmi_flags "/arch:AVX512;-D__F16C__=1;-D__AVX512VNNI__=1")
   set(_isa_avx2_flags "/arch:AVX2;-D__F16C__=1")
   set(_isa_avxvnni_flags "/arch:AVX2;-D__F16C__=1")
   set(_isa_avxvnniint8_flags "/arch:AVX2;-D__F16C__=1")
   set(_isa_avx1_flags "/arch:AVX")
 else()
   set(_isa_avx512_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
-  set(_isa_avx2_flags "-mavx2;-mfma;-mf16c")
-  set(_isa_avxvnni_flags "-mavx2;-mfma;-mf16c;-mavxvnni;-mbmi2")
-  # -mno-avx512f keeps the file below EVEX under a global -march=native: there vpdpbssd lands on ymm16+, which
-  # only its AVX10.2 form encodes, so the assembler refuses it or emits an instruction AVX-512 CPUs do not run.
+  set(_isa_avx512_novbmi_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mno-avx512vbmi;-mf16c;-mfma")
+  # A per-feature -mavx2 does not disable AVX-512 inherited from a global -march=native. Keep every lower-ISA
+  # file below EVEX: the compiler may otherwise use AVX-512 forms anywhere in the file, including its fallback code.
+  set(_isa_avx2_flags "-mavx2;-mfma;-mf16c;-mno-avx512f")
+  set(_isa_avxvnni_flags "-mavx2;-mfma;-mf16c;-mavxvnni;-mbmi2;-mno-avx512f")
   set(_isa_avxvnniint8_flags "-mavx2;-mfma;-mf16c;-mavxvnniint8;-mno-avx512f")
-  set(_isa_avx1_flags "-mavx")
+  set(_isa_avx1_flags "-mavx;-mno-avx512f")
 endif()
 
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/model_libs.cmake)

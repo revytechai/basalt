@@ -1,6 +1,6 @@
-// src/spec/drafter_adapter.hpp - the existing per-model DSpark drafters behind the generic drafter interface (2823).
+// src/spec/drafter_adapter.hpp - the existing per-model DSpark drafters behind the generic drafter interface.
 //
-// DeepSeek-V4.1, Inkling 2 and ERNIE-5.5 each ship their own DSpark drafter with its own call shape: a window (session)
+// Each model that ships its own DSpark drafter gives it its own call shape: a window (session)
 // index, inject/commit of target features, and draft_begin/draft_end or draft. Rather than a second draft
 // implementation, each is reached through the generic Drafter by a small backend that maps the generic calls onto the
 // model's own calls for one window. The backend owns the model-specific types, so this header stays host-only and free

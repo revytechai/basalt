@@ -66,6 +66,28 @@ def qwen4_draft_vocab(n_vocab: int) -> bytes | None:
     return struct.pack(f"<{len(ids)}i", *ids)
 
 
+def drop_checkpoint_mtp(ck, drop) -> None:
+    """--no-checkpoint-mtp: leave the checkpoint's mtp.* tensors out.  The dense int8 copy also picks up draft projections
+    directly from the checkpoint."""
+    if drop:
+        ck.t = {n: t for n, t in ck.t.items() if not n.startswith("mtp.")}
+        ck.order = [n for n in ck.order if n in ck.t]
+
+
+def checkpoint_files(ck, dense_src, ples, with_experts, with_mtp, vision) -> list:
+    """The checkpoint's files that the converted tensors come from, sorted: the shards, the dense and n-gram sources, and the
+    files that hold the routed experts, the mtp.* tensors and the vision tower when the conversion takes them."""
+    files = (set(ck.shards) | {ck.t[t.src][0] for t in dense_src.tensors.values()}
+             | {p for ple in ples for p in ple.paths})
+    if with_experts:
+        files |= {v[0] for k, v in ck.t.items() if k.startswith("model.language_model.") and ".mlp.experts." in k}
+    if with_mtp:
+        files |= {v[0] for k, v in ck.t.items() if k.startswith("mtp.")}
+    if vision:
+        files |= {v[0] for k, v in ck.t.items() if k.startswith("model.visual.")}
+    return sorted(files)
+
+
 def from_checkpoint(a) -> None:
     """The language model straight from an NVFP4 safetensors checkpoint (routed experts moved into Basalt's layout,
     every other tensor converted once from BF16, the n-gram table from FP8 or NVFP4, metadata and tokenizer from the
@@ -91,6 +113,7 @@ def from_checkpoint(a) -> None:
     q6k = not a.dense_q8_0
     try:
         ck = C.Checkpoint(a.checkpoint)
+        drop_checkpoint_mtp(ck, a.no_checkpoint_mtp)
         is_dense = ck.text.get("model_type") in Q4.DENSE_TYPES      # the dense architecture: a gated MLP, no routed experts
         if is_dense and base is not None:
             die("a dense qwen4 checkpoint takes no BASE: it has no drafter or vision sections to copy")
@@ -111,10 +134,9 @@ def from_checkpoint(a) -> None:
         dense_i8 = C.DenseInt8(dense_src, a.dense_i8_scale) if a.dense_i8 else None
         # --dense-i8 only: the int8 copy is the only one; the projections it stands in for leave gguf
         dropped = set(dense_i8.replaced) if a.dense_i8 == "only" else set()
-        # a pack made with a BASE has Flash-Next's n-gram row width; one made from the checkpoint alone has the config's
         # a Qwen4-MoE config may have no per-layer embeddings, or several layers with one n-gram table each
         ple_layers = sorted({int(m.group(1)) for k in ck.t for m in [re.match(r"model\.language_model\.layers\.(\d+)\.ple\.key_proj\.weight$", k)] if m})
-        ple_dim = S.PLE_DIM if base is not None else Q4.Spec.from_text_config(ck.text).ple_head_dim
+        ple_dim = Q4.Spec.from_text_config(ck.text).ple_head_dim
         ples = [C.ple_table(ck, ple_dim, quant=a.ple_q or "q8_0", layer=l if len(ple_layers) > 1 else None) for l in ple_layers]
         if len(ples) > 1 and base is not None:
             die("a BASE has one n-gram table")
@@ -231,7 +253,7 @@ def from_checkpoint(a) -> None:
             for pn, ple in zip(ple_names, ples):
                 every[pn] = PleTensor(ple)
             tens = P.tensor_entries(every, names, offs)
-            ck_files = sorted(set(ck.shards) | {p for ple in ples for p in ple.paths})
+            ck_files = checkpoint_files(ck, dense_src, ples, experts is not None or mx8 is not None, ck_mtp is not None, vision)
             meta = {
                 "format": "basalt", "version": 2, "name": a.name or base_meta.get("name") or ck.dir.name,
                 "converter": {"tool": "tools/convert/convert.py"},
@@ -400,7 +422,8 @@ def from_exl3(a) -> None:
     ngram = None
     if (ck.dir / E.NGRAM_FILE).is_file() and not a.ngram_from_base:
         try:
-            ngram = E.NgramTable(ck.dir / E.NGRAM_FILE, kv, int(base_tensors[E.NGRAM_NAME]["shape"][1]))
+            shape = base_tensors[E.NGRAM_NAME]["shape"]
+            ngram = E.NgramTable(ck.dir / E.NGRAM_FILE, kv, int(shape[1]), int(shape[0]))
         except S.ConvertError as e:
             die(str(e))
     print(E.ngram_source(ngram, ck.dir, src.name, base_tensors[E.NGRAM_NAME]["type"], a.ngram_from_base), flush=True)

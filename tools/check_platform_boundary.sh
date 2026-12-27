@@ -6,17 +6,30 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 allow=tools/platform_boundary.allow
-pattern='_WIN32|_MSC_VER|__linux__|__unix__|windows\.h|sys/mman\.h|unistd\.h|sys/stat\.h|\bmmap\(|\bmunmap\(|madvise|posix_fadvise|sched_setaffinity|pthread_|VirtualAlloc|CreateFileW?\b|__builtin_(ctz|ia32|cpu_supports)|__attribute__\(\(target|\bdlopen\(|\bwaitpid\(|"/proc/|"/sys/'
+pattern='_WIN32|_MSC_VER|__linux__|__unix__|windows\.h|sys/mman\.h|unistd\.h|sys/stat\.h|(^|[^[:alnum:]_])mmap\(|(^|[^[:alnum:]_])munmap\(|madvise|posix_fadvise|sched_setaffinity|pthread_|VirtualAlloc|CreateFileW?([^[:alnum:]_]|$)|__builtin_(ctz|ia32|cpu_supports)|__attribute__\(\(target|(^|[^[:alnum:]_])dlopen\(|(^|[^[:alnum:]_])waitpid\(|"/proc/|"/sys/'
+# The word boundaries are spelled with bracket classes, not \b: an extended regular expression has no \b everywhere (FreeBSD's git grep refuses it), and a refusal must never read as "nothing found".
 
 declare -A allowed
 while read -r count path; do
+  count="${count%$'\r'}"
+  path="${path%$'\r'}"
   [[ -z "${count}" || "${count}" == \#* ]] && continue
   allowed["${path}"]="${count}"
 done < "${allow}"
 
 status=0
 declare -A seen
+# git grep exits 0 with hits, 1 with none, above 1 when it failed (a pattern it refuses, a path it cannot read): a failure stops the check, it is not "nothing found"
+rc=0
+rows=$(git grep -cE "${pattern}" -- src include tools tests \
+         ':!src/platform' ':!include/basalt/platform' ':!tests/platform' ':!src/kernels/cpu/ggml' ':!*stb_image.h' \
+         ':!*.py' ':!tools/check_platform_boundary.sh' ':!tools/platform_boundary.allow') || rc=$?
+if (( rc > 1 )); then
+  echo "platform boundary: git grep failed (exit ${rc}); the check did not run" >&2
+  exit 2
+fi
 while IFS=: read -r path count; do
+  [[ -z "${path}" ]] && continue
   seen["${path}"]=1
   have="${allowed[${path}]:-0}"
   if (( count > have )); then
@@ -27,9 +40,7 @@ while IFS=: read -r path count; do
     echo "platform boundary: ${path} is down to ${count} hits (allowlist says ${have}); lower it in ${allow}." >&2
     status=1
   fi
-done < <(git grep -cE "${pattern}" -- src include tools tests \
-           ':!src/platform' ':!include/basalt/platform' ':!tests/platform' ':!src/kernels/cpu/ggml' ':!*stb_image.h' \
-           ':!*.py' ':!tools/check_platform_boundary.sh' ':!tools/platform_boundary.allow' || true)
+done <<< "${rows}"
 
 for path in "${!allowed[@]}"; do
   if [[ -z "${seen[${path}]:-}" ]]; then

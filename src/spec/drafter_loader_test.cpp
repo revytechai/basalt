@@ -80,6 +80,27 @@ static std::vector<std::pair<std::string, std::vector<int64_t>>> tensors(bool dr
 
 static const char* kHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+// sliding_window: null and a negative value mean full attention (0, as before); a value that does not fit an int, or is not a number, is refused
+static void sliding_window_cases(const fs::path& root) {
+    struct Window { const char* name; const char* text; bool loads; };
+    for (const Window& w : {Window{"win_null", "null", true}, Window{"win_neg", "-1", true}, Window{"win_zero", "0", true}, Window{"win_big", "1e300", false},
+                            Window{"win_over", "3000000000", false}, Window{"win_nan", "nan", false}, Window{"win_str", "\"abc\"", true}}) {
+        const fs::path wd = root.parent_path() / "drafter-loader-window-work" / w.name;   // apart from root: the listing test counts the drafters under it
+        fs::create_directories(wd);
+        std::string cfg = kCfg;
+        const size_t at = cfg.find("\"sliding_window\":64");
+        expect(at != std::string::npos, "the config has a sliding_window to change");
+        if (at != std::string::npos) cfg.replace(at, std::strlen("\"sliding_window\":64"), std::string("\"sliding_window\":") + w.text);
+        put(wd / "config.json", cfg);
+        write_st(wd / "model.safetensors", tensors());
+        basalt::spec::DSparkDrafter dw;
+        std::string werr;
+        const bool ok = basalt::spec::load_dspark_drafter(wd.string(), dw, werr);
+        expect(ok == w.loads, std::string("sliding_window ") + w.text + (w.loads ? " loads: " : " is refused: ") + werr);
+        if (ok && w.loads) expect(dw.shape.sliding_window == 0, std::string("sliding_window ") + w.text + " is full attention (0)");
+    }
+}
+
 int main(int argc, char** argv) {
     fs::path root = fs::path(argc > 1 ? argv[1] : ".") / "drafter-loader-test-work";
     fs::remove_all(root);
@@ -103,6 +124,7 @@ int main(int argc, char** argv) {
     expect(d.shape.intermediate == 32 && d.shape.sliding_window == 64 && d.shape.causal, "shape read; sliding layers are causal");
     expect(d.find("fc.weight") && d.find("fc.weight")->shape == std::vector<int64_t>({16, 32}), "tensor table read");
 
+    sliding_window_cases(root);
     basalt::moe::PackIdentity pack = d.cfg.decl.target, other = d.cfg.decl.target;
     other[0] ^= 1;
     expect(basalt::spec::drafter_tied_to(d.cfg.decl.target, pack), "tied to its own pack");

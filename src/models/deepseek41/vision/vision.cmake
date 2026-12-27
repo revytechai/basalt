@@ -16,6 +16,7 @@ if(BUILD_TESTING)
   # the encoder on a card short of room: refusals leave no CUDA error, and the retry encodes as a fresh encoder (GPU)
   add_executable(ds41_vision_reserve_test src/models/deepseek41/vision/reserve_test.cpp)
   target_link_libraries(ds41_vision_reserve_test PRIVATE deepseek41_vision warnings)
+  target_include_directories(ds41_vision_reserve_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/core)   # discrete_only.hpp
   basalt_gpu_test(NAME ds41_vision_reserve_test COMMAND ds41_vision_reserve_test)
   set_tests_properties(ds41_vision_reserve_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()

@@ -47,13 +47,16 @@ def server_value(key: str, flag: dict) -> dict:
 
 
 def engine_value(flag: dict) -> dict:
-    """A switch is true or false; a value is a string or a number; several values are a list of that many."""
+    """A switch is true or false; a value is a string or a number; several values are a list of that many; a list form
+    is one value or a list of nonnegative integers."""
     if "value" not in flag:
         return {"type": "boolean"}
     if flag.get("form") == "two":
         return {"type": "array", "items": SCALAR, "minItems": 2, "maxItems": 2}
     if flag.get("form") == "optional":
         return {"type": ["boolean", "string", "number"]}
+    if flag.get("form") == "list":   # one value, or a list the server joins with commas (serve/config.py engine_words)
+        return {"anyOf": [SCALAR, {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1}]}
     return {"enum": flag["choices"]} if flag.get("type") == "choice" else SCALAR
 
 
@@ -66,7 +69,7 @@ def schema(table: dict) -> dict:
         if scope in scopes and not flag.get("hidden"):
             scopes[scope][key] = described(server_value(key, flag), entry, server)
     flags = {key: described(engine_value(facts(entry)), entry, engine) for key, entry in engine.items()
-             if key not in server and key != "help" and not facts(entry).get("command")}
+             if key not in server and key != "help" and not facts(entry).get("command") and "scope" not in facts(entry)}
     parts = {"modelSettings": scopes["entry"], "engineFlags": flags}
     refs = [{"$ref": f"#/$defs/{name}"} for name in parts]
     return {

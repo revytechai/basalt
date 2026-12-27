@@ -9,10 +9,13 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <new>
 
 namespace basalt::core::link {
 
 namespace {
+constexpr size_t kFirstPiece = 1u << 20;   // the most of a payload that is made room for before any of it has come: most decode windows fit
+
 void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = (uint8_t) (v >> (8 * i)); }
 void put64(uint8_t* p, uint64_t v) { for (int i = 0; i < 8; ++i) p[i] = (uint8_t) (v >> (8 * i)); }
 uint32_t get32(const uint8_t* p) { uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= (uint32_t) p[i] << (8 * i); return v; }
@@ -136,12 +139,15 @@ struct TcpListener::Impl {
     platform::TcpListenSocket l;
 };
 
-TcpListener::TcpListener(const std::string& host, uint16_t port) : impl_(std::make_unique<Impl>()) {
+TcpListener::TcpListener(const std::string& host, uint16_t port, bool allow_network) : impl_(std::make_unique<Impl>()) {
     std::string err;
-    if (!impl_->l.open(host, port, err)) throw std::runtime_error("expert link: " + err);
+    if (impl_->l.open(host, port, allow_network ? platform::ListenOn::any : platform::ListenOn::loopback, err)) return;
+    if (impl_->l.not_loopback()) throw NotLoopback(err);
+    throw std::runtime_error("expert link: " + err);
 }
 TcpListener::~TcpListener() = default;
 uint16_t TcpListener::port() const { return impl_->l.port(); }
+const std::string& TcpListener::address() const { return impl_->l.address(); }
 
 std::unique_ptr<ByteStream> TcpListener::accept(int timeout_ms) {
     platform::TcpSocket s;
@@ -153,9 +159,9 @@ std::unique_ptr<ByteStream> TcpListener::accept(int timeout_ms) {
     }
 }
 
-Channel::Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms)
-    : stream_(std::move(stream)), credits_(window), timeout_ms_(timeout_ms) {
-    if (!stream_ || window == 0 || timeout_ms <= 0) throw std::invalid_argument("expert link: a channel needs a stream, a window and a timeout");
+Channel::Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms, int frame_ms)
+    : stream_(std::move(stream)), window_(window), credits_(window), timeout_ms_(timeout_ms), frame_ms_(frame_ms) {
+    if (!stream_ || window == 0 || timeout_ms <= 0 || frame_ms <= 0) throw std::invalid_argument("expert link: a channel needs a stream, a window and a timeout");
 }
 
 uint64_t Channel::send(uint32_t kind, const void* data, size_t n) {
@@ -170,6 +176,11 @@ uint64_t Channel::send(uint32_t kind, const void* data, size_t n) {
     write_frame(h, data, n);
     --credits_;
     return send_seq_++;
+}
+
+void Channel::await_taken() {
+    usable();
+    while (credits_ < window_) take_one();
 }
 
 void Channel::usable() const {
@@ -220,7 +231,7 @@ void Channel::read_exact(uint8_t* p, size_t n, bool in_frame) {
     while (done < n) {
         size_t k = 0;
         try {
-            k = stream_->read_some(p + done, n - done, timeout_ms_);
+            k = stream_->read_some(p + done, n - done, in_frame || done > 0 ? std::min(timeout_ms_, frame_ms_) : timeout_ms_);
         } catch (const LinkError& e) {
             broken_ |= e.kind != Fail::peer_gone && (in_frame || done > 0);   // part of a frame is consumed: the next read would start mid-frame
             throw;
@@ -240,26 +251,37 @@ void Channel::take_one() {
         throw LinkError(Fail::protocol, "expert link: " + why);
     }
     if (h.kind == kCreditKind) {
-        if (h.len != 0 || h.seq == 0 || h.seq > 0xffffffffu - credits_) {
-            broken_ = true;   // a credit frame that is not one: what follows cannot be trusted to be in step
+        if (h.len != 0 || h.seq == 0 || h.seq > window_ - credits_) {
+            broken_ = true;   // not a credit frame, or more credits than were spent: what follows cannot be trusted to be in step
             throw LinkError(Fail::protocol, "expert link: bad credit frame");
         }
         credits_ += (uint32_t) h.seq;
         return;
     }
-#if !defined(BASALT_LINK_SEED_BUG)
     if (h.seq != recv_seq_) {
         broken_ = true;   // its payload is still unread on the stream
         throw LinkError(Fail::protocol, "expert link: frame " + std::to_string(h.seq) + " arrived where " + std::to_string(recv_seq_) + " is due");
     }
-#endif
+    if (pending_.size() >= window_) {
+        broken_ = true;   // sent without a credit: its payload is not read, and nothing more is queued
+        throw LinkError(Fail::protocol, "expert link: a frame beyond the window of " + std::to_string(window_) + " unread frames");
+    }
     ++recv_seq_;
     Frame f;
     f.kind = h.kind;
     f.seq = h.seq;
-    f.payload.resize(h.len);
-    if (h.len) read_exact(f.payload.data(), h.len, true);
-    pending_.push_back(std::move(f));
+    // the length is only announced: the payload grows with the bytes that came, by at most as many again
+    try {
+        while (f.payload.size() < h.len) {
+            const size_t have = f.payload.size(), more = std::min<size_t>(h.len - have, std::max(have, kFirstPiece));
+            f.payload.resize(have + more);
+            read_exact(f.payload.data() + have, more, true);
+        }
+        pending_.push_back(std::move(f));
+    } catch (const std::bad_alloc&) {
+        broken_ = true;   // the rest of the payload is still unread on the stream
+        throw LinkError(Fail::protocol, "expert link: no memory for a frame of " + std::to_string(h.len) + " bytes");
+    }
 }
 
 }  // namespace basalt::core::link

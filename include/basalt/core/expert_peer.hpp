@@ -15,11 +15,19 @@ namespace basalt::core {
 
 /// The kind value that gives an entry to the peer (the other kinds are the main card's and the CPU's).
 inline constexpr int32_t kExpertKindPeer = 2;
+/// Every kind an entry can have, the CPU's being the lowest: -1 the CPU, 0 this card, 1 over PCIe, 2 the peer, 3 the peer's scratch slot.
+inline constexpr int32_t kExpertKindLowest = -1, kExpertKindHighest = 3;
+
+/// Whether (layer, expert) names an expert of a model of n_layers x n_expert: true only for a pair a table of that size can be indexed with.
+inline constexpr bool expert_in_model(int64_t layer, int64_t expert, int64_t n_layers, int64_t n_expert) {
+    return layer >= 0 && layer < n_layers && expert >= 0 && expert < n_expert;
+}
 
 class ExpertPeer {
 public:
     virtual ~ExpertPeer() = default;
 
+    /// Any two numbers may be asked, from the wire too: false for a pair outside the model.
     virtual bool has(int64_t layer, int64_t expert) const = 0;
     virtual bool launch(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
                         std::string& err, float* out = nullptr) = 0;
