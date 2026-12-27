@@ -37,6 +37,16 @@ static DeviceDesc dev(uint32_t pci_id, const char* name) {
     return d;
 }
 
+// the report of a name; one the fixture does not know is not compiled in (a builder that asks for it fails its test, it does not end the program)
+static ProbeReport known(const std::map<std::string, ProbeReport>& reports, const std::string& name) {
+    const auto it = reports.find(name);
+    if (it != reports.end()) return it->second;
+    ProbeReport r;
+    r.name = name;
+    r.state = ProbeState::NotCompiled;
+    return r;
+}
+
 // A stub world: per name, what listing says and what the full probe says.
 struct World {
     std::map<std::string, ProbeReport> list, full;
@@ -45,10 +55,10 @@ struct World {
         return [this](const std::string& name, int, ProbeLevel level) {
             if (level == ProbeLevel::Enumerate) {
                 listed.push_back(name);
-                return list.at(name);
+                return known(list, name);
             }
             probed.push_back(name);
-            return full.at(name);
+            return known(full, name);
         };
     }
 };

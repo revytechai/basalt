@@ -162,7 +162,7 @@ public:
         drain(static_cast<RecQueue&>(q).id);
         uint64_t n = 0;
         unsigned char* p = view(b.id, n);
-        if (p == nullptr || off + bytes > n) return {false, "upload: bad range"};
+        if (p == nullptr || off > n || bytes > n - off) return {false, "upload: bad range"};
         std::memcpy(p + off, src, bytes);
         return {};
     }
@@ -170,7 +170,7 @@ public:
         drain(static_cast<RecQueue&>(q).id);
         uint64_t n = 0;
         unsigned char* p = view(b.id, n);
-        if (p == nullptr || off + bytes > n) return {false, "download: bad range"};
+        if (p == nullptr || off > n || bytes > n - off) return {false, "download: bad range"};
         std::memcpy(dst, p + off, bytes);
         return {};
     }
@@ -237,7 +237,7 @@ public:
         p.run = [this, id, off, bytes, value]() -> Outcome {
             uint64_t n = 0;
             unsigned char* p = view(id, n);
-            if (p == nullptr || off + bytes > n) return {false, "buffer freed under queued work"};
+            if (p == nullptr || off > n || bytes > n - off) return {false, "buffer freed under queued work"};
             for (uint64_t i = 0; i < bytes; i += 4) std::memcpy(p + off + i, &value, 4);
             return {};
         };
@@ -333,6 +333,7 @@ public:
     }
 
     Book& book() { return *book_; }
+    std::shared_ptr<Book> shared_book() const { return book_; }   ///< for a look at the counters after the device is gone
     std::vector<Entry> log;
     std::vector<QueuePriority> prios;
 
@@ -541,7 +542,7 @@ private:
         uint64_t n = 0;
         unsigned char* p = view(id, n);
         if (p == nullptr) return {false, "buffer freed under queued work"};
-        if (off + bytes > n) return {false, "copy past the end of the buffer"};
+        if (off > n || bytes > n - off) return {false, "copy past the end of the buffer"};
         std::memcpy(p + off, from, bytes);
         return {};
     }
@@ -549,7 +550,7 @@ private:
         uint64_t n = 0;
         unsigned char* p = view(id, n);
         if (p == nullptr) return {false, "buffer freed under queued work"};
-        if (off + bytes > n) return {false, "copy past the end of the buffer"};
+        if (off > n || bytes > n - off) return {false, "copy past the end of the buffer"};
         std::memcpy(to, p + off, bytes);
         return {};
     }

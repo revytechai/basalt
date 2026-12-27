@@ -383,7 +383,26 @@ static void case_binding_limit() {
     }
 }
 
+// two devices, the second one probed: the line shows the memory of that one
+static void the_caps_of_the_probed_device() {
+    DeviceDesc small, large;
+    small.index = 0;
+    small.name = "small";
+    small.caps.total_bytes = 1ull << 30;
+    large.index = 1;
+    large.name = "large";
+    large.caps.total_bytes = 8ull << 30;
+    ProbeReport r;
+    r.name = "vulkan";
+    r.state = ProbeState::Available;
+    r.devices = {small, large};
+    r.probed_device = 1;
+    const std::string text = list_backends_text({r}, BackendChoice{}, default_policy(), HostFacts{});
+    CHECK(text.find("memory 8 GiB") != std::string::npos && text.find("memory 1 GiB") == std::string::npos);
+}
+
 int main() {
+    the_caps_of_the_probed_device();
     const Fixture fx;
     case_ops_summary();
     case_fixture_one(fx);

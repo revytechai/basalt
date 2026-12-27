@@ -95,6 +95,7 @@ static void selection_through_the_chooser() {
     r.workload.model = "needs-attention";
     r.workload.ops = {"attention"};
     std::vector<ProbeReport> lacking = reports;
+    --lacking[0].ops.implemented;
     lacking[0].ops.missing = {"attention"};   // cuda lacks it: the fallback lands on the same card by its identity
     c = choose_backend(r, lacking, default_policy());
     CHECK_MSG(c.name == "vulkan" && c.device.name == "card B" && c.device.index == 0, "%s %s index %d", c.name.c_str(), c.device.name.c_str(), c.device.index);

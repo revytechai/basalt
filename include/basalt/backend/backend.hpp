@@ -23,7 +23,7 @@ Vendor vendor_of_id(uint32_t pci_vendor_id);
 /// Where Capabilities::free_bytes comes from.
 enum class FreeBytesSource {
     Unknown,          ///< free_bytes is not known
-    Budget,           ///< the driver's own budget for this process (VK_EXT_memory_budget or the runtime's free-memory query)
+    Budget,           ///< the driver's own budget for this process, or the runtime's free-memory query
     OwnAllocations,   ///< the total minus what this backend has allocated itself: the driver has no budget to ask
 };
 

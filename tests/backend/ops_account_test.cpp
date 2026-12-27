@@ -20,7 +20,12 @@ static Outcome noop1(Device&, Queue&, Span) { return {}; }
 
 static bool has(const std::vector<std::string>& v, const char* name) { return std::find(v.begin(), v.end(), name) != v.end(); }
 
+// the scratch of the largest row an int can name: no sum of ints on the way
+static_assert(sizeof(size_t) == 8);
+static bool largest_row() { return row_topk_scratch_floats(1, 2147483647, 1) == 524288u * 2; }
+
 int main() {
+    CHECK(largest_row());
     const size_t vocabulary = op_table_names().size();
     CHECK(vocabulary >= 8);
     {   // an empty table fills nothing and lacks every op, in table order

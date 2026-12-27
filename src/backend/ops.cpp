@@ -107,7 +107,7 @@ static_assert(in_table_order(), "BASALT_OP_FIELDS names every field of OpTable, 
 size_t row_topk_scratch_floats(int rows, int n, int top) {
     constexpr int kChunk = 4096;   // the elements one first-stage workgroup scans (vulkan/shaders/row_topk_chunks.comp)
     if (rows <= 0 || n <= 0 || top <= 0) return 0;
-    const size_t chunks = (size_t) (n + kChunk - 1) / kChunk;
+    const size_t chunks = ((size_t) n + kChunk - 1) / kChunk;
     return (size_t) rows * chunks * (size_t) top * 2;   // a score and an id each
 }
 

@@ -95,7 +95,10 @@ static void a_refusal_listing_both(const Fixtures& f) {
     BackendRequest r;
     r.workload = toy({"matmul", "gated_delta_net"});
     std::vector<ProbeReport> both = f.reports;
-    for (ProbeReport& x : both) x.ops.missing.push_back("gated_delta_net");
+    for (ProbeReport& x : both) {
+        x.ops.missing.push_back("gated_delta_net");
+        --x.ops.implemented;
+    }
     const BackendChoice c = choose_backend(r, both, table);
     CHECK(c.name.empty());
     CHECK_MSG(has(c.error, "cuda: cannot run toy: missing ops: gated_delta_net") && has(c.error, "vulkan: cannot run toy: missing ops: gated_delta_net"), "%s", c.error.c_str());

@@ -2,9 +2,10 @@
 #
 # Run as: cmake -DSOURCE=<repo> -DTARGETS="<dir or file>|..." [-DNAME_TARGETS="<dir or file>|..." -DPRODUCT=<word>]
 #         -P neutral_headers_test.cmake
-# TARGETS: every line of every file is read; a vendor runtime call, a vendor type, a shader word or a compiler name fails
+# TARGETS: every line of every file is read (a directory's own files: the folders below src/backend are the backends themselves); a vendor runtime call, a vendor type, a shader word or a compiler name fails
 # the run. The backend names themselves ("cuda", "vulkan") are data the policy table holds and are not API words, so a bare
-# lowercase name passes where a runtime call (cuda followed by a letter or underscore) does not.
+# lowercase name passes where a runtime call (cuda followed by a letter or underscore) does not. The loader's environment
+# variables (VK_LOADER_DEBUG) are words for the user and pass too.
 # NAME_TARGETS (directories are read recursively, file names too): the lowercase PRODUCT word may appear only as the
 # namespace, as a qualified name (`product::`) and as a path (`product/`), so the layer can be renamed by changing those
 # and nothing else. A name shown to a user comes from one constant, which this repository does not have yet; the layer
@@ -13,7 +14,7 @@
 # cmake -P as its own argument, and only the first stays in the variable), so lists are written with "|" and read here.
 string(REPLACE "|" ";" TARGETS "${TARGETS}")
 string(REPLACE "|" ";" NAME_TARGETS "${NAME_TARGETS}")
-set(_api_pattern "cuda[A-Za-z0-9_]|CUDA|Vk[A-Za-z]|vk[A-Z]|SPIR|nvcc|cublas|__global__")
+set(_api_pattern "cuda[A-Za-z0-9_]|CUDA|Vk[A-Za-z]|vk[A-Z]|vk::|VK_(SUCCESS|TIMEOUT|NOT_READY|NULL|ERROR_|STRUCTURE_|API_|EXT_|KHR_|NV_|BUFFER_|MEMORY_|QUEUE_|DEVICE_)|Spv[A-Z]|SPIR|nvcc|cublas|__global__|__device__|__shared__")
 
 function(_collect out recursive)
   set(_files "")

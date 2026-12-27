@@ -39,10 +39,12 @@ public:
     Outcome upload(const Buffer& b, uint64_t off, const void* src, uint64_t bytes, Queue&) override {
         note("upload");
         if (faults_.upload_fails) return {false, "copy refused"};
+        if (!inside(b, off, bytes)) return {false, "upload: outside the buffer"};
         std::memcpy(mem_[b.id].data() + off, src, bytes);
         return {};
     }
     Outcome download(const Buffer& b, uint64_t off, void* dst, uint64_t bytes, Queue&) override {
+        if (!inside(b, off, bytes)) return {false, "download: outside the buffer"};
         std::memcpy(dst, mem_[b.id].data() + off, bytes);
         return {};
     }
@@ -61,6 +63,10 @@ public:
     Outcome signal_from_host(Queue&, std::unique_ptr<Event>&) override { return {}; }
 
 private:
+    bool inside(const Buffer& b, uint64_t off, uint64_t bytes) const {
+        const auto it = mem_.find(b.id);
+        return it != mem_.end() && off <= it->second.size() && bytes <= it->second.size() - off;
+    }
     void note(const char* call) { if (faults_.calls != nullptr) faults_.calls->push_back(call); }
     static Outcome scale_op(Device& d, Queue&, Span x, float s) {
         FakeDevice& self = static_cast<FakeDevice&>(d);

@@ -54,7 +54,9 @@ std::string report_line(const ProbeReport& r) {
         std::string names;
         for (const DeviceDesc& d : r.devices) names += (names.empty() ? "" : ", ") + std::to_string(d.index) + ": " + d.name;
         line += " (" + names + ")";
-        const std::string caps = caps_text(r.devices.front().caps);
+        // the capabilities of the device that was probed; of the first one where none was
+        const size_t at = r.probed_device >= 0 && r.probed_device < (int) r.devices.size() ? (size_t) r.probed_device : 0;
+        const std::string caps = caps_text(r.devices[at].caps);
         if (!caps.empty()) line += "; caps: " + caps;
     }
     if (r.ops.total != 0) {

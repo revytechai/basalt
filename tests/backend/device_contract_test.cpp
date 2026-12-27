@@ -210,15 +210,14 @@ static void contract_a_failed_op_fails_its_events() {
 static void contract_the_order_of_destroys() {
     {
         auto device = std::make_unique<fake::RecDevice>();
-        std::shared_ptr<fake::Book> keep;   // a handle on the counters that outlives the device
+        const std::shared_ptr<fake::Book> keep = device->shared_book();   // the counters outlive the device
         std::unique_ptr<Queue> q;
         std::unique_ptr<Event> e;
         CHECK(device->make_queue(q).ok && device->record(*q, e).ok);
-        fake::Book* book = &device->book();
         e.reset();
         q.reset();
-        CHECK(book->order_violations == 0);
         device.reset();
+        CHECK(keep->order_violations == 0);
     }
     {
         fake::RecDevice dev;
@@ -232,9 +231,12 @@ static void contract_the_order_of_destroys() {
     }
     {
         auto device = std::make_unique<fake::RecDevice>();
+        const std::shared_ptr<fake::Book> keep = device->shared_book();
         std::unique_ptr<Queue> q;
         CHECK(device->make_queue(q).ok);
         device.reset();   // the device first, a queue still alive
+        CHECK(keep->order_violations == 1);
+        HAS(keep->last_breach, "device destroyed with queues alive");
         q.reset();
     }
 }
