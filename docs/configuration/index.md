@@ -187,6 +187,18 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `peer-adapt-swaps` | entry or engine | integer | `adapt-swaps` | Qwen3.8-Flash-Next and Qwen4-35B-A3B. Most experts one round swaps into the peer card. |
 | `adapt-decay` | entry or engine | number | 0.85 (0.7 with `gpu-mode split`) | Qwen3.8-Flash-Next and Qwen4-35B-A3B. Factor applied to routing counts after each round. [adaptive](adaptive.md) |
 
+### The link to an expert worker
+
+`expert-worker` on one machine and `worker-connect` on another share a model's experts over TCP. Know what the link does not do:
+
+- It has no authentication and no encryption, and belongs on a private network only. Whoever reaches the worker's address
+  and speaks the protocol can occupy the worker, and whoever is on the path between the two can read and change what passes.
+- Both sides must load the same model file. They compare the model's width only: another file of the same width gives wrong results without an error.
+- Each side keeps up to 4 unread frames of up to 256 MiB each, about 1 GiB in all.
+- The worker serves one main process, the first that has it compute something, and exits when that one ends. A connection that ends before
+  that, or does not take the worker's first message within 30 seconds (more for a worker with very many experts), is closed, and the worker
+  waits for the next one. It gives up after a day.
+
 ## Prompt processing
 
 <!-- flag rows: server engine -->

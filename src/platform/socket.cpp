@@ -54,6 +54,10 @@ int wait_for(int fd, short events, int timeout_ms) {
         return r < 0 ? -1 : (r == 0 ? 0 : 1);
     }
 }
+// The connections that may wait to be accepted, enough for a burst with a main process at its end. The system cuts it down to its own limit
+// (128 by default on FreeBSD). A caller that finds the queue full may believe it is connected without being in it.
+constexpr int kListenQueue = 512;
+
 bool gone(int e) { return e == EPIPE || e == ECONNRESET || e == ENOTCONN || e == ECONNABORTED || e == EBADF; }
 
 // 127.0.0.0/8 or ::1. An IPv4 address written as an IPv6 one (::ffff:127.0.0.1) counts as not: the caller names the IPv4 one.
@@ -177,7 +181,7 @@ bool TcpListenSocket::open(const std::string& host, uint16_t port, ListenOn on, 
     int fd = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     int one = 1;
     bool ok = fd >= 0 && setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) == 0 &&
-              ::bind(fd, res->ai_addr, res->ai_addrlen) == 0 && ::listen(fd, 8) == 0;
+              ::bind(fd, res->ai_addr, res->ai_addrlen) == 0 && ::listen(fd, kListenQueue) == 0;
     if (ok) {
         int fl = fcntl(fd, F_GETFL, 0);
         ok = fl >= 0 && fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
@@ -201,7 +205,7 @@ SocketIo TcpListenSocket::accept(int timeout_ms, TcpSocket& out, std::string& er
     for (;;) {
         int c = ::accept((int) fd_, nullptr, nullptr);
         if (c >= 0) {
-            if (!nonblocking_nodelay(c)) { err = std::strerror(errno); ::close(c); return SocketIo::error; }
+            if (!nonblocking_nodelay(c)) { ::close(c); continue; }   // reset since accept(): this connection's fault, not the listener's
             out = TcpSocket(c);
             return SocketIo::ok;
         }

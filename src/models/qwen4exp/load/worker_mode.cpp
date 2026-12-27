@@ -65,7 +65,8 @@ int run_expert_worker_mode(Context& context) {
     basalt::log::info(kTag, "holding %zu experts, %.2f GiB on GPU 0; %s", held.size(), (double) bytes / (1024.0 * 1024 * 1024),
                       basalt::core::listening_text(*listener).c_str());
     try {
-        if (!basalt::core::run_expert_worker(*listener, local, held, g.n_embd, kAcceptMs, err)) return fail(err);
+        const auto skipped = [](const std::string& why) { basalt::log::warn(kTag, "%s; waiting for the next", why.c_str()); };
+        if (!basalt::core::run_expert_worker(*listener, local, held, g.n_embd, kAcceptMs, err, basalt::core::kHelloTakenMs, skipped)) return fail(err);
     } catch (const std::exception& e) {
         return fail(std::string("worker listen: ") + e.what());
     }

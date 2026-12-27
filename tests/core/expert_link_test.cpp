@@ -215,6 +215,17 @@ void suite_partial(const char* name, const MakePair& make) {
         a->write_all(body.data() + 10, 90, 1000);
         check(fails_with(Fail::protocol, [&] { cb.recv(); }), n + ": the channel is broken after that, recv refused");
     }
+    {   // silence between frames may last the channel's timeout, silence inside a frame only the shorter one
+        for (const size_t sent : {(size_t) 0, (size_t) 10}) {
+            auto [a, b] = make();
+            Channel cb(std::move(b), 2, 800, 100);
+            if (sent != 0) raw_frame(*a, kMagic, 1, 0, pattern(100, 1), sent);
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool out = fails_with(Fail::timeout, [&] { cb.recv(); });
+            const long ms = ms_since(t0);
+            check(out && (sent == 0 ? ms >= 700 : ms < 600), n + (sent == 0 ? ": between frames recv waits its whole timeout" : ": part way through a frame it waits less"));
+        }
+    }
     {   // the sender's last frame, then it closes: recv returns the frame, then reports the other node gone
         auto [a, b] = make();
         Channel ca(std::move(a), 2, 1000), cb(std::move(b), 2, 1000);
@@ -297,6 +308,22 @@ void suite_limits(const char* name, const MakePair& make) {
     }
 }
 
+// Forty connections that nobody has accepted yet all wait in the listener's queue: counted by taking them without waiting, so one that the system
+// left out and would let in later does not count.
+void burst_waits() {
+    TcpListener l("127.0.0.1", 0);
+    std::vector<std::unique_ptr<ByteStream>> callers, taken;
+    try {
+        for (int i = 0; i < 40; ++i) callers.push_back(tcp_connect("127.0.0.1", l.port(), 2000));
+    } catch (const LinkError&) {}   // a full queue may show here already
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    try {
+        while (taken.size() < 40) taken.push_back(l.accept(0));
+    } catch (const LinkError&) {}
+    check(callers.size() == 40 && taken.size() == 40,
+          "tcp: of 40 connections at once " + std::to_string(callers.size()) + " connect and " + std::to_string(taken.size()) + " wait to be accepted");
+}
+
 // Without being told otherwise a listener takes loopback addresses only, judged by the address it would listen on, not by the text.
 void loopback_only() {
     enum Result { listens, not_loopback, other };   // other: no such address on this machine, or no IPv6
@@ -316,7 +343,10 @@ void loopback_only() {
 }  // namespace
 
 int main() {
-    if constexpr (basalt::platform::kTcpLinkBuilt) loopback_only();
+    if constexpr (basalt::platform::kTcpLinkBuilt) {
+        loopback_only();
+        burst_waits();
+    }
     header_codec();
     const MakePair fake = [] { return fake_pair(64 << 10); };
     const MakePair tcp = [] {

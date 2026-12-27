@@ -10,6 +10,7 @@
 #include "basalt/core/worker_options.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,10 +34,17 @@ std::unique_ptr<link::TcpListener> open_worker_listener(const Endpoint& ep, bool
 /// What the worker's start line says of it: the address it took, and that the link is neither authenticated nor encrypted.
 std::string listening_text(const link::TcpListener& l);
 
-/// The worker: checks that local holds every pair of held, accepts one main process on l, sends the hello, serves local
-/// until the main side closes (true) or the link fails (false, err says why).
+/// How long a new connection may leave the worker's hello unread, or its bytes unmoved, before the worker takes the next one.
+inline constexpr int kHelloTakenMs = 30 * 1000;
+/// The slowest link a hello is waited for on top of that: 100 bytes a ms (100 KB/s), 84 s more for the largest hello.
+inline constexpr int64_t kHelloBytesPerMs = 100;
+
+/// The worker: checks that local holds every pair of held, waits up to timeout_ms on l for a main process, serves local
+/// until the main side closes (true) or the link fails (false, err says why). The main process is the first connection that sends
+/// a launch. One that ends before that, cleanly or not, or leaves the hello unread for hello_ms and the time its size takes, is
+/// closed, `skipped` is told why, and the next one is taken.
 bool run_expert_worker(link::TcpListener& l, ExpertPeer& local, const ExpertSet& held, int64_t n_embd, int timeout_ms,
-                       std::string& err);
+                       std::string& err, int hello_ms = kHelloTakenMs, const std::function<void(const std::string&)>& skipped = {});
 
 /// The main side's link to one worker: the channel and the RemotePeer over it (the peer refers to the channel).
 struct RemoteWorker {

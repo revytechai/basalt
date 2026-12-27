@@ -2,12 +2,20 @@
 // experts, a RemotePeer from it gives rows bit-identical to the same peer in-process over TCP, and a bad hello (other
 // width, other version, wrong length, hostile count) is refused with a reason. CPU only.
 #include "basalt/core/expert_worker.hpp"
+#include "basalt/platform/socket.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+#if BASALT_TCP_LINK_BUILT
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 using namespace basalt::core;
 
@@ -110,7 +118,182 @@ void hello_codec() {
     check(!decode_hello({}, kEmbd, got, err), "an empty hello is refused");
 }
 
+#if BASALT_TCP_LINK_BUILT
+// Connects and resets the connection at once, as a port scan does; false when that did not work.
+bool connect_and_reset(uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    const basalt::platform::TcpSocket closes(fd);
+    const linger reset{1, 0};   // close() sends a reset
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return fd >= 0 && ::connect(fd, reinterpret_cast<const sockaddr*>(&to), sizeof to) == 0 &&
+           ::setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof reset) == 0;
+}
+#endif
+
+// What a worker makes of connections that are not its main process: `strangers` runs once it listens, then a real one connects.
+struct Visit {
+    bool served = false;   // the real one got its hello and a window, and the worker ended cleanly
+    int skipped = 0;       // connections the worker gave up
+    std::string why;
+};
+
+// A stream that gives at most 128 KiB every 40 ms: a slow network.
+class SlowStream final : public link::ByteStream {
+public:
+    explicit SlowStream(std::unique_ptr<link::ByteStream> s) : s_(std::move(s)) {}
+    void write_all(const void* data, size_t n, int ms) override { s_->write_all(data, n, ms); }
+    size_t read_some(void* data, size_t n, int ms) override {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        const size_t want = std::min<size_t>(n, 128 << 10);
+        size_t got = 0;
+        while (got < want) {   // TCP may hand out less at a time: the pace is by bytes
+            const size_t k = s_->read_some(static_cast<uint8_t*>(data) + got, want - got, ms);
+            if (k == 0) break;
+            got += k;
+        }
+        return got;
+    }
+    void close() override { s_->close(); }
+
+private:
+    std::unique_ptr<link::ByteStream> s_;
+};
+
+template <class F> Visit after(const ExpertSet& held, int hello_ms, F&& strangers, bool slow = false) {
+    SetPeer served(held);
+    link::TcpListener l("127.0.0.1", 0);
+    Visit v;
+    bool ended_well = false;
+    const auto keep = strangers(l.port());   // queued before the worker looks, open until the real one is done
+    std::thread worker([&] {
+        try {
+            ended_well = run_expert_worker(l, served, held, kEmbd, 10000, v.why, hello_ms, [&](const std::string&) { ++v.skipped; });
+        } catch (const std::exception& e) {   // the listener itself failed
+            v.why = e.what();
+        }
+    });
+    std::string err;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the worker meets the strangers alone first
+    auto stream = link::tcp_connect("127.0.0.1", l.port(), 3000);
+    if (slow) stream = std::make_unique<SlowStream>(std::move(stream));
+    auto rw = open_expert_worker(std::move(stream), kEmbd, 15000, err);
+    if (rw) {
+        (void) rows_of(*rw->peer, 0, 1, v.served, err);
+        rw->peer->close();
+    }
+    worker.join();   // without a main process the worker ends at its own limit
+    v.served = v.served && ended_well;
+    if (!err.empty()) v.why = err;
+    return v;
+}
+
+const ExpertSet kPair{{0, 0}, {0, 2}};
+using Streams = std::vector<std::unique_ptr<link::ByteStream>>;
+
+void silent_or_closing() {
+    auto v = after(kPair, 300, [](uint16_t port) {
+        Streams s;
+        s.push_back(link::tcp_connect("127.0.0.1", port, 3000));
+        return s;
+    });
+    check(v.served && v.skipped == 1, "a silent connection is given up and the main process after it is served: " + v.why);
+    v = after(kPair, 5000, [](uint16_t port) {
+        for (int i = 0; i < 3; ++i) link::tcp_connect("127.0.0.1", port, 3000)->close();
+        return Streams{};
+    });
+    check(v.served && v.skipped == 3, "so are three that close at once: " + v.why);
+}
+
+#if BASALT_TCP_LINK_BUILT
+void resetting() {
+    int resets = 0;
+    auto v = after(kPair, 5000, [&](uint16_t port) {
+        for (int i = 0; i < 5; ++i) resets += connect_and_reset(port);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return Streams{};
+    });
+    check(v.served && resets == 5, "and five that reset the connection before the worker looks (" + std::to_string(v.skipped) + " reached it): " + v.why);
+    // resets that arrive while the worker accepts: a fault of one connection is not one of the listener
+    v = after(kPair, 5000, [](uint16_t port) {
+        auto* scan = new std::thread([port] { for (int i = 0; i < 3000; ++i) (void) connect_and_reset(port); });
+        return std::shared_ptr<std::thread>(scan, [](std::thread* t) { t->join(); delete t; });
+    });
+    check(v.served, "and three thousand that reset it while the worker accepts (" + std::to_string(v.skipped) + " reached it): " + v.why);
+}
+#endif
+
+void largest_hello() {
+    ExpertSet large;
+    for (int64_t e = 0; e < (int64_t) kMaxHeld; ++e) large.insert({e / 4096, e % 4096});
+    auto v = after(large, 2000, [](uint16_t) { return Streams{}; }, true);
+    check(v.served && v.skipped == 0, "the largest hello over a slow link takes longer than the limit and is not cut off: " + v.why);
+}
+
+// a main process that takes the hello and ends before its first launch, by itself or cleanly, was not the one to serve
+void gone_before_a_launch() {
+    for (const bool cleanly : {false, true}) {
+        const auto v = after(kPair, 5000, [&](uint16_t port) {
+            auto* first = new std::thread([port, cleanly] {
+                std::string e;
+                const auto rw = open_expert_worker(link::tcp_connect("127.0.0.1", port, 3000), kEmbd, 5000, e);
+                if (rw && cleanly) rw->peer->close();
+            });
+            return std::shared_ptr<std::thread>(first, [](std::thread* t) { t->join(); delete t; });
+        });
+        check(v.served && v.skipped == 1, std::string("a main process that ") + (cleanly ? "closes" : "ends") + " before its first launch leaves the worker waiting: " + v.why);
+    }
+}
+
+// a launch the worker refuses is a launch: the clean close after it ends the worker
+void refused_launch() {
+    SetPeer served(kPair);
+    link::TcpListener l("127.0.0.1", 0);
+    std::string werr, err;
+    bool ended_well = false;
+    std::thread worker([&] { ended_well = run_expert_worker(l, served, kPair, kEmbd, 10000, werr); });
+    link::Channel ch(link::tcp_connect("127.0.0.1", l.port(), 3000), kWorkerWindow, 3000);
+    const uint8_t junk[4] = {1, 2, 3, 4};
+    bool refused = false;
+    try {
+        refused = ch.recv().kind == kHello;
+        ch.send(RemotePeer::kLaunch, junk, sizeof junk);
+        refused = refused && ch.recv().kind == RemotePeer::kError;
+        ch.send(RemotePeer::kClose, nullptr, 0);
+    } catch (const link::LinkError& e) { err = e.what(); }
+    const auto t0 = std::chrono::steady_clock::now();
+    worker.join();
+    check(refused && ended_well && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3), "a refused launch and a clean close end the worker: " + err + werr);
+}
+
+// the whole wait has one limit, however many connections come
+void one_limit() {
+    SetPeer served(kPair);
+    link::TcpListener l("127.0.0.1", 0);
+    Streams quiet;
+    for (int i = 0; i < 8; ++i) quiet.push_back(link::tcp_connect("127.0.0.1", l.port(), 3000));
+    std::string err;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = run_expert_worker(l, served, kPair, kEmbd, 900, err, 300);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    check(!ok && !err.empty() && ms >= 800 && ms < 2000, "silent connections do not extend the worker's wait: " + std::to_string(ms) + " ms, " + err);
+}
+
+void strangers_first() {
+    silent_or_closing();
+#if BASALT_TCP_LINK_BUILT
+    resetting();
+#endif
+    largest_hello();
+    gone_before_a_launch();
+    refused_launch();
+    one_limit();
+}
+
 void over_tcp() {
+    strangers_first();
     ExpertSet held;
     for (int64_t l = 0; l < 3; ++l)
         for (int64_t e = 0; e < 16; e += 2) held.insert({l, e});

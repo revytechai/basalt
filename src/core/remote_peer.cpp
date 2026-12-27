@@ -147,12 +147,14 @@ std::string run_launch(ExpertPeer& local, const link::Frame& f, const LaunchHead
 }
 }  // namespace
 
-bool serve_expert_peer(link::Channel& ch, ExpertPeer& local, int64_t n_embd, std::string& err) {
+bool serve_expert_peer(link::Channel& ch, ExpertPeer& local, int64_t n_embd, std::string& err, bool* launched) {
     std::vector<float> rows;
+    if (launched != nullptr) *launched = false;
     try {
         for (;;) {
             link::Frame f = ch.recv();
             if (f.kind == RemotePeer::kClose) return true;
+            if (launched != nullptr && f.kind == RemotePeer::kLaunch) *launched = true;
             LaunchHead h{};
             std::vector<uint8_t> answer;
             std::string why = check_launch(f, local, n_embd, h);

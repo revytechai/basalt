@@ -37,6 +37,9 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
 - **Loopback unless you say otherwise.** `worker-listen` takes a loopback address only. `--worker-allow-network`, on the worker's
   command line, lets it take another; a config file that names it as a setting is refused. The link has no authentication and no encryption and belongs on a
   private network only; the worker's start line says so with the address it listens on.
+- **A worker waits for a main process that uses it.** A connection that does not take the worker's first message, or ends before it had the
+  worker compute anything, is closed and the next one is waited for; before, it held the worker for a day or ended it. A frame that stops part way is given
+  up after a minute. [What the link does not do](configuration/index.md#the-link-to-an-expert-worker) is written down.
 - **EXL3/STQ packs are refused.** A worker does not compute experts in these formats, or experts with formats of their own within a
   layer, correctly. A start with `expert-worker` or `worker-connect` on such a pack stops and names the layer. `worker-connect` with
   `gpu-mode peer` is refused at the start too, no longer after the whole load.

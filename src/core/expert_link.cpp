@@ -14,7 +14,7 @@
 namespace basalt::core::link {
 
 namespace {
-constexpr size_t kFirstPiece = 1u << 20;   // the most of a payload that is made room for before any of it has come: a decode window fits
+constexpr size_t kFirstPiece = 1u << 20;   // the most of a payload that is made room for before any of it has come: most decode windows fit
 
 void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = (uint8_t) (v >> (8 * i)); }
 void put64(uint8_t* p, uint64_t v) { for (int i = 0; i < 8; ++i) p[i] = (uint8_t) (v >> (8 * i)); }
@@ -159,9 +159,9 @@ std::unique_ptr<ByteStream> TcpListener::accept(int timeout_ms) {
     }
 }
 
-Channel::Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms)
-    : stream_(std::move(stream)), window_(window), credits_(window), timeout_ms_(timeout_ms) {
-    if (!stream_ || window == 0 || timeout_ms <= 0) throw std::invalid_argument("expert link: a channel needs a stream, a window and a timeout");
+Channel::Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms, int frame_ms)
+    : stream_(std::move(stream)), window_(window), credits_(window), timeout_ms_(timeout_ms), frame_ms_(frame_ms) {
+    if (!stream_ || window == 0 || timeout_ms <= 0 || frame_ms <= 0) throw std::invalid_argument("expert link: a channel needs a stream, a window and a timeout");
 }
 
 uint64_t Channel::send(uint32_t kind, const void* data, size_t n) {
@@ -176,6 +176,11 @@ uint64_t Channel::send(uint32_t kind, const void* data, size_t n) {
     write_frame(h, data, n);
     --credits_;
     return send_seq_++;
+}
+
+void Channel::await_taken() {
+    usable();
+    while (credits_ < window_) take_one();
 }
 
 void Channel::usable() const {
@@ -226,7 +231,7 @@ void Channel::read_exact(uint8_t* p, size_t n, bool in_frame) {
     while (done < n) {
         size_t k = 0;
         try {
-            k = stream_->read_some(p + done, n - done, timeout_ms_);
+            k = stream_->read_some(p + done, n - done, in_frame || done > 0 ? std::min(timeout_ms_, frame_ms_) : timeout_ms_);
         } catch (const LinkError& e) {
             broken_ |= e.kind != Fail::peer_gone && (in_frame || done > 0);   // part of a frame is consumed: the next read would start mid-frame
             throw;

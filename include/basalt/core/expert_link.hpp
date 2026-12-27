@@ -36,6 +36,7 @@ constexpr uint32_t kMagic = 0x4b4c5342u;          // "BSLK" read as little-endia
 constexpr uint64_t kMaxPayload = 256ull << 20;    // a 16,384-token prompt chunk of bf16 rows fits with room
 constexpr size_t kHeaderBytes = 24;
 constexpr uint32_t kCreditKind = 0;
+constexpr int kFrameSilenceMs = 60 * 1000;        // a sender writes a frame in one go: a minute without a byte of it is a dead link
 
 struct Header {
     uint32_t magic = kMagic;
@@ -97,7 +98,12 @@ struct Frame {
 
 class Channel {
 public:
-    Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms);
+    /// `timeout_ms` is the longest wait for a frame, a credit or room to write; once a frame has begun to arrive its next bytes must come
+    /// within the shorter of it and `frame_ms`.
+    Channel(std::unique_ptr<ByteStream> stream, uint32_t window, int timeout_ms, int frame_ms = kFrameSilenceMs);
+    void set_timeout(int timeout_ms) { timeout_ms_ = timeout_ms; }
+    /// Waits until the other side has taken every frame sent so far.
+    void await_taken();
     /// Sends one data frame (kind >= 1) and returns its sequence; waits for a credit when none is left.
     uint64_t send(uint32_t kind, const void* data, size_t n);
     /// The next data frame, in order; returns one credit to the sender.
@@ -115,6 +121,7 @@ private:
     uint32_t window_;       // both sides are given the same one
     uint32_t credits_;
     int timeout_ms_;
+    int frame_ms_;
     uint64_t send_seq_ = 0;
     uint64_t recv_seq_ = 0;
     std::deque<Frame> pending_;
