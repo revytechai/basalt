@@ -1,0 +1,12 @@
+// a fixture for tools/check_duplicate_options.py, not compiled: --prompt-len handled twice in one chain, as model_run once did
+int parse(int argc, char** argv) {
+    int speed_len = 0, stream_len = 0;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--speed") speed_len = 1;
+        else if (a == "--prompt-len") speed_len = std::atoi(argv[++i]);
+        else if (a == "--stream-file") stream_len = 1;
+        else if (a == "--prompt-len") stream_len = std::atoi(argv[++i]);
+    }
+    return speed_len + stream_len;
+}
