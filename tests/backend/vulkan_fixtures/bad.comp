@@ -1,0 +1,5 @@
+#version 450
+// a fixture that breaks each Vulkan source rule, so the rule tests can show they bite: a double, a queue wait and no precise.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) buffer X { double x[]; };
+void main() { x[gl_GlobalInvocationID.x] = x[gl_GlobalInvocationID.x] * 2.0; }

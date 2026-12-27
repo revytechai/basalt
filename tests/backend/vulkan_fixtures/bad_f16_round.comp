@@ -1,0 +1,5 @@
+#version 450
+// a shader the rule vulkan_f16_round_trip_test must refuse: the f16 rounding done as pack then unpack, which a driver may fold to the identity
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Y { float y[]; };
+void main() { y[0] = unpackHalf2x16(packHalf2x16(vec2(y[0] * 3.0, 0.0))).x; }
