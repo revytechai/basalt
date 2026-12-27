@@ -1,0 +1,167 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The first half of decode attention over a selection of cells of a paged cache. One workgroup per (chunk of selected cells, kv head, query row):
+// the query heads that share the kv head (n_head / n_head_kv of them) are served from one read of the chunk's keys and values.
+//   s[h][j] = scale * q[h] . k[cell j]          (the selected cells in the order the selection lists them)
+//   m[h] = max_j s,  l[h] = sum_j exp(s - m),  acc[h][d] = sum_j exp(s - m) v[cell j][d]        -> the partials qsa_merge combines
+// A cell is read where the page table sends it: row = (table[cell / page_size] * n_head_kv + kv_head) * page_size + cell % page_size, a row
+// of head_dim values. The pools are f16 halves, or (KV_INT8) int8 codes with an f16 scale per 64 values, a value being the f16 nearest code * scale.
+// The sums over a chunk run in the cells' order and the maxima and sums over the workgroup in a fixed tree, so a chunk size always gives the same bits.
+layout(std430, binding = 0) readonly buffer Q { float q[]; };
+layout(std430, binding = 1) readonly buffer K0 { uint kw0[]; };
+layout(std430, binding = 2) readonly buffer K1 { uint kw1[]; };
+layout(std430, binding = 3) readonly buffer K2 { uint kw2[]; };
+layout(std430, binding = 4) readonly buffer K3 { uint kw3[]; };
+layout(std430, binding = 5) readonly buffer V0 { uint vw0[]; };
+layout(std430, binding = 6) readonly buffer V1 { uint vw1[]; };
+layout(std430, binding = 7) readonly buffer V2 { uint vw2[]; };
+layout(std430, binding = 8) readonly buffer V3 { uint vw3[]; };
+layout(std430, binding = 9) readonly buffer KS { uint ksw[]; };
+layout(std430, binding = 10) readonly buffer VS { uint vsw[]; };
+layout(std430, binding = 11) readonly buffer PT { int pt[]; };
+layout(std430, binding = 12) readonly buffer Sel { int sel[]; };
+layout(std430, binding = 13) buffer Part { float part[]; };
+// The pools are in up to four banks (a pool that fits one binding is bank 0 with the others bound to it, pages_per_bank above every page): a physical page p is
+// bank p / pages_per_bank, page p % pages_per_bank in it; each bank has its own element offset. A page past total_pages is not resident and reads as zeros.
+layout(push_constant) uniform Push {
+    uint n_head, n_head_kv, head_dim, page_size, cap, chunk, n_chunks, q_off, ks_off, vs_off, pt_off, sel_off, part_off;
+    uint k_off0, k_off1, k_off2, k_off3, v_off0, v_off1, v_off2, v_off3, pages_per_bank, total_pages;
+    float scale;
+} pc;
+#include "tree64.glsl"
+
+const uint kMaxG = 16u, kMaxHd = 256u, kMaxChunk = 128u;
+shared float sq[kMaxG * kMaxHd];
+shared float sp[kMaxG * kMaxChunk];
+
+uint kword(uint bank, uint i) {
+    switch (bank) { case 0u: return kw0[i]; case 1u: return kw1[i]; case 2u: return kw2[i]; default: return kw3[i]; }
+}
+uint vword(uint bank, uint i) {
+    switch (bank) { case 0u: return vw0[i]; case 1u: return vw1[i]; case 2u: return vw2[i]; default: return vw3[i]; }
+}
+uint k_off_of(uint bank) { return bank == 0u ? pc.k_off0 : bank == 1u ? pc.k_off1 : bank == 2u ? pc.k_off2 : pc.k_off3; }
+uint v_off_of(uint bank) { return bank == 0u ? pc.v_off0 : bank == 1u ? pc.v_off1 : bank == 2u ? pc.v_off2 : pc.v_off3; }
+
+// where a cell is for kv head g: its bank, its row in the bank (rows of head_dim values) and its row in the whole pool (the int8 scales' index)
+struct Where { bool ok; uint bank; uint row; uint grow; };
+Where where_of(int cell, uint g) {
+    Where w;
+    const uint page = uint(pt[pc.pt_off + uint(cell) / pc.page_size]);
+    const uint inpage = uint(cell) % pc.page_size;
+    w.ok = int(page) >= 0 && page < pc.total_pages;
+    w.bank = page / pc.pages_per_bank;
+    w.row = ((page - w.bank * pc.pages_per_bank) * pc.n_head_kv + g) * pc.page_size + inpage;
+    w.grow = (page * pc.n_head_kv + g) * pc.page_size + inpage;
+    return w;
+}
+
+// The nearest f16 to x (ties to even), as a float, by integer arithmetic: a driver may fold a pack to f16 followed by an unpack to the identity (the Mesa 25.2 lavapipe
+// does), which would leave the value unrounded. Magnitudes from 2^-14 round on the bit pattern to 10 mantissa bits (a carry runs into the exponent), those from 65520
+// are infinite, and the f16 subnormals are multiples of 2^-24, rounded by roundEven.
+float f16_round(float x) {
+    const uint b = floatBitsToUint(x);
+    const uint sign = b & 0x80000000u;
+    const uint a = b & 0x7FFFFFFFu;
+    if (a >= 0x7F800000u) return x;                                        // infinity, not a number
+    if (a >= 0x477FF000u) return uintBitsToFloat(sign | 0x7F800000u);      // 65520 and more: infinite in f16
+    if (a < 0x38800000u) return sign != 0u ? -roundEven(-x * 16777216.0) / 16777216.0 : roundEven(x * 16777216.0) / 16777216.0;
+    const uint r = (a + 0xFFFu + ((a >> 13u) & 1u)) & 0xFFFFE000u;
+    return uintBitsToFloat(sign | r);
+}
+float read_k(Where w, uint d) {
+    if (!w.ok) return 0.0;
+#ifdef KV_INT8
+    const uint b = k_off_of(w.bank) + w.row * pc.head_dim + d;
+    const int code = bitfieldExtract(int(kword(w.bank, b >> 2u)), int((b & 3u) * 8u), 8);
+    const uint se = pc.ks_off + w.grow * (pc.head_dim / 64u) + d / 64u;
+    const float scale = unpackHalf2x16(ksw[se >> 1u])[se & 1u];
+    return f16_round(float(code) * scale);
+#else
+    const uint e = k_off_of(w.bank) + w.row * pc.head_dim + d;
+    return unpackHalf2x16(kword(w.bank, e >> 1u))[e & 1u];
+#endif
+}
+float read_v(Where w, uint d) {
+    if (!w.ok) return 0.0;
+#ifdef KV_INT8
+    const uint b = v_off_of(w.bank) + w.row * pc.head_dim + d;
+    const int code = bitfieldExtract(int(vword(w.bank, b >> 2u)), int((b & 3u) * 8u), 8);
+    const uint se = pc.vs_off + w.grow * (pc.head_dim / 64u) + d / 64u;
+    const float scale = unpackHalf2x16(vsw[se >> 1u])[se & 1u];
+    return f16_round(float(code) * scale);
+#else
+    const uint e = v_off_of(w.bank) + w.row * pc.head_dim + d;
+    return unpackHalf2x16(vword(w.bank, e >> 1u))[e & 1u];
+#endif
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x;
+    const uint c = gl_WorkGroupID.x;
+    const uint g = gl_WorkGroupID.y % pc.n_head_kv;
+    const uint qi = gl_WorkGroupID.y / pc.n_head_kv;
+    const uint G = pc.n_head / pc.n_head_kv, hd = pc.head_dim;
+    const uint row_sel = pc.sel_off + qi * (1u + pc.cap);
+    const uint count = min(uint(sel[row_sel]), pc.cap);
+    const uint start = c * pc.chunk;
+    const uint nvalid = start < count ? min(count - start, pc.chunk) : 0u;
+    const uint block = pc.n_chunks * pc.n_head * (hd + 2u);
+    const uint base = pc.part_off + qi * block;
+    const uint m_base = base + pc.n_chunks * pc.n_head * hd + c * pc.n_head + g * G;
+    const uint l_base = m_base + pc.n_chunks * pc.n_head;
+    if (nvalid == 0u) {   // uniform over the workgroup: a chunk past the selection holds nothing
+        for (uint hh = 0u; hh < G; ++hh) {
+            for (uint d = t; d < hd; d += kLocal) part[base + (c * pc.n_head + g * G + hh) * hd + d] = 0.0;
+            if (t == 0u) { part[m_base + hh] = -1.0e30; part[l_base + hh] = 0.0; }
+        }
+        return;
+    }
+    for (uint i = t; i < G * hd; i += kLocal) sq[i] = q[pc.q_off + (qi * pc.n_head + g * G) * hd + i];
+    barrier();
+    // the scores of the chunk's cells, a cell to an invocation
+    for (uint j = t; j < nvalid; j += kLocal) {
+        const Where row = where_of(sel[row_sel + 1u + start + j], g);
+        float dots[kMaxG];
+        for (uint hh = 0u; hh < kMaxG; ++hh) dots[hh] = 0.0;
+        for (uint d = 0u; d < hd; ++d) {
+            const float kv = read_k(row, d);
+            for (uint hh = 0u; hh < G; ++hh) dots[hh] += sq[hh * hd + d] * kv;
+        }
+        for (uint hh = 0u; hh < G; ++hh) sp[hh * kMaxChunk + j] = dots[hh] * pc.scale;
+    }
+    barrier();
+    // per query head: the chunk's max, then p = exp(s - m) and its sum
+    for (uint hh = 0u; hh < G; ++hh) {
+        float mine = -1.0e30;
+        for (uint j = t; j < nvalid; j += kLocal) mine = max(mine, sp[hh * kMaxChunk + j]);
+        const float m = tree_max(mine);
+        float sum = 0.0;
+        for (uint j = t; j < nvalid; j += kLocal) {
+            const float p = exp(sp[hh * kMaxChunk + j] - m);
+            sp[hh * kMaxChunk + j] = p;
+            sum += p;
+        }
+        const float l = tree_sum(sum);
+        if (t == 0u) { part[m_base + hh] = m; part[l_base + hh] = l; }
+    }
+    barrier();
+    // acc[h][d] = sum_j p[h][j] v[j][d] in the cells' order; an invocation owns the dims t, t + 64, ...
+    float acc[4][kMaxG];
+    for (uint i = 0u; i < 4u; ++i)
+        for (uint hh = 0u; hh < kMaxG; ++hh) acc[i][hh] = 0.0;
+    for (uint j = 0u; j < nvalid; ++j) {
+        const Where row = where_of(sel[row_sel + 1u + start + j], g);
+        for (uint i = 0u; i < 4u; ++i) {
+            const uint d = t + i * kLocal;
+            if (d >= hd) break;
+            const float vv = read_v(row, d);
+            for (uint hh = 0u; hh < G; ++hh) acc[i][hh] += sp[hh * kMaxChunk + j] * vv;
+        }
+    }
+    for (uint i = 0u; i < 4u; ++i) {
+        const uint d = t + i * kLocal;
+        if (d >= hd) break;
+        for (uint hh = 0u; hh < G; ++hh) part[base + (c * pc.n_head + g * G + hh) * hd + d] = acc[i][hh];
+    }
+}

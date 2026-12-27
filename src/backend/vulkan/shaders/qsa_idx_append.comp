@@ -1,0 +1,76 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The indexer's key append and pooling, for a window of rows (the cells in order, one workgroup, an invocation a key dimension). Per row, cell p (relative to the
+// sequence's first cell; a negative or past-the-end cell is skipped):
+//   the raw key is rounded through half and stored in tail slot p % R when the slot is not the last of the block;
+//   when the cell is 0 or completes a block (slot R - 1): the block's keys summed in cell order (cell 0's key stands for all four of the spare, at p = 0), the mean,
+//   the weighted RMS norm (scale = rsqrt(mean(mean^2) + eps), value = scale * mean * gamma), and the NEOX rotation of the first n_rot dims by the rope table's
+//   row pos_base + R * block (row 0 for the spare) into pooled row `block`; the spare row after it holds `dead`, the cell-0 key's pooled value; block_pos records
+//   the rotation row of the last completed block.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Raw { float raw[]; };
+layout(std430, binding = 1) readonly buffer Pos { int pos[]; };
+layout(std430, binding = 2) readonly buffer Gamma { float gamma[]; };
+layout(std430, binding = 3) buffer Tail { float tail[]; };
+layout(std430, binding = 4) buffer Dead { float dead[]; };
+layout(std430, binding = 5) buffer Pooled { float pooled[]; };
+layout(std430, binding = 6) buffer BlockPos { int block_pos[]; };
+layout(std430, binding = 7) readonly buffer Table { float rope[]; };
+layout(push_constant) uniform Push {
+    uint rows, idx_dim, idx_block, n_rot, max_cells, pos_base, raw_offset, pos_offset, gamma_offset, tail_offset, dead_offset, pooled_offset, bp_offset, rope_offset;
+    float eps;
+} pc;
+#include "half_bits.glsl"
+
+const uint kLocal = 256u;
+shared float g_red[kLocal];
+shared float g_val[kLocal];
+
+void main() {
+    const uint d = gl_LocalInvocationID.x, D = pc.idx_dim, R = pc.idx_block;
+    const bool live = d < D;
+    for (uint t = 0u; t < pc.rows; ++t) {
+        const int pi = pos[pc.pos_offset + t];   // uniform over the workgroup
+        if (pi < 0 || uint(pi) >= pc.max_cells) continue;
+        const uint p = uint(pi), slot = p % R;
+        float incoming = 0.0;
+        if (live) {
+            incoming = f16_bits_to_f32(f32_to_f16_bits(raw[pc.raw_offset + t * D + d]));   // SET_ROWS stores half, GET_ROWS widens exactly
+            if (slot < R - 1u) tail[pc.tail_offset + slot * D + d] = incoming;
+        }
+        if (p != 0u && slot != R - 1u) continue;
+        float mean = 0.0;
+        if (live) {
+            precise float sum = p == 0u ? incoming : tail[pc.tail_offset + d];
+            for (uint j = 1u; j < R; ++j) sum = sum + ((p == 0u || j == R - 1u) ? incoming : tail[pc.tail_offset + j * D + d]);
+            mean = sum * (1.0 / float(R));
+        }
+        g_red[d] = mean * mean;
+        barrier();
+        for (uint half_size = kLocal / 2u; half_size > 0u; half_size >>= 1u) {
+            if (d < half_size) g_red[d] += g_red[d + half_size];
+            barrier();
+        }
+        const float scale = inversesqrt(g_red[0] / float(D) + pc.eps);
+        barrier();   // g_red is read by every invocation before it is written again
+        precise float value = (scale * mean) * (live ? gamma[pc.gamma_offset + d] : 0.0);
+        g_val[d] = value;
+        barrier();
+        const uint b = p / R;
+        const uint rope_row = p == 0u ? 0u : pc.pos_base + R * b;
+        if (live) {
+            float y = value;
+            if (d < pc.n_rot) {
+                const uint half_rot = max(pc.n_rot / 2u, 1u), pair = d % half_rot;   // never a division by zero, also where a compiler works out both ways of the branch
+                const float c = rope[pc.rope_offset + rope_row * pc.n_rot + pair], s = rope[pc.rope_offset + rope_row * pc.n_rot + half_rot + pair];
+                const float a = g_val[pair], z = g_val[pair + half_rot];
+                y = d < half_rot ? a * c - z * s : a * s + z * c;
+            }
+            pooled[pc.pooled_offset + b * D + d] = y;
+            if (p == 0u) dead[pc.dead_offset + d] = y;
+            else pooled[pc.pooled_offset + (b + 1u) * D + d] = dead[pc.dead_offset + d];
+            if (d == 0u && p != 0u) block_pos[pc.bp_offset] = int(rope_row);
+        }
+        barrier();   // g_val is read by the rotation of every invocation before the next row writes it
+    }
+}

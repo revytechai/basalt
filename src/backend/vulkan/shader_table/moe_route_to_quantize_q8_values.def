@@ -1,0 +1,8 @@
+BASALT_SHADER(MoeRoute, moe_route, 3, 8, false)
+BASALT_SHADER(MoeGateUpNvfp4, moe_gate_up_nvfp4, 4, 13, false)
+BASALT_SHADER(MoeGateUpMxfp8, moe_gate_up_mxfp8, 4, 13, false)
+BASALT_SHADER(MoeDownNvfp4, moe_down_nvfp4, 4, 13, false)
+BASALT_SHADER(MoeDownMxfp8, moe_down_mxfp8, 4, 13, false)
+BASALT_SHADER(MoeCombine, moe_combine, 4, 8, false)
+BASALT_SHADER(QuantizeQ8Blocks, quantize_q8_0_blocks, 2, 4, false)
+BASALT_SHADER(QuantizeQ8Values, quantize_q8_0_values, 2, 4, false)

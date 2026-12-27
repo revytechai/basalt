@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_integer_dot_product : require
+// y[r] = sum_k w[r][k] * x[k] with w Q8_0 rows and x already quantised to Q8_0 blocks (quantize_act.comp): per block the 32 products
+// are 8 packed int8 dot products (dotPacked4x8EXT), scaled by d_w * d_x. Needs VK_KHR_shader_integer_dot_product.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer W { uint q8_words[]; };
+layout(std430, binding = 1) readonly buffer Scales { float xs[]; };
+layout(std430, binding = 2) readonly buffer Qs { uint xq[]; };
+layout(std430, binding = 3) buffer Y { float y[]; };
+layout(push_constant) uniform Push { uint k, rows, w_byte_offset, x_block_offset, y_offset; } pc;
+#include "q8_0.glsl"
+#include "reduce.glsl"
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) return;   // uniform over the workgroup
+    const uint blocks = pc.k / 32u;
+    float sum = 0.0;
+    for (uint b = gl_LocalInvocationID.x; b < blocks; b += kReduceLocal) {
+        const uint block_byte = pc.w_byte_offset + (row * blocks + b) * 34u;
+        int dot = 0;
+        for (uint g = 0u; g < 8u; ++g)
+            dot += dotPacked4x8EXT(int(q8_word_unaligned(block_byte + 2u + 4u * g)), int(xq[(pc.x_block_offset + b) * 8u + g]));
+        sum += q8_scale(block_byte) * xs[pc.x_block_offset + b] * float(dot);
+    }
+    const float total = reduce_add(sum);
+    if (gl_LocalInvocationID.x == 0u) y[pc.y_offset + row] = total;
+}

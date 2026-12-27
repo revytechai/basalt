@@ -1,0 +1,94 @@
+#version 450
+// The `top` largest of each row of f32 logits, best first; ties go to the lower index; a NaN is never listed. Two stages, one dispatch each (stage in the push):
+//   stage 0: a workgroup an (row, chunk of 4096 elements) keeps that chunk's best `top` in scratch (scores at [base, base + top), ids as bits at [base + top, base + 2 top),
+//            base = (row * chunks + chunk) * 2 top); a chunk with fewer numbers than `top` ends with id -1 and score -inf.
+//   stage 1: a workgroup a row merges its chunks' lists (the same selection over the candidates, ids -1 skipped) into ids and scores, padded with id -1 and score -inf.
+// The selection is `top` rounds; a round takes the best element that comes strictly after the last one taken in the order (larger value first, then lower index), so equals
+// are taken in index order and nothing is taken twice. Each invocation scans a stride, a shared tree merges them.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Logits { float logits[]; };
+layout(std430, binding = 1) buffer Scratch { float scratch[]; };
+layout(std430, binding = 2) buffer Ids { int out_ids[]; };
+layout(std430, binding = 3) buffer Scores { float out_scores[]; };
+layout(push_constant) uniform Push { uint stage, rows, n, top, chunks, logits_offset, scratch_offset, ids_offset, scores_offset; } pc;
+
+const uint kChunk = 4096u;
+const uint kNone = 0xFFFFFFFFu;
+shared float g_val[256];
+shared uint g_idx[256];
+
+// a comes strictly before b in the order: larger value, then lower index
+bool before(float av, uint ai, float bv, uint bi) { return av > bv || (av == bv && ai < bi); }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint row = gl_WorkGroupID.y;
+    const uint chunk = gl_WorkGroupID.x;
+    float last_v = 0.0;
+    uint last_i = kNone;   // nothing taken yet
+    for (uint j = 0u; j < pc.top; ++j) {
+        float best = 0.0;
+        uint best_i = kNone;
+        uint count, lo;
+        if (pc.stage == 0u) { lo = chunk * kChunk; count = min(kChunk, pc.n - lo); }
+        else { lo = 0u; count = pc.chunks * pc.top; }
+        for (uint k = tid; k < count; k += 256u) {
+            float v;
+            uint id;
+            if (pc.stage == 0u) {
+                id = lo + k;
+                v = logits[pc.logits_offset + row * pc.n + id];
+            } else {
+                const uint c = k / pc.top, e = k % pc.top;
+                const uint base = (row * pc.chunks + c) * 2u * pc.top;
+                const int stored = floatBitsToInt(scratch[pc.scratch_offset + base + pc.top + e]);
+                if (stored < 0) continue;
+                id = uint(stored);
+                v = scratch[pc.scratch_offset + base + e];
+            }
+            if (isnan(v)) continue;
+            if (last_i != kNone && !before(last_v, last_i, v, id)) continue;   // taken already (not after the last taken)
+            if (best_i == kNone || before(v, id, best, best_i)) { best = v; best_i = id; }
+        }
+        g_val[tid] = best;
+        g_idx[tid] = best_i;
+        barrier();
+        for (uint s = 128u; s > 0u; s >>= 1u) {
+            if (tid < s) {
+                const uint oi = g_idx[tid + s];
+                if (oi != kNone && (g_idx[tid] == kNone || before(g_val[tid + s], oi, g_val[tid], g_idx[tid]))) { g_val[tid] = g_val[tid + s]; g_idx[tid] = oi; }
+            }
+            barrier();
+        }
+        const float tv = g_val[0];
+        const uint ti = g_idx[0];
+        barrier();   // everyone has read slot 0 before the next round writes it
+        if (tid == 0u) {
+            if (pc.stage == 0u) {
+                const uint base = (row * pc.chunks + chunk) * 2u * pc.top;
+                scratch[pc.scratch_offset + base + j] = ti == kNone ? uintBitsToFloat(0xFF800000u) : tv;
+                scratch[pc.scratch_offset + base + pc.top + j] = intBitsToFloat(ti == kNone ? -1 : int(ti));
+            } else {
+                out_scores[pc.scores_offset + row * pc.top + j] = ti == kNone ? uintBitsToFloat(0xFF800000u) : tv;
+                out_ids[pc.ids_offset + row * pc.top + j] = ti == kNone ? -1 : int(ti);
+            }
+        }
+        if (ti == kNone) {   // nothing more: the rest of the list is the padding (written by tid 0 below)
+            if (tid == 0u) {
+                for (uint r = j + 1u; r < pc.top; ++r) {
+                    if (pc.stage == 0u) {
+                        const uint base = (row * pc.chunks + chunk) * 2u * pc.top;
+                        scratch[pc.scratch_offset + base + r] = uintBitsToFloat(0xFF800000u);
+                        scratch[pc.scratch_offset + base + pc.top + r] = intBitsToFloat(-1);
+                    } else {
+                        out_scores[pc.scores_offset + row * pc.top + r] = uintBitsToFloat(0xFF800000u);
+                        out_ids[pc.ids_offset + row * pc.top + r] = -1;
+                    }
+                }
+            }
+            return;
+        }
+        last_v = tv;
+        last_i = ti;
+    }
+}

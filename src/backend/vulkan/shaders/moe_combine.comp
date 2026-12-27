@@ -1,0 +1,20 @@
+#version 450
+// out[r][c] = sum_j weights[r][j] * parts[r][j][c] in expert order (the first product rounds, each later one is fused into the sum),
+// then the shared row added once, unweighted. `precise` and fma() pin the rounding: no driver may fuse the first product into the
+// sum, reassociate, or leave a later product unfused. One invocation a column, the row in the y axis.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Parts { float parts[]; };
+layout(std430, binding = 1) readonly buffer Weights { float w[]; };
+layout(std430, binding = 2) readonly buffer Shared { float shared_row[]; };
+layout(std430, binding = 3) buffer Out { float o[]; };
+layout(push_constant) uniform Push { uint n, k, rows, parts_offset, w_offset, shared_offset, out_offset, has_shared; } pc;
+
+void main() {
+    const uint col = gl_GlobalInvocationID.x, row = gl_WorkGroupID.y;
+    if (col >= pc.n || row >= pc.rows) return;
+    const uint base = pc.parts_offset + row * pc.k * pc.n + col;
+    precise float sum = parts[base] * w[pc.w_offset + row * pc.k];
+    for (uint j = 1u; j < pc.k; ++j) sum = fma(parts[base + j * pc.n], w[pc.w_offset + row * pc.k + j], sum);
+    if (pc.has_shared != 0u) sum = sum + shared_row[pc.shared_offset + row * pc.n + col];
+    o[pc.out_offset + row * pc.n + col] = sum;
+}

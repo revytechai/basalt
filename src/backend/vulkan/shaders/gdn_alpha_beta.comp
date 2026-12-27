@@ -1,0 +1,43 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// alpha and beta of the gated delta-net: two BF16 rows of n_embd against the row's f32 activation (each half widened by a 16-bit shift, f32 FMA, a
+// fixed tree over the sums), then gate = softplus(alpha + dt) * ssm_a and beta = sigmoid(beta). One workgroup a (row, value head).
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) readonly buffer Wa { uint wa[]; };
+layout(std430, binding = 2) readonly buffer Wb { uint wb[]; };
+layout(std430, binding = 3) readonly buffer Dt { float dt[]; };
+layout(std430, binding = 4) readonly buffer A { float ssm_a[]; };
+layout(std430, binding = 5) buffer Gate { float gate[]; };
+layout(std430, binding = 6) buffer Beta { float beta[]; };
+layout(push_constant) uniform Push { uint rows, n_embd, h_v, x_offset, wa_offset, wb_offset, dt_offset, a_offset, gate_offset, beta_offset; } pc;
+#include "tree64.glsl"
+
+float bf16_at(bool second, uint e) {
+    const uint word = second ? wb[e >> 1u] : wa[e >> 1u];
+    return uintBitsToFloat(((word >> ((e & 1u) * 16u)) & 0xFFFFu) << 16u);
+}
+
+// log(1 + x) for x >= 0, accurate for a tiny x (the plain log of 1 + x would lose it)
+float log1p_(float v) {
+    const float u = 1.0 + v;
+    return u == 1.0 ? v : log(u) * v / (u - 1.0);
+}
+
+void main() {
+    const uint id = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = id / pc.h_v, j = id % pc.h_v;
+    if (t >= pc.rows) return;   // uniform over the workgroup
+    precise float a = 0.0, b = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n_embd; i += kLocal) {
+        const float xv = x[pc.x_offset + t * pc.n_embd + i];
+        a = fma(bf16_at(false, pc.wa_offset + j * pc.n_embd + i), xv, a);
+        b = fma(bf16_at(true, pc.wb_offset + j * pc.n_embd + i), xv, b);
+    }
+    const float alpha = tree_sum(a), braw = tree_sum(b);
+    if (gl_LocalInvocationID.x == 0u) {
+        const float v = alpha + dt[pc.dt_offset + j];
+        const float sp = v > 20.0 ? v : (v > 0.0 ? v + log1p_(exp(-v)) : log1p_(exp(v)));
+        gate[pc.gate_offset + t * pc.h_v + j] = sp * ssm_a[pc.a_offset + j];
+        beta[pc.beta_offset + t * pc.h_v + j] = 1.0 / (1.0 + exp(-braw));
+    }
+}

@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// out[r][i] = exp(x[r][i] - max) / sum(exp(x[r] - max)): one workgroup per row, the maximum, then the sum, in f32.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) buffer O { float o[]; };
+layout(push_constant) uniform Push { uint n; uint rows; uint x_offset; uint o_offset; } pc;
+#include "reduce.glsl"
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) return;   // uniform over the workgroup
+    const uint base = row * pc.n;
+    float best = -3.4028235e38;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kReduceLocal) best = max(best, x[pc.x_offset + base + i]);
+    best = reduce_max(best);
+    float sum = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kReduceLocal) sum += exp(x[pc.x_offset + base + i] - best);
+    const float inv = 1.0 / reduce_add(sum);
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kReduceLocal)
+        o[pc.o_offset + base + i] = exp(x[pc.x_offset + base + i] - best) * inv;
+}

@@ -1,0 +1,4 @@
+// MICROBENCH variants (tests/backend/vulkan_microbench.cpp): the same ops built other ways, to find what the slow ones cost; none is used by a model.
+// The variants from here on are opt-in (BASALT_OPT_IN): no default path runs them: nothing a default path runs may be listed after it.
+BASALT_SHADER(BenchStreamRead, bench_stream_read, 2, 2, false)
+BASALT_OPT_IN(BenchStreamRead)

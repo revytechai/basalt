@@ -1,0 +1,3 @@
+BASALT_SHADER_PAIR(MatvecQ8, matvec_q8_0, 3, 5, true)
+BASALT_SHADER(QuantizeAct, quantize_act, 3, 2, false)
+BASALT_SHADER_INT_DOT(MatvecQ8Dot, matvec_q8_0_dot, 4, 5, true, MatvecQ8)   // without a glslc that knows GL_EXT_integer_dot_product (cmake/glslc_check.cmake) the module is MatvecQ8's: never asked for, no device takes the path (int_dot_shader_built)

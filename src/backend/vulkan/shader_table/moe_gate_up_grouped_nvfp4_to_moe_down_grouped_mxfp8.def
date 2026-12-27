@@ -1,0 +1,4 @@
+BASALT_SHADER(MoeGateUpGroupedNvfp4, moe_gate_up_grouped_nvfp4, 6, 20, false)
+BASALT_SHADER(MoeGateUpGroupedMxfp8, moe_gate_up_grouped_mxfp8, 6, 20, false)
+BASALT_SHADER(MoeDownGroupedNvfp4, moe_down_grouped_nvfp4, 6, 20, false)
+BASALT_SHADER(MoeDownGroupedMxfp8, moe_down_grouped_mxfp8, 6, 20, false)

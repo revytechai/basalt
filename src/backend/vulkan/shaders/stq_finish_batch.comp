@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// stq_finish.comp across the pairs of a layer: v = H (v) * svh over a block of 128 values of a pair's row, the transform's butterfly order and scale as stq_finish.comp does them, `svh`
+// read from the pair's own expert's blob (stq_batch.glsl). One workgroup a (block, pair); the dispatch of bank `pc.bank` does the pairs in that bank.
+//   mode 0: the gate's and the up's finish, in place over [which][p][F] (v_in and v_out are one buffer and one place); y = which * C + p.
+//   mode 1: the down's finish of the row p of v_in ([pair][H]), written at the row `dst` of v_out (the groups table): the result lands where the combine reads it; y = p.
+layout(std430, binding = 0) readonly buffer Blobs { uint blob_words[]; };
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) readonly buffer Types { int types[]; };
+layout(std430, binding = 3) readonly buffer Table { int table[]; };
+layout(std430, binding = 4) readonly buffer Groups { int groups[]; };
+layout(std430, binding = 5) buffer VIn { float v_in[]; };
+layout(std430, binding = 6) buffer VOut { float v_out[]; };
+layout(push_constant) uniform Push {
+    uint H, F, C, blob_base, bank, bank_bytes, n_banks, ids_offset, types_offset, groups_offset, n_groups;
+    uint mode, n_in, act_rows, x_offset, qi_offset, d_offset, v_offset, out_offset, out_rows;
+    float had_scale;
+} pc;
+#include "tree64.glsl"
+#include "stq_batch.glsl"
+
+const uint kBlock = 128u;
+shared float g_h[kBlock];
+
+void main() {
+    const uint block = gl_WorkGroupID.x, lid = gl_LocalInvocationID.x, y = gl_WorkGroupID.y;   // uniform over the workgroup
+    const uint which = pc.mode == 0u ? y / pc.C : 0u, p = pc.mode == 0u ? y % pc.C : y;
+    uint blob, type;
+    if (!stq_locate(p, blob, type)) return;
+    const uint vb = 3u * stq_matrix_bytes(type);
+    uint ibase, obase, sbase;
+    if (pc.mode == 0u) {
+        ibase = pc.v_offset + (which * pc.C + p) * pc.F + block * kBlock;
+        obase = pc.out_offset + (which * pc.C + p) * pc.F + block * kBlock;
+        sbase = ((blob + vb + 2u * pc.H + which * 2u * (pc.H + pc.F)) >> 1u) + block * kBlock;   // svh_g, then svh_u 2 (H + F) bytes on
+    } else {
+        const uint dst = uint(groups[pc.groups_offset + 2u * pc.n_groups + 2u * p + 1u]);
+        if (dst >= pc.out_rows) return;
+        ibase = pc.v_offset + p * pc.H + block * kBlock;
+        obase = pc.out_offset + dst * pc.H + block * kBlock;
+        sbase = ((blob + vb + 4u * (pc.H + pc.F) + 2u * pc.F) >> 1u) + block * kBlock;   // svh_d
+    }
+    for (uint i = lid; i < kBlock; i += kLocal) g_h[i] = v_in[ibase + i];
+    barrier();
+    for (uint len = 1u; len < kBlock; len <<= 1u) {
+        const uint j = (lid / len) * 2u * len + (lid % len);
+        precise float a = g_h[j] + g_h[j + len];
+        precise float c = g_h[j] - g_h[j + len];
+        g_h[j] = a;
+        g_h[j + len] = c;
+        barrier();
+    }
+    for (uint i = lid; i < kBlock; i += kLocal) {
+        precise float scaled = g_h[i] * pc.had_scale;
+        precise float out_v = scaled * stq_f16_at(sbase + i);
+        v_out[obase + i] = out_v;
+    }
+}

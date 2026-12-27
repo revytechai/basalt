@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The STQ-Trellis finish, in place: v = H (v) * svh over each block of 128 rows of a token's output, the transform's butterfly order and the
+// 1/sqrt(128) scale as the CPU's exl3_finish does them (scale first, then svh). One workgroup a (block, token); no subgroup operation.
+layout(std430, binding = 0) buffer V { float v[]; };
+layout(std430, binding = 1) readonly buffer Svh { uint svh[]; };   // f16 halves, two a word
+layout(push_constant) uniform Push { uint n, v_offset, svh_offset; float had_scale; } pc;
+#include "tree64.glsl"
+
+const uint kBlock = 128u;
+shared float g_h[kBlock];
+
+float f16_at(uint idx) { return unpackHalf2x16(svh[idx >> 1u])[idx & 1u]; }
+
+void main() {
+    const uint block = gl_WorkGroupID.x, token = gl_WorkGroupID.y, lid = gl_LocalInvocationID.x;
+    const uint vbase = pc.v_offset + token * pc.n + block * kBlock, sbase = pc.svh_offset + block * kBlock;
+    for (uint i = lid; i < kBlock; i += kLocal) g_h[i] = v[vbase + i];
+    barrier();
+    for (uint len = 1u; len < kBlock; len <<= 1u) {
+        const uint j = (lid / len) * 2u * len + (lid % len);
+        precise float a = g_h[j] + g_h[j + len];
+        precise float c = g_h[j] - g_h[j + len];
+        g_h[j] = a;
+        g_h[j + len] = c;
+        barrier();
+    }
+    for (uint i = lid; i < kBlock; i += kLocal) {
+        precise float scaled = g_h[i] * pc.had_scale;
+        precise float out_v = scaled * f16_at(sbase + i);
+        v[vbase + i] = out_v;
+    }
+}

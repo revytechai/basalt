@@ -1,0 +1,6 @@
+BASALT_SHADER(MatvecI8Rows, matvec_i8_rows, 4, 9, false)
+BASALT_SHADER(MatvecFp8Rows, matvec_fp8_rows, 4, 9, false)
+BASALT_SHADER(MatvecBf16, matvec_bf16, 3, 8, false)
+BASALT_SHADER(W8a8Quantize, w8a8_quantize, 3, 3, false)
+BASALT_SHADER(HeadI8, head_i8, 5, 7, false)
+BASALT_SHADER(Iq4nlRows, iq4nl_rows, 3, 7, false)

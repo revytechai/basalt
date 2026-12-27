@@ -1,0 +1,4 @@
+BASALT_SHADER(StqPrep, stq_prep, 4, 6, false)
+BASALT_SHADER(StqRows, stq_rows, 4, 12, false)
+BASALT_SHADER(StqFinish, stq_finish, 2, 4, false)
+BASALT_SHADER(StqSwiglu, stq_swiglu, 3, 5, false)

@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The coding pass of the dense matrix products (KernelChoices::dense_matrix): the f32 activation rows of a window become fp16 values and one f32 scale a token, so that a
+// cooperative matrix of fp16 can multiply them by fp16 weights (dense_matrix.comp).
+//   scale: the smallest power of two not below the row's largest magnitude. A row of zeros has the scale 0 and all its values 0.
+//   value: x / scale, rounded to nearest fp16. The scale is a power of two, so the division is exact and only the fp16 rounding is left.
+//   a row with an infinity or a NaN gets the scale NaN, so its outputs are NaN. The row is told apart by the bits, not by isnan: a driver may assume that isnan never holds, and max() may drop
+//   a NaN. The values of such a row are 0; the NaN of the scale is what its outputs carry.
+// One workgroup a token: 256 invocations over the row, a tree for the largest magnitude, then the values. The padded rows (the window's last tile of 16 tokens) are written as zeros, so
+// that the product's loads of a partial tile read nothing that was never written.
+// The values are [tokens][K] of fp16, two to a word (the low half is the first value); the scales are [tokens] of f32. Both start at the start of their buffers (the op's scratch).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) writeonly buffer Values { uint values[]; };
+layout(std430, binding = 2) writeonly buffer Scales { float scales[]; };
+layout(push_constant) uniform Push { uint tokens, padded, n, x_offset; } pc;
+#include "half_bits.glsl"
+#include "scale_bits.glsl"
+
+shared float s_max[256];   // the magnitudes of the row, one an invocation
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x, token = gl_WorkGroupID.x;
+    const bool live = token < pc.tokens;
+    float m = 0.0;
+    if (live) {
+        for (uint i = tid; i < pc.n; i += 256u) {
+            const float v = x[pc.x_offset + token * pc.n + i];
+            const uint b = floatBitsToUint(v);
+            m = max(m, (b & 0x7F800000u) == 0x7F800000u ? uintBitsToFloat(0x7F800000u) : abs(v));   // an infinity or a NaN counts as the largest magnitude
+        }
+    }
+    s_max[tid] = m;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) s_max[tid] = max(s_max[tid], s_max[tid + s]);
+        barrier();
+    }
+    const float amax = s_max[0];
+    const bool bad = live && floatBitsToUint(amax) == 0x7F800000u;   // the row holds an infinity or a NaN
+    const float scale = bad ? uintBitsToFloat(0x7FC00000u) : uintBitsToFloat(scale_bits(amax));
+    if (tid == 0u) scales[token] = live ? scale : 0.0;
+    // the values: two a word, the low half the first
+    const uint words = pc.n / 2u;
+    for (uint w = tid; w < words; w += 256u) {
+        float v0 = 0.0, v1 = 0.0;
+        if (live && scale != 0.0) {
+            const uint i = w * 2u;
+            v0 = x[pc.x_offset + token * pc.n + i] / scale;
+            v1 = x[pc.x_offset + token * pc.n + i + 1u] / scale;
+        }
+        const uint h0 = f32_to_f16_bits(v0), h1 = f32_to_f16_bits(v1);
+        values[token * words + w] = h0 | (h1 << 16u);
+    }
+}

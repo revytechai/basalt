@@ -1,0 +1,86 @@
+#version 450
+// The router of moe_route.comp with the selection by RANK instead of k passes of a tree: the same softmax (the same fixed trees, so the same probabilities bit for bit), then every
+// expert counts the experts that beat it (a larger probability, or an equal one at a lower index: the order of the k passes' "the lower index wins an exact tie") in one scan of shared memory.
+// An expert of rank r < k is the r-th pick: its id goes to ids[r] and its probability to the sums the weights are made of, in the order the passes took them. No barrier per pass: about a
+// fifth of the barriers of moe_route.comp, the dependent chain that bounds a one-row router. n_expert <= 512, k <= 16.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Logits { float logits[]; };
+layout(std430, binding = 1) buffer Ids { int ids[]; };
+layout(std430, binding = 2) buffer Weights { float weights[]; };
+layout(push_constant) uniform Push { uint n_expert, k, rows, logits_offset, ids_offset, weights_offset, renorm; float floor_; } pc;
+
+const uint kLocal = 256u, kMaxExperts = 512u, kMaxK = 16u;
+const float kLowest = -3.4028234e38;   // the value a NaN probability takes: below every real one
+shared float g_p[kMaxExperts];
+shared float g_val[kLocal];
+shared float g_selected[kMaxK];
+
+float tree_sum(float v) {
+    g_val[gl_LocalInvocationID.x] = v;
+    barrier();
+    for (uint half_size = kLocal / 2u; half_size > 0u; half_size >>= 1u) {
+        if (gl_LocalInvocationID.x < half_size) g_val[gl_LocalInvocationID.x] += g_val[gl_LocalInvocationID.x + half_size];
+        barrier();
+    }
+    const float total = g_val[0];
+    barrier();
+    return total;
+}
+
+float tree_max(float v) {
+    g_val[gl_LocalInvocationID.x] = v;
+    barrier();
+    for (uint half_size = kLocal / 2u; half_size > 0u; half_size >>= 1u) {
+        if (gl_LocalInvocationID.x < half_size) g_val[gl_LocalInvocationID.x] = max(g_val[gl_LocalInvocationID.x], g_val[gl_LocalInvocationID.x + half_size]);
+        barrier();
+    }
+    const float best = g_val[0];
+    barrier();
+    return best;
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) return;   // uniform over the workgroup
+    const uint tid = gl_LocalInvocationID.x;
+    const uint l0 = pc.logits_offset + row * pc.n_expert;
+
+    float m = -3.4028234e38;
+    for (uint e = tid; e < pc.n_expert; e += kLocal) m = max(m, logits[l0 + e]);
+    m = tree_max(m);
+
+    float s = 0.0;
+    for (uint e = tid; e < pc.n_expert; e += kLocal) {
+        const float x = exp(logits[l0 + e] - m);
+        g_p[e] = x;
+        s += x;
+    }
+    const float inv = 1.0 / tree_sum(s);   // the barrier inside publishes g_p
+    for (uint e = tid; e < pc.n_expert; e += kLocal) {
+        const float p = g_p[e] * inv;
+        g_p[e] = isnan(p) ? kLowest : p;
+    }
+    barrier();
+
+    for (uint e = tid; e < pc.n_expert; e += kLocal) {
+        const float mine = g_p[e];
+        uint rank = 0u;
+        for (uint o = 0u; o < pc.n_expert; ++o) {
+            const float other = g_p[o];
+            if (other > mine || (other == mine && o < e)) ++rank;
+        }
+        if (rank < pc.k) {
+            ids[pc.ids_offset + row * pc.k + rank] = int(e);
+            g_selected[rank] = mine;
+        }
+    }
+    barrier();
+
+    if (tid == 0u) {
+        float total = 0.0;
+        for (uint i = 0u; i < pc.k; ++i) total += g_selected[i];
+        const float scale = 1.0 / max(total, pc.floor_);
+        for (uint i = 0u; i < pc.k; ++i)
+            weights[pc.weights_offset + row * pc.k + i] = pc.renorm != 0u ? g_selected[i] * scale : g_selected[i];
+    }
+}

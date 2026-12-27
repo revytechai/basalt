@@ -1,0 +1,8 @@
+#include "moe_gate_up_banked_nvfp4.spv.h"
+#include "moe_gate_up_banked_mxfp8.spv.h"
+#include "moe_down_banked_nvfp4.spv.h"
+#include "moe_down_banked_mxfp8.spv.h"
+#include "moe_gate_up_address_nvfp4.spv.h"
+#include "moe_gate_up_address_mxfp8.spv.h"
+#include "moe_down_address_nvfp4.spv.h"
+#include "moe_down_address_mxfp8.spv.h"

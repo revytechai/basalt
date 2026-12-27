@@ -1,0 +1,36 @@
+#version 450
+// out[i][j] = d * kvalues_iq4nl[nibble] for rows ids[i] of an IQ4_NL table: blocks of 18 bytes (fp16 d, 16 bytes) for 32 values, value j of
+// a block in the low nibble of byte j and value j + 16 in the high nibble of byte j (ggml's dequantize_row_iq4_nl). An id past the table
+// writes NaN. One invocation a value.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Table { uint table[]; };
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) buffer Out { float o[]; };
+layout(push_constant) uniform Push { uint n_ids, dim, n_rows, table_byte_offset, ids_offset, out_offset, row_bytes; } pc;
+
+const int kCodebook[16] = int[16](-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113);
+
+uint table_byte(uint at) { return (table[at >> 2u] >> ((at & 3u) << 3u)) & 0xFFu; }
+
+void main() {
+    const uint total = pc.n_ids * pc.dim;
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint idx = gl_GlobalInvocationID.x; idx < total; idx += stride) {
+        const uint i = idx / pc.dim, j = idx % pc.dim;
+        const uint id = uint(ids[pc.ids_offset + i]);
+        if (id >= pc.n_rows) { o[pc.out_offset + idx] = uintBitsToFloat(0x7FC00000u); continue; }
+        const uint block = pc.table_byte_offset + id * pc.row_bytes + (j / 32u) * 18u;
+        const uint half_bits = table_byte(block) | (table_byte(block + 1u) << 8u);
+        const uint w = j % 32u, byte_ = table_byte(block + 2u + (w & 15u));
+        const uint nib = w < 16u ? (byte_ & 15u) : (byte_ >> 4u);
+        // the fp16 scale, widened exactly (a subnormal as man * 2^-24)
+        const uint e = (half_bits >> 10u) & 0x1Fu, man = half_bits & 0x3FFu;
+        float d;
+        if (e == 0u) d = float(man) * 5.9604644775390625e-8;
+        else if (e == 31u) d = uintBitsToFloat(0x7F800000u | (man << 13u));
+        else d = uintBitsToFloat(((e + 112u) << 23u) | (man << 13u));
+        if ((half_bits & 0x8000u) != 0u) d = -d;
+        precise float v = d * float(kCodebook[nib]);
+        o[pc.out_offset + idx] = v;
+    }
+}

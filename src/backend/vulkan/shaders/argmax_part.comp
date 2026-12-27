@@ -1,0 +1,39 @@
+#version 450
+// First stage of the argmax over a long row, on many workgroups: workgroup w scans the indices w*256 + tid, stepping by (parts * 256), keeps its first maximum, and a shared-memory tree
+// merges the 256 invocations (the larger value, on a tie the lower index; a NaN is never the maximum). The workgroup's value (as its bits) and index go to part[2w], part[2w+1]; an index of
+// 0xFFFFFFFF says the workgroup saw only NaN. argmax_merge.comp picks among the parts by the same rule, so the result is argmax.comp's: the lowest index of the greatest value.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) buffer Part { uint part[]; };
+layout(push_constant) uniform Push { uint n, x_offset, parts; } pc;
+
+const uint kNone = 0xFFFFFFFFu;
+shared float g_val[256];
+shared uint g_idx[256];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    float best = 0.0;
+    uint best_i = kNone;
+    for (uint i = gl_WorkGroupID.x * 256u + tid; i < pc.n; i += pc.parts * 256u) {
+        const float v = x[pc.x_offset + i];
+        if (!isnan(v) && (best_i == kNone || v > best)) { best = v; best_i = i; }
+    }
+    g_val[tid] = best;
+    g_idx[tid] = best_i;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            const uint oi = g_idx[tid + s];
+            if (oi != kNone && (g_idx[tid] == kNone || g_val[tid + s] > g_val[tid] || (g_val[tid + s] == g_val[tid] && oi < g_idx[tid]))) {
+                g_val[tid] = g_val[tid + s];
+                g_idx[tid] = oi;
+            }
+        }
+        barrier();
+    }
+    if (tid == 0u) {
+        part[2u * gl_WorkGroupID.x] = floatBitsToUint(g_val[0]);
+        part[2u * gl_WorkGroupID.x + 1u] = g_idx[0];
+    }
+}

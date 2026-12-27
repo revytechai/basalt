@@ -1,0 +1,1 @@
+BASALT_SHADER(ScaleSilu, scale_silu, 1, 3, false)

@@ -1,0 +1,2 @@
+BASALT_SHADER(MoeRouteRank, moe_route_rank, 3, 8, false)
+BASALT_SHADER(QuantizeQ8ValuesLanes, quantize_q8_0_lanes, 2, 4, false)

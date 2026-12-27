@@ -1,0 +1,32 @@
+#version 450
+// The shared expert's tail and the stack write in one dispatch (SharedWriteArgs in backend.hpp), the four ops it replaces with their operations in their order, each rounded to f32:
+//   scale.comp:    s  = sh * 0.5
+//   hc_write.comp: w1 = 2 / (1 + exp(-sl / 1));  a = s * w1;  shg = 0.0 + a          (the shared expert's gate: one stream, its base a zero row)
+//   add.comp:      shg = shg + experts
+//   hc_write.comp: w  = 2 / (1 + exp(-inject / hc));  prod = shg * w;  out = R + prod
+// `precise` on every product and sum: no fused multiply-add, no reassociation, the 0.0 + a kept (it turns a -0.0 into +0.0, as the hc_write over a zero row does).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer R { float r[]; };
+layout(std430, binding = 1) readonly buffer Sh { float sh[]; };
+layout(std430, binding = 2) readonly buffer Sl { float sl[]; };
+layout(std430, binding = 3) readonly buffer Ex { float ex[]; };
+layout(std430, binding = 4) readonly buffer Inj { float inject[]; };
+layout(std430, binding = 5) buffer Out { float o[]; };
+layout(push_constant) uniform Push { uint n, hc, tokens, r_offset, sh_offset, sl_offset, ex_offset, inject_offset, out_offset; } pc;
+
+void main() {
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    const uint per = pc.n * pc.hc, total = per * pc.tokens;
+    for (uint i = gl_GlobalInvocationID.x; i < total; i += stride) {
+        const uint t = i / per, j = i - t * per;
+        const uint c = j / pc.n, d = j - c * pc.n;
+        const float w1 = 2.0 / (1.0 + exp(-sl[pc.sl_offset + t] / float(1u)));
+        precise float s = sh[pc.sh_offset + t * pc.n + d] * 0.5;
+        precise float a = s * w1;
+        precise float shg = 0.0 + a;
+        precise float shg2 = shg + ex[pc.ex_offset + t * pc.n + d];
+        const float w = 2.0 / (1.0 + exp(-inject[pc.inject_offset + t * pc.hc + c] / float(pc.hc)));
+        precise float prod = shg2 * w;
+        o[pc.out_offset + i] = r[pc.r_offset + i] + prod;
+    }
+}

@@ -1,0 +1,8 @@
+BASALT_SHADER(MoeGateUpBankedNvfp4, moe_gate_up_banked_nvfp4, 5, 16, false)
+BASALT_SHADER(MoeGateUpBankedMxfp8, moe_gate_up_banked_mxfp8, 5, 16, false)
+BASALT_SHADER(MoeDownBankedNvfp4, moe_down_banked_nvfp4, 5, 16, false)
+BASALT_SHADER(MoeDownBankedMxfp8, moe_down_banked_mxfp8, 5, 16, false)
+BASALT_SHADER(MoeGateUpAddressNvfp4, moe_gate_up_address_nvfp4, 5, 16, false)
+BASALT_SHADER(MoeGateUpAddressMxfp8, moe_gate_up_address_mxfp8, 5, 16, false)
+BASALT_SHADER(MoeDownAddressNvfp4, moe_down_address_nvfp4, 5, 16, false)
+BASALT_SHADER(MoeDownAddressMxfp8, moe_down_address_mxfp8, 5, 16, false)

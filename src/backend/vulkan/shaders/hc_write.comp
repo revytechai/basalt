@@ -1,0 +1,21 @@
+#version 450
+// out[c][d] = R[c][d] + block[d] * w[c], w[c] = 2 * sigmoid(inject[c] / hc): the hyper-connection write. A zero injection makes w exactly 1,
+// a plain residual add. out may be R: each invocation reads and writes its own element.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer R { float r[]; };
+layout(std430, binding = 1) readonly buffer Block { float block[]; };
+layout(std430, binding = 2) readonly buffer Inject { float inject[]; };
+layout(std430, binding = 3) buffer Out { float o[]; };
+layout(push_constant) uniform Push { uint n, hc, r_offset, block_offset, inject_offset, out_offset, tokens; } pc;
+
+void main() {
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    const uint per = pc.n * pc.hc, total = per * pc.tokens;   // `tokens` rows: token t's stack at t * hc * n, its block row at t * n, its injection at t * hc
+    for (uint i = gl_GlobalInvocationID.x; i < total; i += stride) {
+        const uint t = i / per, j = i - t * per;
+        const uint c = j / pc.n, d = j - c * pc.n;
+        const float w = 2.0 / (1.0 + exp(-inject[pc.inject_offset + t * pc.hc + c] / float(pc.hc)));
+        precise float prod = block[pc.block_offset + t * pc.n + d] * w;
+        o[pc.out_offset + i] = r[pc.r_offset + i] + prod;
+    }
+}

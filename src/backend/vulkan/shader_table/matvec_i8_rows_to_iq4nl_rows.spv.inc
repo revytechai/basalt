@@ -1,0 +1,6 @@
+#include "matvec_i8_rows.spv.h"
+#include "matvec_fp8_rows.spv.h"
+#include "matvec_bf16.spv.h"
+#include "w8a8_quantize.spv.h"
+#include "head_i8.spv.h"
+#include "iq4nl_rows.spv.h"

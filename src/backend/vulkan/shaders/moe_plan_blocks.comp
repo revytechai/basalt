@@ -1,0 +1,102 @@
+#version 450
+// The routing plan of a layer for more pairs than one workgroup's shared memory holds (a prompt chunk of up to 2048 rows of 8 choices, 16384 pairs): the plan of moe_plan.comp and moe_plan_big.comp,
+// integer for integer (the host's definition is offload/pair_plan.hpp). A stable counting sort in blocks of kBlock pairs, three dispatches of this shader, each behind a barrier:
+//   kStepCount    one workgroup a block: how many pairs of each expert the block has, into the block's row of `scratch`;
+//   kStepPlace    one workgroup: the prefix sums over the experts and, for each expert, over the blocks. A block's row of `scratch` then holds the first sorted place of the block's pairs of each
+//                 expert. The jobs are written here too, for they follow from the experts' counts alone;
+//   kStepScatter  one workgroup a block: a pair's place is its block's first place of its expert plus the earlier pairs of the same expert in the block, so equal keys keep their order.
+// Every integer of the plan (the layout is moe_plan.comp's, 6 P + 1 integers) is written by exactly one invocation. `scratch` holds n_expert + 1 integers a block. The ids are the router's, so they are in
+// 0 .. n_expert - 1; the values outside have a bin of their own behind the last expert's, as in moe_plan_big.comp. Shared memory: 6 KiB.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 1) readonly buffer Types { int types[]; };
+layout(std430, binding = 2) buffer Plan { int plan[]; };
+layout(std430, binding = 3) buffer Scratch { int scratch[]; };
+layout(std430, binding = 4) buffer Faults { int faults[]; };   // MoePlanArgs::faults; the plan itself where there are none to report to
+layout(push_constant) uniform Push { uint pairs, k, group_max, ids_offset, types_offset, plan_offset, has_types, n_expert, faults_offset, has_faults, step; } pc;
+
+const uint kLanes = 256u, kBlock = 256u, kMaxExperts = 512u;   // vk_ops_moe.cpp: kPlanBlockPairs, kMaxRouteExperts
+const uint kStepCount = 0u, kStepPlace = 1u, kStepScatter = 2u;
+shared int s_count[kMaxExperts + 1u];     // pairs of each expert: of the block, then of the layer
+shared int s_first[kMaxExperts + 1u];     // kStepPlace: the first sorted place of each expert; kStepScatter: the experts of the block's pairs
+shared int s_job0[kMaxExperts + 1u];      // the first job of each expert
+shared int s_njobs;
+
+uint bin(int e) { return min(uint(e), pc.n_expert); }   // n_expert: every value outside, the negative ones too
+uint bins() { return pc.n_expert + 1u; }
+int jobs_of(int count) { return (count + int(pc.group_max) - 1) / int(pc.group_max); }
+
+void count_block(uint t, uint block) {
+    for (uint e = t; e < bins(); e += kLanes) s_count[e] = 0;
+    barrier();
+    const uint p = block * kBlock + t;
+    if (p < pc.pairs) {
+        const int e = ids[pc.ids_offset + p];
+        atomicAdd(s_count[bin(e)], 1);
+        if (pc.has_faults != 0u && uint(e) >= pc.n_expert) atomicAdd(faults[pc.faults_offset + 2u], 1);   // its results are NaN: the host has to be told
+    }
+    barrier();
+    for (uint e = t; e < bins(); e += kLanes) scratch[block * bins() + e] = s_count[e];
+}
+
+void place_blocks(uint t) {
+    const uint P = pc.pairs, E = bins(), blocks = (P + kBlock - 1u) / kBlock, o = pc.plan_offset;
+    for (uint e = t; e < E; e += kLanes) {
+        int sum = 0;
+        for (uint b = 0u; b < blocks; ++b) sum += scratch[b * E + e];
+        s_count[e] = sum;
+    }
+    barrier();
+    if (t == 0u) {
+        int place = 0, job = 0;
+        for (uint e = 0u; e < E; ++e) {
+            s_first[e] = place;
+            s_job0[e] = job;
+            place += s_count[e];
+            job += jobs_of(s_count[e]);
+        }
+        s_njobs = job;
+    }
+    barrier();
+    for (uint e = t; e < E; e += kLanes) {
+        int place = s_first[e];
+        for (uint b = 0u; b < blocks; ++b) {
+            const int n = scratch[b * E + e];
+            scratch[b * E + e] = place;
+            place += n;
+        }
+        const int count = s_count[e];
+        for (int j = 0; j < jobs_of(count); ++j) {
+            const uint room = uint(s_job0[e] + j);
+            plan[o + P + 2u * room] = s_first[e] + j * int(pc.group_max);
+            plan[o + P + 2u * room + 1u] = min(int(pc.group_max), count - j * int(pc.group_max));
+        }
+    }
+    for (uint j = uint(s_njobs) + t; j < P; j += kLanes) {   // the rooms past the jobs
+        plan[o + P + 2u * j] = 0;
+        plan[o + P + 2u * j + 1u] = 0;
+    }
+    if (t == 0u) plan[o + 6u * P] = s_njobs;
+}
+
+void scatter_block(uint t, uint block) {
+    const uint P = pc.pairs, o = pc.plan_offset, p = block * kBlock + t;
+    if (p < P) s_first[t] = ids[pc.ids_offset + p];
+    barrier();
+    if (p >= P) return;
+    const int e = s_first[t];
+    int before = 0;
+    for (uint q = 0u; q < t; ++q) before += bin(s_first[q]) == bin(e) ? 1 : 0;
+    const uint place = uint(scratch[block * bins() + bin(e)] + before);
+    plan[o + place] = e;
+    plan[o + 3u * P + 2u * place] = int(p / pc.k);
+    plan[o + 3u * P + 2u * place + 1u] = int(p);
+    plan[o + 5u * P + place] = (pc.has_types != 0u && e >= 0 && uint(e) < pc.n_expert) ? types[pc.types_offset + uint(e)] : 0;
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x, block = gl_WorkGroupID.x;
+    if (pc.step == kStepCount) count_block(t, block);
+    else if (pc.step == kStepPlace) place_blocks(t);
+    else scatter_block(t, block);
+}

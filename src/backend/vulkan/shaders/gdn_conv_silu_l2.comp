@@ -1,0 +1,72 @@
+#version 450
+// The gated delta-net's conv: for a window of rows, the 4 taps over [history | new columns], SiLU on EVERY channel, and only then the L2 norm of the
+// first `l2_groups` groups of S channels (the q heads, then the k heads): x / sqrt(sum of squares + eps), the sum first and no division by the width.
+// One workgroup a group of S channels, an invocation a channel; the rows go in order, each seeing the history the row before left; the history
+// (the last three inputs, [channel][3] oldest first) is written back after the last row.
+layout(local_size_x = 128) in;
+#ifdef HISTORY_OUT
+layout(std430, binding = 0) readonly buffer Hist { float hist[]; };
+layout(std430, binding = 4) buffer HistOut { float hist_out[]; };   // the history after the rows, in another buffer of the same shape
+#define AFTER hist_out
+#define HIST_AT pc.out_offset
+#else
+layout(std430, binding = 0) buffer Hist { float hist[]; };
+#define AFTER hist
+#define HIST_AT pc.hist_offset
+#endif
+layout(std430, binding = 1) readonly buffer Qkv { float qkv[]; };
+layout(std430, binding = 2) readonly buffer W { float w[]; };
+layout(std430, binding = 3) buffer H { float h[]; };
+layout(push_constant) uniform Push {
+    uint rows, channels, s, l2_groups, hist_offset, qkv_offset, w_offset, h_offset;
+    float eps;
+#ifdef HISTORY_OUT
+    uint out_offset;
+#endif
+} pc;
+
+const uint kLocal = 128u;
+shared float g_red[kLocal];
+
+void main() {
+    const uint group = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x;   // uniform over the workgroup
+    const bool live = tid < pc.s;
+    const uint c = group * pc.s + tid;
+    float v0 = 0.0, v1 = 0.0, v2 = 0.0, w0 = 0.0, w1 = 0.0, w2 = 0.0, w3 = 0.0;
+    if (live) {
+        v0 = hist[pc.hist_offset + c * 3u];
+        v1 = hist[pc.hist_offset + c * 3u + 1u];
+        v2 = hist[pc.hist_offset + c * 3u + 2u];
+        w0 = w[pc.w_offset + c * 4u];
+        w1 = w[pc.w_offset + c * 4u + 1u];
+        w2 = w[pc.w_offset + c * 4u + 2u];
+        w3 = w[pc.w_offset + c * 4u + 3u];
+    }
+    for (uint t = 0u; t < pc.rows; ++t) {
+        float y = 0.0;
+        if (live) {
+            const float x = qkv[pc.qkv_offset + t * pc.channels + c];
+            precise float sum = v0 * w0 + v1 * w1 + v2 * w2 + x * w3;
+            v0 = v1;
+            v1 = v2;
+            v2 = x;
+            y = sum / (1.0 + exp(-sum));   // SiLU, before the split
+        }
+        if (group < pc.l2_groups) {
+            g_red[tid] = y * y;
+            barrier();
+            for (uint half_size = kLocal / 2u; half_size > 0u; half_size >>= 1u) {
+                if (tid < half_size) g_red[tid] += g_red[tid + half_size];
+                barrier();
+            }
+            y *= inversesqrt(g_red[0] + pc.eps);
+            barrier();
+        }
+        if (live) h[pc.h_offset + t * pc.channels + c] = y;
+    }
+    if (live) {
+        AFTER[HIST_AT + c * 3u] = v0;
+        AFTER[HIST_AT + c * 3u + 1u] = v1;
+        AFTER[HIST_AT + c * 3u + 2u] = v2;
+    }
+}

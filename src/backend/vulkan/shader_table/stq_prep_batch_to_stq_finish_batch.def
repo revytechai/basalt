@@ -1,0 +1,3 @@
+BASALT_SHADER(StqPrepBatch, stq_prep_batch, 8, 21, false)
+BASALT_SHADER(StqRowsBatch, stq_rows_batch, 8, 21, false)
+BASALT_SHADER(StqFinishBatch, stq_finish_batch, 7, 21, false)

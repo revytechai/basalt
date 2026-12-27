@@ -1,0 +1,35 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// One score per pooled block of each query: the sum over the indexer heads of relu(dot(key, q_h)) (the relu PER head, the sum after), the key row b of pooled
+// (at b * pooled_stride) or, for the incomplete tail block n_bid, the `dead` key; the tail block adds 1e9 when it has cells (n_kv % R != 0), so the selection
+// always takes it. A fixed tree sums each dot, so the scores do not depend on the subgroup size. One workgroup a (query, block); blocks past n_bid are not written.
+layout(std430, binding = 0) readonly buffer Pooled { float pooled[]; };
+layout(std430, binding = 1) readonly buffer Dead { float dead[]; };
+layout(std430, binding = 2) readonly buffer Q { float q[]; };
+layout(std430, binding = 3) readonly buffer Steps { int steps[]; };
+layout(std430, binding = 4) buffer Scores { float scores[]; };
+layout(push_constant) uniform Push { uint nq, max_blocks, stride, heads, idx_dim, idx_block, pooled_offset, dead_offset, q_offset, steps_offset, scores_offset; } pc;
+#include "tree64.glsl"
+
+void main() {
+    const uint id = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint qi = id / pc.max_blocks, b = id % pc.max_blocks;
+    if (qi >= pc.nq) return;   // uniform over the workgroup
+    const uint n_kv = uint(steps[pc.steps_offset + qi * 4u + 1u]), n_bid = uint(steps[pc.steps_offset + qi * 4u + 2u]);
+    if (b > n_bid) return;
+    const bool tail = b == n_bid;
+    float score = 0.0;
+    for (uint h = 0u; h < pc.heads; ++h) {
+        precise float part = 0.0;
+        for (uint i = gl_LocalInvocationID.x; i < pc.idx_dim; i += kLocal) {
+            const float key = tail ? dead[pc.dead_offset + i] : pooled[pc.pooled_offset + b * pc.stride + i];
+            part = fma(key, q[pc.q_offset + (qi * pc.heads + h) * pc.idx_dim + i], part);
+        }
+        const float dot_h = tree_sum(part);
+        score += dot_h > 0.0 ? dot_h : 0.0;
+    }
+    if (gl_LocalInvocationID.x == 0u) {
+        if (tail && n_kv % pc.idx_block != 0u) score += 1e9;
+        scores[pc.scores_offset + qi * pc.max_blocks + b] = score;
+    }
+}

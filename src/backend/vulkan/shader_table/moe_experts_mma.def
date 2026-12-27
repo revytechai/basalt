@@ -1,0 +1,6 @@
+BASALT_SHADER(MoeCode, moe_code, 4, 7, false)
+BASALT_OPT_IN(MoeCode)
+BASALT_SHADER(MoeExpertsMmaGateUp, moe_experts_mma_gate_up, 7, 20, false)
+BASALT_OPT_IN(MoeExpertsMmaGateUp)
+BASALT_SHADER(MoeExpertsMmaDown, moe_experts_mma_down, 7, 20, false)
+BASALT_OPT_IN(MoeExpertsMmaDown)

@@ -1,0 +1,272 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_KHR_memory_scope_semantics : enable
+#extension GL_KHR_cooperative_matrix : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+// The dense products of a window of activation rows on fp16 cooperative matrices (KernelChoices::dense_matrix): the int8 rows, the E4M3 rows and the BF16 rows of a matrix against the coded
+// activations of the window (dense_code.comp). The shape is the device's (M x N x K, 8 or 16 of each: the GB10's is 16 x 16 x 16, a software driver's is 8 x 8 x 8).
+//
+// A WORKGROUP A FEW MATRIX ROWS AND A FEW TOKENS: four subgroups, each with two tiles of N tokens, and four tiles of M rows (as the experts' pairs). The weights of the workgroup's rows are
+// decoded to fp16 once a step into shared memory, and shared by all the tokens; the coded activations are read from the buffer, a tile of N tokens at a time.
+//   y[t][r] = the row's scale x the token's scale x the sum of the row and the token, the sum in f32.
+//
+// THE SUM IS NOT THE PLAIN FORM'S: the cooperative matrix adds the K values in the order the hardware chooses, so a row's bits are not the plain matvec's. What is promised is that a token's
+// result does not depend on the other tokens of its window or on its place in it: every token's sum is its own column of the products.
+//
+// -D DENSE_FP8=1 reads the weights as E4M3 codes with a bf16 scale a row; -D DENSE_BF16=1 reads them as BF16 values (two a word) and makes the row's scale in the workgroup (a BF16 value may lie
+// outside fp16's range); without either they are int8 codes with an f32 scale a row. That is the whole difference between the three builds.
+// The shape is a build-time constant (COOP_M, COOP_N, COOP_K: the device's 8 x 8 x 8 or 16 x 16 x 16), not a specialization constant: a cooperative matrix whose dimensions are
+// specialization constants makes the lavapipe of the tests assert (the driver folds them into an error), so there is a module a shape and the plan picks the one the device has.
+// The workgroup's width is a specialization constant (the device's subgroup width times the four subgroups).
+#ifndef DENSE_FP8
+#define DENSE_FP8 0
+#endif
+#ifndef DENSE_BF16
+#define DENSE_BF16 0
+#endif
+#ifndef COOP_M
+#define COOP_M 16
+#define COOP_N 16
+#define COOP_K 16
+#endif
+const uint M = COOP_M;
+const uint N = COOP_N;
+const uint K = COOP_K;
+layout(local_size_x_id = 0) in;
+layout(constant_id = 0) const uint LANES = 128;
+#if DENSE_BF16
+// The BF16 build: the weights, the coded activations, the tokens' scales and the results. There is no scales buffer: the row's scale is made in the workgroup.
+layout(std430, binding = 0) readonly buffer Weights { uint weights[]; };
+layout(std430, binding = 1) readonly buffer Values { uint values[]; };
+layout(std430, binding = 2) readonly buffer TokenScales { float token_scales[]; };
+layout(std430, binding = 3) buffer Out { float y[]; };
+#else
+// The int8 and the FP8 builds: the weights (the codes), the row scales, the coded activations, the tokens' scales and the results.
+layout(std430, binding = 0) readonly buffer Weights { uint weights[]; };
+layout(std430, binding = 1) readonly buffer Scales { uint scales[]; };
+layout(std430, binding = 2) readonly buffer Values { uint values[]; };
+layout(std430, binding = 3) readonly buffer TokenScales { float token_scales[]; };
+layout(std430, binding = 4) buffer Out { float y[]; };
+#endif
+// The K values a row, the rows, the tokens, the weights' offset (in bytes), the row scales' offset (in bytes: the int8 and the FP8 builds), the results' offset and their stride.
+layout(push_constant) uniform Push { uint k, rows, tokens, weights_offset, scales_offset, y_offset, y_stride; } pc;
+#include "half_bits.glsl"
+#include "e4m3.glsl"
+#include "scale_bits.glsl"
+
+const uint kSubgroups = 4u;        // the subgroups a workgroup
+const uint kRowTiles = 4u;         // the row tiles a workgroup (M rows each)
+const uint kTokenTiles = 2u;       // the token tiles a subgroup (N tokens each)
+const uint kRows = kRowTiles * M;  // the matrix rows a workgroup (32 for M = 8, 64 for M = 16)
+const uint kTokens = kSubgroups * kTokenTiles * N;   // the tokens a workgroup (64 for N = 8, 128 for N = 16)
+const uint kStep = 128u;           // the K values a step
+const uint kGroups = K == 8u ? 16u : 8u;   // the groups of K values a step (128 / K)
+const uint kWords = 4096u;         // the shared words: the step's weights (kRowTiles * kGroups * M * K / 2) and the sums (kSubgroups * 2 * kTokenTiles * M * N)
+
+#define ACC coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>
+#define WEIGHTS coopmat<float16_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>
+#define ACTS coopmat<float16_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB>
+#define ROW gl_CooperativeMatrixLayoutRowMajor
+#define COL gl_CooperativeMatrixLayoutColumnMajor
+
+shared uint s_w[kWords];   // the step's weights [row tile][group][row][K / 2 words of two fp16]; after the steps, the sums; before the steps, the tree of the row's magnitudes
+#if DENSE_BF16
+shared uint s_scale[kRows];   // the row's scale, one a row of the workgroup (the bits of the f32)
+const uint kF32Exponent = 0x7F800000u;   // the f32 bits' exponent field: all ones is an infinity or a NaN
+const uint kF32Magnitude = 0x7FFFFFFFu;  // the f32 bits without the sign
+const uint kF32Infinity = 0x7F800000u;   // the f32 bits of an infinity
+const uint kF32QuietNaN = 0x7FC00000u;   // the f32 bits of a quiet NaN
+#endif
+
+// The fp16 bits of a weight code: an int8 code and an E4M3 code are both exact in fp16.
+uint code_bits(uint code) {
+#if DENSE_FP8
+    return f32_to_f16_bits(e4m3_value(code));
+#else
+    return f32_to_f16_bits(float((int(code ^ 0x80u) - 0x80)));
+#endif
+}
+
+// The row's scale: a bf16 a row (the FP8 build), an f32 a row (the int8 build), or the one the workgroup made (the BF16 build). The offset is in bytes.
+float row_scale(uint row) {
+#if DENSE_BF16
+    return uintBitsToFloat(s_scale[row - gl_WorkGroupID.x * kRows]);
+#elif DENSE_FP8
+    const uint e = (pc.scales_offset >> 1u) + row;
+    return uintBitsToFloat(((scales[e >> 1u] >> ((e & 1u) * 16u)) & 0xFFFFu) << 16u);
+#else
+    return uintBitsToFloat(scales[(pc.scales_offset >> 2u) + row]);
+#endif
+}
+
+// The step's weights: the codes of the workgroup's rows, decoded to fp16, four codes a word of codes and two fp16 a word of the shared memory.
+void stage_weights(uint k0) {
+    for (uint i = gl_LocalInvocationID.x; i < kRowTiles * kGroups * M; i += LANES) {
+        const uint r = i % M;                  // the row in the tile
+        const uint g = (i / M) % kGroups;      // the group of K values
+        const uint m = i / (M * kGroups);      // the row tile
+        const uint row = gl_WorkGroupID.x * kRows + m * M + r;
+        const uint k = k0 + g * K;
+        uint h[8];                            // the group's K values, two a word
+        for (uint w = 0u; w < (K >> 2u); ++w) {
+            const uint word = row < pc.rows && k + w * 4u + 3u < pc.k ? weights[(pc.weights_offset >> 2u) + (row * pc.k + k) / 4u + w] : 0u;
+            h[w * 2u] = code_bits(word & 0xFFu) | (code_bits((word >> 8u) & 0xFFu) << 16u);
+            h[w * 2u + 1u] = code_bits((word >> 16u) & 0xFFu) | (code_bits((word >> 24u) & 0xFFu) << 16u);
+        }
+        for (uint w = 0u; w < (K >> 1u); ++w) s_w[i * (K >> 1u) + w] = h[w];
+    }
+}
+
+#if DENSE_BF16
+// The magnitude of a BF16 value: an infinity or a NaN counts as the largest (the rule of dense_code.comp).
+float bf16_magnitude(uint h) {
+    const uint b = h << 16u;
+    return (b & kF32Exponent) == kF32Infinity ? uintBitsToFloat(kF32Infinity) : uintBitsToFloat(b & kF32Magnitude);
+}
+
+// The larger magnitude of the two BF16 values of a word.
+float pair_magnitude(uint word) { return max(bf16_magnitude(word & 0xFFFFu), bf16_magnitude(word >> 16u)); }
+
+// The row's scale: the workgroup finds the largest magnitude of a row's K values and takes the smallest power of two not below it (the rule of dense_code.comp). The lanes of a subgroup
+// take the row's values in chunks of eight words, and a tree in the shared memory joins them; four rows are done at a time, one a subgroup. The tree's words are the shared words' first
+// LANES (the weights are staged after this pass).
+void stage_scales() {
+    const uint lane = gl_SubgroupInvocationID;
+    const uint group = gl_SubgroupID * (LANES / kSubgroups);   // the group's part of the tree's words
+    const uint words = pc.k / 2u;                            // the row's words (two values a word)
+    for (uint batch = 0u; batch < kRows; batch += kSubgroups) {
+        const uint row = gl_WorkGroupID.x * kRows + batch + gl_SubgroupID;
+        const uint first = (pc.weights_offset >> 2u) + row * words;   // the row's first word (the offset is in bytes)
+        float m = 0.0;
+        if (row < pc.rows) {
+            for (uint base = lane * 8u; base < words; base += gl_SubgroupSize * 8u) {
+                const uvec4 v0 = uvec4(weights[first + base], weights[first + base + 1u], weights[first + base + 2u], weights[first + base + 3u]);
+                const uvec4 v1 = uvec4(weights[first + base + 4u], weights[first + base + 5u], weights[first + base + 6u], weights[first + base + 7u]);
+                m = max(m, pair_magnitude(v0.x));
+                m = max(m, pair_magnitude(v0.y));
+                m = max(m, pair_magnitude(v0.z));
+                m = max(m, pair_magnitude(v0.w));
+                m = max(m, pair_magnitude(v1.x));
+                m = max(m, pair_magnitude(v1.y));
+                m = max(m, pair_magnitude(v1.z));
+                m = max(m, pair_magnitude(v1.w));
+            }
+        }
+        s_w[group + lane] = floatBitsToUint(m);
+        barrier();
+        for (uint s = gl_SubgroupSize >> 1u; s > 0u; s >>= 1u) {
+            if (lane < s && lane + s < gl_SubgroupSize) {
+                const float a = uintBitsToFloat(s_w[group + lane]), b = uintBitsToFloat(s_w[group + lane + s]);
+                s_w[group + lane] = floatBitsToUint(max(a, b));
+            }
+            barrier();
+        }
+        if (lane == 0u) {
+            const uint amax = s_w[group];   // the row's largest magnitude, its bits
+            s_scale[batch + gl_SubgroupID] = amax == kF32Infinity ? kF32QuietNaN : scale_bits(uintBitsToFloat(amax));   // an infinity or a NaN: the scale NaN
+        }
+        barrier();
+    }
+}
+
+// The step's weights: the BF16 values of the workgroup's rows, divided by the row's scale and rounded to fp16. A row of zeros has the scale 0 and a row with an infinity or a NaN the
+// scale NaN: their values are 0, and the scale is what carries the result.
+void stage_weights_bf16(uint k0) {
+    for (uint i = gl_LocalInvocationID.x; i < kRowTiles * kGroups * M; i += LANES) {
+        const uint r = i % M;                  // the row in the tile
+        const uint g = (i / M) % kGroups;      // the group of K values
+        const uint m = i / (M * kGroups);      // the row tile
+        const uint row = gl_WorkGroupID.x * kRows + m * M + r;
+        const uint k = k0 + g * K;
+        const uint sb = s_scale[m * M + r];    // the row's scale, its bits
+        const float scale = uintBitsToFloat(sb);
+        const bool usable = sb != 0u && (sb & kF32Exponent) != kF32Infinity;   // a finite scale that is not zero
+        uint h[8];                            // the group's K values, two a word
+        for (uint w = 0u; w < (K >> 1u); ++w) {
+            const uint word = row < pc.rows && k + w * 2u + 1u < pc.k ? weights[(pc.weights_offset >> 2u) + (row * pc.k + k) / 2u + w] : 0u;
+            const float v0 = usable ? uintBitsToFloat((word & 0xFFFFu) << 16u) / scale : 0.0;
+            const float v1 = usable ? uintBitsToFloat(((word >> 16u) & 0xFFFFu) << 16u) / scale : 0.0;
+            h[w] = f32_to_f16_bits(v0) | (f32_to_f16_bits(v1) << 16u);
+        }
+        for (uint w = 0u; w < (K >> 1u); ++w) s_w[i * (K >> 1u) + w] = h[w];
+    }
+}
+#endif
+
+// One matrix a declaration: glslang 14 (Ubuntu 24.04) loses the matrix's use for the second name of a list and refuses it, or hands on a matrix of the wrong use.
+#define ACCUMULATORS ACC acc00 = ACC(0.0); ACC acc01 = ACC(0.0); ACC acc10 = ACC(0.0); ACC acc11 = ACC(0.0);   \
+                    ACC acc20 = ACC(0.0); ACC acc21 = ACC(0.0); ACC acc30 = ACC(0.0); ACC acc31 = ACC(0.0);
+
+// the weights of a row tile and a group of K values: the row's K values are K / 2 words of the shared memory
+#define LOAD_WEIGHTS(m, g) coopMatLoad(a##m, s_w, ((uint(m) * kGroups + uint(g)) * M) * (K >> 1u), K >> 1u, ROW);
+// the coded activations of a tile of N tokens and a group of K values: a column is a token's K values, the tiles side by side
+#define LOAD_ACTS(n, g)                                                                                              \
+    coopMatLoad(b##n, values, ((gl_WorkGroupID.y * kTokens + gl_SubgroupID * (kTokenTiles * N) + uint(n) * N) * pc.k + k0 + uint(g) * K) / 2u,   \
+                 pc.k / 2u, COL);
+#define PRODUCT(m, n) acc##m##n = coopMatMulAdd(a##m, b##n, acc##m##n);
+
+// one group of K values: the four row tiles and the two token tiles of this subgroup
+#define GROUP(g)                                                                                              \
+    {                                                                                                          \
+        WEIGHTS a0; WEIGHTS a1; WEIGHTS a2; WEIGHTS a3;                                                        \
+        ACTS b0; ACTS b1;                                                                                      \
+        LOAD_WEIGHTS(0, g) LOAD_WEIGHTS(1, g) LOAD_WEIGHTS(2, g) LOAD_WEIGHTS(3, g)                           \
+        LOAD_ACTS(0, g) LOAD_ACTS(1, g)                                                                        \
+        PRODUCT(0, 0) PRODUCT(0, 1) PRODUCT(1, 0) PRODUCT(1, 1)                                              \
+        PRODUCT(2, 0) PRODUCT(2, 1) PRODUCT(3, 0) PRODUCT(3, 1)                                              \
+    }
+
+// the sums of a row tile into the shared memory: the tile's two token tiles, side by side
+#define STORE(m, r)                                                                                       \
+    {                                                                                                     \
+        const uint at = gl_SubgroupID * (2u * kTokenTiles * M * N) + (uint(m) - uint(r) * 2u) * (kTokenTiles * M * N);   \
+        coopMatStore(acc##m##0, s_w, at, N, ROW);                                                          \
+        coopMatStore(acc##m##1, s_w, at + M * N, N, ROW);                                                   \
+    }
+
+// The outputs of the sums of the shared memory: a row of the matrix and a token of the window. The sums are held by the subgroup that owns the token.
+void emit_round(uint round, uint live_rows, uint live_tokens) {
+    for (uint i = gl_LocalInvocationID.x; i < live_rows * live_tokens; i += LANES) {
+        const uint r = i / live_tokens, t = i - r * live_tokens;
+        const uint s = t / (kTokenTiles * N), n = (t % (kTokenTiles * N)) / N, m = round * 2u + r / M;
+        const uint at = s * (2u * kTokenTiles * M * N) + (m - round * 2u) * (kTokenTiles * M * N) + n * (M * N) + (r % M) * N + (t % N);
+        const uint row = gl_WorkGroupID.x * kRows + round * 2u * M + r;
+        const uint token = gl_WorkGroupID.y * kTokens + t;
+        const float sum = uintBitsToFloat(s_w[at]);
+        y[pc.y_offset + token * pc.y_stride + row] = row_scale(row) * token_scales[token] * sum;
+    }
+}
+
+void main() {
+    const uint live_rows = min(kRows, pc.rows - gl_WorkGroupID.x * kRows);
+    const uint live_tokens = min(kTokens, pc.tokens - gl_WorkGroupID.y * kTokens);
+    if (live_rows == 0u || live_tokens == 0u) return;   // uniform over the workgroup
+    ACCUMULATORS
+#if DENSE_BF16
+    stage_scales();   // the row's scales: the weights are divided by them
+#endif
+    for (uint k0 = 0u; k0 < pc.k; k0 += kStep) {
+        barrier();   // the step before is read
+#if DENSE_BF16
+        stage_weights_bf16(k0);
+#else
+        stage_weights(k0);
+#endif
+        barrier();
+        for (uint g = 0u; g < kGroups; ++g) {   // a constant count: the driver unrolls it
+            GROUP(g)
+        }
+    }
+    for (uint round = 0u; round < 2u; ++round) {
+        barrier();   // the last step's weights are read
+        if (round == 0u) {
+            STORE(0, 0) STORE(1, 0)
+        } else {
+            STORE(2, 1) STORE(3, 1)
+        }
+        barrier();
+        const uint rows_here = live_rows > round * 2u * M ? min(2u * M, live_rows - round * 2u * M) : 0u;   // the round's two row tiles
+        emit_round(round, rows_here, live_tokens);
+    }
+}

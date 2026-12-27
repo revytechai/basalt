@@ -1,0 +1,24 @@
+#version 450
+// The memory ceiling: a workgroup-strided read of `words` 32-bit words in 128-bit loads, summed (integers, so the order is free) and one word written a workgroup so the reads are not dead.
+// Microbench only: what the device streams from a buffer at best, to set against what the ops get.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer In { uvec4 v[]; };
+layout(std430, binding = 1) buffer Out { uint o[]; };
+layout(push_constant) uniform Push { uint vec_count; uint groups; } pc;
+shared uint s_sum[256];
+
+void main() {
+    uint acc = 0u;
+    const uint stride = pc.groups * 256u;
+    for (uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x; i < pc.vec_count; i += stride) {
+        const uvec4 a = v[i];
+        acc += a.x ^ a.y ^ a.z ^ a.w;
+    }
+    s_sum[gl_LocalInvocationID.x] = acc;
+    barrier();
+    for (uint h = 128u; h > 0u; h >>= 1u) {
+        if (gl_LocalInvocationID.x < h) s_sum[gl_LocalInvocationID.x] += s_sum[gl_LocalInvocationID.x + h];
+        barrier();
+    }
+    if (gl_LocalInvocationID.x == 0u) o[gl_WorkGroupID.x] = s_sum[0];
+}

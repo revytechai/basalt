@@ -1,0 +1,7 @@
+#include "dense_code.spv.h"
+#include "dense_matrix_i8_8.spv.h"
+#include "dense_matrix_i8_16.spv.h"
+#include "dense_matrix_fp8_8.spv.h"
+#include "dense_matrix_fp8_16.spv.h"
+#include "dense_matrix_bf16_8.spv.h"
+#include "dense_matrix_bf16_16.spv.h"

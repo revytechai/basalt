@@ -1,0 +1,4 @@
+BASALT_SHADER(MoeExpertsOneGateUp, moe_experts_one_gate_up, 7, 20, false)
+BASALT_OPT_IN(MoeExpertsOneGateUp)
+BASALT_SHADER(MoeExpertsOneDown, moe_experts_one_down, 7, 20, false)
+BASALT_OPT_IN(MoeExpertsOneDown)

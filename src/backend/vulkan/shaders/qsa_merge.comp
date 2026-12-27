@@ -1,0 +1,30 @@
+#version 450
+// The second half: the chunks' partials of one (query head, query row) combined by the log-sum-exp rule,
+//   M = max over the chunks of m;  w_c = exp(m_c - M);  out[d] = sum_c w_c acc_c[d] / sum_c w_c l_c
+// The shift by M keeps every exponent at or below zero: a score above 88 would overflow f32 without it. The chunks are taken in order. A query with
+// no selected cell gives zeros. One workgroup per (head, query row), an invocation a dim.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Sel { int sel[]; };
+layout(std430, binding = 1) readonly buffer Part { float part[]; };
+layout(std430, binding = 2) buffer Out { float o[]; };
+layout(push_constant) uniform Push { uint n_head, head_dim, cap, chunk, n_chunks, sel_off, part_off, out_off; } pc;
+
+void main() {
+    const uint h = gl_WorkGroupID.x, qi = gl_WorkGroupID.y;
+    const uint hd = pc.head_dim;
+    const uint count = min(uint(sel[pc.sel_off + qi * (1u + pc.cap)]), pc.cap);
+    const uint used = (count + pc.chunk - 1u) / pc.chunk;   // the chunks that hold cells
+    const uint block = pc.n_chunks * pc.n_head * (hd + 2u);
+    const uint base = pc.part_off + qi * block;
+    const uint m_base = base + pc.n_chunks * pc.n_head * hd + h;
+    const uint l_base = m_base + pc.n_chunks * pc.n_head;
+    float big = -1.0e30;
+    for (uint c = 0u; c < used; ++c) big = max(big, part[m_base + c * pc.n_head]);
+    float total = 0.0;
+    for (uint c = 0u; c < used; ++c) total += exp(part[m_base + c * pc.n_head] - big) * part[l_base + c * pc.n_head];
+    for (uint d = gl_LocalInvocationID.x; d < hd; d += 64u) {
+        float acc = 0.0;
+        for (uint c = 0u; c < used; ++c) acc += exp(part[m_base + c * pc.n_head] - big) * part[base + (c * pc.n_head + h) * hd + d];
+        o[pc.out_off + (qi * pc.n_head + h) * hd + d] = used == 0u ? 0.0 : acc / total;
+    }
+}

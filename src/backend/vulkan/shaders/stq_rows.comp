@@ -1,0 +1,81 @@
+#version 450
+// The STQ-Trellis (PAIR1) rows of one matrix: out[t][r] = (inner row r) . q[t], bit for bit the CPU's stq_rows. One invocation a row: it
+// reads the row's codeword of each pair-major tile as a 16-bit window of the tile's bit stream (little-endian words, most significant bit
+// first, tail-biting), decodes it to two integer weights with the pair integer decode of the rate's row (a multiply, a rotate, two masks
+// and two half-sums in integers: no f16 arithmetic), multiplies them with the token's q15 codes in int32 (eight products a lane never
+// overflow), and adds the lanes in the CPU's order: per 128 inputs the four int32 lane sums go to f32 in the fixed order, then
+// fma(sum, d / 4096, acc). Rows and tokens never depend on a subgroup size, and no shared memory or barrier is used.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Trellis { uint tr[]; };
+layout(std430, binding = 1) readonly buffer Qi { int qi[]; };
+layout(std430, binding = 2) readonly buffer D { float dscale[]; };
+layout(std430, binding = 3) buffer Out { float o[]; };
+layout(push_constant) uniform Push {
+    uint n_in, n_out, nt, tr_word_offset, qi_offset, d_offset, out_offset, n, mult, rot, mask0, mask1;
+} pc;
+
+const uint kMaxTokens = 16u;   // the op refuses more
+const uint kTile = 16u, kBlockTiles = 8u, kBlock = 128u;
+const float kInvBlockScale = 1.0 / 4096.0;
+
+// the half decode of the CPU's int_half_signed: the magnitude of the low 12 bits, scaled twice as fast above 2^11 and again above 2^12
+int half_signed(uint raw, uint mask_abs) {
+    const int x = int(raw & mask_abs);
+    const int u = x + (x > 2048 ? x - 2048 : 0);
+    const int mag = u + (u > 4096 ? u - 4096 : 0);
+    return (raw & 0x8000u) != 0u ? -mag : mag;
+}
+
+// the 16-bit window that ends at bit e of a tail-biting tile of n / 2 words
+uint window16(uint tile_word, uint e) {
+    const uint nw = pc.n >> 1u, hi = (e - 1u) >> 5u, lo = (hi + nw - 1u) % nw;
+    const uint a = tr[tile_word + lo], b = tr[tile_word + hi], sh = (hi + 1u) * 32u - e;
+    return (sh == 0u ? b : (b >> sh) | (a << (32u - sh))) & 0xFFFFu;
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    if (row >= pc.n_out) return;   // the whole invocation has no work
+    const uint band = row >> 4u, o_in = row & 15u, c = o_in >> 3u, ob = o_in & 7u;
+    const uint it = pc.n_in / kTile, blocks = it / kBlockTiles, nt = pc.nt;
+    const uint m0lo = pc.mask0 & 0x0FFFu, m0hi = (pc.mask0 >> 16u) & 0x0FFFu, m1lo = pc.mask1 & 0x0FFFu, m1hi = (pc.mask1 >> 16u) & 0x0FFFu;
+    precise float acc[kMaxTokens];
+    for (uint t = 0u; t < kMaxTokens; ++t) acc[t] = 0.0;
+    for (uint b = 0u; b < blocks; ++b) {
+        precise float blk[kMaxTokens][4];
+        for (uint t = 0u; t < kMaxTokens; ++t) blk[t] = float[4](0.0, 0.0, 0.0, 0.0);
+        for (uint kh = 0u; kh < 4u; ++kh) {
+            int qacc[kMaxTokens][4];
+            for (uint t = 0u; t < kMaxTokens; ++t) qacc[t] = int[4](0, 0, 0, 0);
+            for (uint k = 2u * kh; k < 2u * kh + 2u; ++k) {
+                const uint kt = kBlockTiles * b + k;
+                const uint tile_word = pc.tr_word_offset + ((band >> 1u) * it + kt) * pc.n + (band & 1u) * (pc.n >> 1u);
+                int w[16];
+                for (uint m = 0u; m < 4u; ++m)
+                    for (uint u = 0u; u < 2u; ++u) {
+                        const uint j = 16u * ob + 4u * m + 2u * c + u;
+                        const uint cw = window16(tile_word, ((2u * j + 2u) * pc.n) >> 4u);
+                        const uint prod = cw * pc.mult;
+                        const uint rotated = (prod << pc.rot) | (prod >> (32u - pc.rot));
+                        w[2u * m + 8u * u] = half_signed(prod & 0xFFFFu, m0lo) + half_signed(prod >> 16u, m0hi);
+                        w[2u * m + 8u * u + 1u] = half_signed(rotated & 0xFFFFu, m1lo) + half_signed(rotated >> 16u, m1hi);
+                    }
+                for (uint t = 0u; t < nt; ++t) {
+                    const uint q = pc.qi_offset + t * pc.n_in + kTile * kt;
+                    qacc[t][0] += w[0] * qi[q] + w[1] * qi[q + 1u] + w[4] * qi[q + 4u] + w[5] * qi[q + 5u];
+                    qacc[t][1] += w[2] * qi[q + 2u] + w[3] * qi[q + 3u] + w[6] * qi[q + 6u] + w[7] * qi[q + 7u];
+                    qacc[t][2] += w[8] * qi[q + 8u] + w[9] * qi[q + 9u] + w[12] * qi[q + 12u] + w[13] * qi[q + 13u];
+                    qacc[t][3] += w[10] * qi[q + 10u] + w[11] * qi[q + 11u] + w[14] * qi[q + 14u] + w[15] * qi[q + 15u];
+                }
+            }
+            for (uint t = 0u; t < nt; ++t)
+                for (uint lane = 0u; lane < 4u; ++lane) blk[t][lane] += float(qacc[t][lane]);
+        }
+        for (uint t = 0u; t < nt; ++t) {
+            precise float d = dscale[pc.d_offset + t * blocks + b] * kInvBlockScale;
+            precise float s = (blk[t][0] + blk[t][2]) + (blk[t][1] + blk[t][3]);
+            acc[t] = fma(s, d, acc[t]);
+        }
+    }
+    for (uint t = 0u; t < nt; ++t) o[pc.out_offset + t * pc.n_out + row] = acc[t];
+}

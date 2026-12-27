@@ -1,0 +1,31 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// y[r] = sum_k w[r][k] * x[k] for r in 0..rows: one workgroup per output row, the row's K terms split over the workgroup
+// and summed in f32 through the reduction of reduce.glsl (correct at any subgroup size). Built twice: f32 weights, and with
+// WEIGHTS_F16 the weights are half floats packed two to a 32-bit word and unpacked with unpackHalf2x16, which needs no
+// storage-16 feature and works on any device; the arithmetic is f32 either way.
+layout(local_size_x = 256) in;
+#ifdef WEIGHTS_F16
+layout(std430, binding = 0) readonly buffer W { uint wq[]; };
+float weight(uint e) {
+    const vec2 pair = unpackHalf2x16(wq[e >> 1u]);
+    return (e & 1u) == 0u ? pair.x : pair.y;
+}
+#else
+layout(std430, binding = 0) readonly buffer W { float wf[]; };
+float weight(uint e) { return wf[e]; }
+#endif
+layout(std430, binding = 1) readonly buffer X { float x[]; };
+layout(std430, binding = 2) buffer Y { float y[]; };
+layout(push_constant) uniform Push { uint k; uint rows; uint w_offset; uint x_offset; uint y_offset; } pc;
+#include "reduce.glsl"
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) return;   // uniform over the workgroup
+    const uint base = pc.w_offset + row * pc.k;
+    float sum = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.k; i += kReduceLocal) sum += weight(base + i) * x[pc.x_offset + i];
+    const float total = reduce_add(sum);
+    if (gl_LocalInvocationID.x == 0u) y[pc.y_offset + row] = total;
+}
