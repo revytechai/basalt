@@ -25,7 +25,7 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
   beside its programs instead, and a program reads it only when it belongs to that very folder, is a regular file owned
   by root or by the program's owner and is not writable by group or others; otherwise one warning line says so and the
   program looks beside itself, as an unpacked release does. The file is in no archive, image or install: the Docker image
-  now copies the three programs by name, not the folder `build/bin`. The source folder and the Python environment the file
+  now copies the four programs by name, not the folder `build/bin`. The source folder and the Python environment the file
   names are used only when they belong to root or to the program's owner and everyone else cannot write them: a source
   folder of another user (root building from a user's checkout, for one) is no longer used, and the warning line says to
   build as the account that runs the program; a folder the group can write is used and said,
