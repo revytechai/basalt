@@ -17,9 +17,19 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
 - **The build writes into its own folder.** A build puts its programs in `<build>/bin` and the server's Python environment
   in `<build>/.venv`, and nothing into the source tree. If you built from source and expect `bin/` and `.venv/` at the top
   of the source tree, either look in the build folder or pass `-DBASALT_BIN_DIR=$PWD/bin` (the layout from before) and
-  `-DBASALT_VENV_DIR=<dir>`. A `.venv` you make by hand at the top of the source tree is still taken first. A program holds
-  the path of the source folder it was built from and, when the build makes one, of the Python environment. It looks there
-  only when it finds no files of its own next to it. A later change removes both paths. See [building](building.md).
+  `-DBASALT_VENV_DIR=<dir>`. A `.venv` you make by hand at the top of the source tree is still taken first. See
+  [building](building.md).
+- **Programs hold no path of the machine that built them.** The source folder and the Python environment's folder
+  are no longer inside `basalt`, `basalt-device` or `basalt-vision` (`basalt-bench` follows in a commit of its own), and the
+  name of a C++ source file in a message (`assert`) no longer carries the source folder. The build writes `basalt-build.paths`
+  beside its programs instead, and a program reads it only when it belongs to that very folder, is a regular file owned
+  by root or by the program's owner and is not writable by group or others; otherwise one warning line says so and the
+  program looks beside itself, as an unpacked release does. The file is in no archive, image or install: the Docker image
+  now copies the three programs by name, not the folder `build/bin`. The source folder and the Python environment the file
+  names are used only when they belong to root or to the program's owner and everyone else cannot write them: a source
+  folder of another user (root building from a user's checkout, for one) is no longer used, and the warning line says to
+  build as the account that runs the program; a folder the group can write is used and said,
+  unless nobody but the owner is in that group.
 - **`TMPDIR`.** The temporary folder is `$TMPDIR` when it names an absolute path, with trailing slashes dropped, and `/tmp`
   when it is unset, empty or relative. A `TMPDIR` that names a folder that does not exist or cannot be written is no longer
   replaced by a fallback: the program uses it as given and the first write there reports the error.
@@ -45,6 +55,33 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
   section across parts (for Hugging Face's 500 GB file limit) is in `tools/convert/SIZE_PASS.md`.
 - **Shared builder steps.** The checkpoint converters share staging, tokenizer sections, expert writing, atomic publishing
   and the metadata tables in `tools/convert/pack_build.py`.
+- **A finished pack is kept when it can't be published.** Where the output folder's file system has no hard links, the converter now
+  gives the pack its name another way, and a failure at the last step leaves the finished pack under its working name, which the
+  error names. Before, it was deleted.
+
+## Models
+
+- **Adapters.** A LoRA adapter or a control vector runs beside a model that is in memory, under a model name of its own:
+  `{"alias": "Qwen4-agent", "base": "Qwen4", "adapter": "agent.gguf"}`. See [adapters](configuration/adapters.md). An adapter that changes routed
+  experts doesn't go with a remote expert worker (`worker-connect`), and a worker takes none.
+- **Control vectors are adapters now.** `control-vector`, `control-vector-scaled`, `control-vector-layer-range`, `cvec-mode`, `cvec-dir` and the
+  sampling setting `experimental_speed_projection` are gone; a config or command line with one of the flags stops the start. Instead of
+
+  ```json
+  "control-vector-scaled": "vector.gguf:0.8", "control-vector-layer-range": [12, 29], "cvec-mode": "project"
+  ```
+
+  write in the model's entry
+
+  ```json
+  "adapter": { "file": "vector.gguf", "scale": 0.8, "layers": [12, 29], "mode": "project" }
+  ```
+
+  or `--adapter vector.gguf,scale=0.8,layers=12-29,mode=project` on the command line. Where requests turned the vector on and off, give it an
+  entry of its own with a `base`: the request's model name decides. `cvec-dir single:L`, one layer's direction for all layers, has no successor.
+- **Qwen3.6-35B-A3B stays in the releases.** The release archives and the container image run its packs as before. A default build from source
+  (`-DBASALT_MODELS=all`) no longer contains it, and its error names the option; `"-DBASALT_MODELS=all;qwen35moe"` builds it too. The model is deprecated,
+  and its successor is Qwen4-35B-A3B. Qwen3.6-27B and Qwen3.8-27B are not concerned.
 
 ## Expert worker
 
@@ -54,10 +91,14 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
 - **Loopback unless you say otherwise.** `worker-listen` takes a loopback address only. `--worker-allow-network`, on the worker's
   command line, lets it take another; a config file that names it as a setting is refused. The link has no authentication and no encryption and belongs on a
   private network only; the worker's start line says so with the address it listens on.
-- **A worker waits for a main process that uses it.** A connection that does not take the worker's first message, or ends before it had the
-  worker compute anything, is closed and the next one is waited for; before, it held the worker for a day or ended it. A frame that stops part way is given
-  up after a minute; a connection that keeps sending the bytes of one large frame is not closed after the 30 seconds and holds the
-  worker for as long as it keeps sending. [What the link does not do](configuration/index.md#the-link-to-an-expert-worker) is written down.
+- **A worker waits for a main process that uses it.** It holds several connections at once and serves the first that has it compute
+  something; the others are told why they are refused. Silent ones and port scans cost a main process nothing, and one that ends before it used
+  the worker does not end it. The worker waits for up to a day. A frame that stops part way is given up after a minute; a connection that has begun its
+  first launch and keeps sending the bytes of that one large frame holds the worker for as long as it does. A main process whose connection is lost before
+  the worker's hello connects again; before, it could wait ten minutes for a worker that did not know it. [What the link does not
+  do](configuration/index.md#the-link-to-an-expert-worker) is written down.
+- **Both sides must have the same experts.** The worker and the main process tell each other what their model file records for its experts, and
+  refuse to work together when it differs, naming both. Before, only the model's width was compared.
 - **EXL3/STQ packs are refused.** A worker does not compute experts in these formats, or experts with formats of their own within a
   layer, correctly. A start with `expert-worker` or `worker-connect` on such a pack stops and names the layer. `worker-connect` with
   `gpu-mode peer` is refused at the start too, no longer after the whole load.

@@ -14,9 +14,10 @@ class Network(unittest.TestCase):
         for key in ("worker-allow-network", "--worker_allow_network", "Worker-Allow-Network"):
             for value in (True, False, "1"):
                 for obj in ({"engine": {key: value}, "models": [{"model": "m"}]}, {"models": [{"model": "m", key: value}]}):
-                    path, parser = conf(obj), build_parser()
-                    with self.subTest(key=key, value=value, obj=obj), self.assertRaisesRegex(ValueError, hint):
-                        load_config_file(path, parser)
+                    with self.subTest(key=key, value=value, obj=obj):
+                        path, parser = conf(obj), build_parser()
+                        with self.assertRaisesRegex(ValueError, hint):
+                            load_config_file(path, parser)
 
 
 if __name__ == "__main__":

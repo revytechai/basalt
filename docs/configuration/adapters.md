@@ -98,6 +98,8 @@ adapter on it, so the Console shows an `adapter` label on adapter rows in place 
   single request with an adapter also does not use the fastest path the plain model has when it runs alone.
 - **Plain and adapted requests take turns.** They run at the same time, but not in one batch, so a mix of both is slower than the same
   number of either. Requests with different adapters do share a batch.
+- **With a remote expert worker, an adapter that changes routed experts is refused** at the start: the worker computes its experts from the
+  model file alone. An adapter that leaves the routed experts alone works.
 - **With `gpu-mode` `peer`, an adapter that changes routed experts slows down every adapter on that model**, also those that leave the
   experts alone. Plain requests run as before. If you do not need it, leave that adapter out. It works with one peer card, not with two or
   more, and not with a peer card of an older GPU generation.

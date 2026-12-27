@@ -196,7 +196,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `worker-listen` | entry or engine | `HOST:PORT` | none | Qwen3.8-Flash-Next and Qwen4-35B-A3B. With `expert-worker`: the address the worker listens on for one main process (an IPv6 host in brackets). An address that is not a loopback one, by what the host resolves to, is refused without `worker-allow-network`. The link has no authentication and no encryption and belongs on a private network only. |
 | `worker-allow-network` | command line | switch | off | Qwen3.8-Flash-Next and Qwen4-35B-A3B. With `expert-worker`: let `worker-listen` take an address other machines reach. The link has no authentication and no encryption and belongs on a private network only. Command line only: a config file with it is refused. |
 | `worker-experts` | entry or engine | `LAYERS/EXPERTS` | none | Qwen3.8-Flash-Next and Qwen4-35B-A3B. With `expert-worker`: the experts the worker holds and serves, as `LAYERS/EXPERTS` (e.g. `*/0-127`, `0-19/%2=1`). |
-| `worker-connect` | entry or engine | `HOST:PORT` | none | Qwen3.8-Flash-Next and Qwen4-35B-A3B. The main process: connect to the expert worker at this address; the experts it holds are computed there. Both must load the same model file: this is not checked. On one machine write `127.0.0.1` on both sides: `localhost` may be `::1` for one of them. |
+| `worker-connect` | entry or engine | `HOST:PORT` | none | Qwen3.8-Flash-Next and Qwen4-35B-A3B. The main process: connect to the expert worker at this address; the experts it holds are computed there. Both must load the same experts: a worker with others is refused. On one machine write `127.0.0.1` on both sides: `localhost` may be `::1` for one of them. |
 | `resident-cpu-experts` | entry or engine | switch | off (implied by `resident-experts`) | Qwen3.8-Flash-Next and Qwen4-35B-A3B. With `mmap-experts`: keep RAM-resident experts in ordinary RAM. |
 | `vram-elastic` | entry or engine | switch | off | Flash-Next only. Hold the expert cache in segments so `POST /v1/vram` can lend VRAM between requests ([queued while a request runs](../running.md#lending-vram-post-v1vram)). |
 | `vram-segment-mib` | entry or engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |
@@ -216,12 +216,17 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 
 - It has no authentication and no encryption, and belongs on a private network only. Whoever reaches the worker's address
   and speaks the protocol can occupy the worker, and whoever is on the path between the two can read and change what passes.
-- Both sides must load the same model file. They compare the model's width only: another file of the same width gives wrong results without an error.
+- It compares what the two sides load, by the SHA-256 the model file records for its experts. It does not read the weights again: a file changed in
+  place without its record is not noticed.
 - Each side keeps up to 4 unread frames of up to 256 MiB each, about 1 GiB in all.
-- The worker serves one main process, the first that has it compute something, and exits when that one ends. A connection that ends before
-  that, or does not take the worker's first message within 30 seconds (more for a worker with very many experts), is closed, and the worker
-  waits for the next one. It gives up after a day. A connection that keeps sending the bytes of one large frame is not closed after
-  the 30 seconds: it holds the worker for as long as it keeps sending.
+- The worker serves one main process, the first that has it compute something, and exits when that one ends. Until then it
+  holds up to 32 connections at once, so several main processes can load beside each other and silent connections hold up nobody; the others are
+  told why they are refused. One more than 32 closes the oldest that has not taken the worker's first message, else the oldest: whoever opens
+  more than 32 that do take it can push out a main process that is still loading. The worker gives up after a day. A connection that has begun its
+  first launch is the main process: if it keeps sending the bytes of that one large frame, it holds the worker for as long as it does.
+- While a worker loads or is flooded with connections, the system keeps only so many waiting: 512 if its own limit allows, 128 by default on FreeBSD
+  (`kern.ipc.soacceptqueue`). A main process that is turned away, with or without being told, notices within about 15 seconds and connects
+  again, up to 6 times in all, with one line in the log each time. The worker says at its start when the system's limit is the shorter one.
 
 ## Prompt processing
 

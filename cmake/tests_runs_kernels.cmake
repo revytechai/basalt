@@ -378,9 +378,9 @@ if(NOT _iq_python STREQUAL "")
   basalt_cpu_test(NAME migration_tests COMMAND ${_iq_python} -m unittest discover -s tools/migrations -p "test_*.py"
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 else()
-  message(STATUS "basalt tests: no python3 with numpy was found (the configured interpreter and .venv "
-                 "were probed) - the iq_parity fixtures and its test and the converter tests are not registered; "
-                 "they need python3 with numpy and gguf-py")
+  message(WARNING "basalt tests: no python3 with numpy was found (the configured interpreter and .venv were probed): "
+                  "iq_parity_fixtures, iq_parity, convert_tests and migration_tests are NOT registered and will not run; "
+                  "they need python3 with numpy and gguf-py")
 endif()
 # native_mmvq's multi_exact contract, bitwise: a T-column call against T single-column calls on the same Q8_1
 # bytes, with the flag off as the negative control (synthetic, GPU, no model; the control assumes 32-lane warps)

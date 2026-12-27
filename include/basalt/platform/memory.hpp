@@ -612,8 +612,8 @@ inline bool file_cache_keeps(uint64_t avail, uint64_t arena_bytes, uint64_t read
 }
 
 /// Whether every page of [p, p + bytes) of a mapped file view is in memory now.  Linux asks the page cache, and says yes
-/// for a file this process neither owns nor may write; Windows sees only this process's working set, so there a page the
-/// system still caches can count as absent.
+/// for a file this process neither owns nor may write; Windows and FreeBSD see only the pages this process has
+/// mapped in, so there a page the system still caches can count as absent (never the other way round).
 bool in_memory(const void* p, uint64_t bytes);
 struct ViewRange { const void* p; uint64_t bytes; };
 /// Returns with the pages of these ranges of mapped file views in memory: those that were not are faulted in side by

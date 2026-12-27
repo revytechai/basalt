@@ -1,7 +1,7 @@
 # Models
 
 **Qwen3.6-35B-A3B is deprecated.** Default builds include its successor [Qwen4-35B-A3B](qwen4-35b-a3b.md).
-To run an existing Qwen3.6-35B-A3B pack, [build from source](../building.md#building-only-some-models) with `-DBASALT_MODELS=qwen35moe`.
+The release archives and the container image contain it too. A default build from source does not: [build](../building.md#building-only-some-models) with `"-DBASALT_MODELS=all;qwen35moe"`.
 
 A model is one `.basalt` file, mixture-of-experts or dense. The server reads the architecture from the
 file and picks the chat format, tool syntax and thinking switch. Several models can share one address ([router](../configuration/models.md)).

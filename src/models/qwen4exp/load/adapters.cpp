@@ -4,6 +4,7 @@
 
 #include "../cli/kv_batch.hpp"
 #include "basalt/core/cuda_cc.hpp"
+#include "basalt/core/worker_options.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/adapters.hpp"
@@ -24,6 +25,10 @@ int read_adapters(const Options& o, bool split_same, bool tensor, bool multi_gpu
     std::string err;
     if (!bank.read(adapter_places(g), o.adapters, err)) {
         basalt::log::error("basalt generate", "--adapter: %s", err.c_str());
+        return 2;
+    }
+    if (const std::string remote = core::worker_adapter_refusal(o.expert_worker, !o.worker_connect.empty(), true, bank.experts()); !remote.empty()) {
+        basalt::log::error("basalt generate", "--adapter: %s", remote.c_str());
         return 2;
     }
     if (bank.experts()) {

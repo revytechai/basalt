@@ -13,6 +13,7 @@ from checkpoint_gemma4_config import normalize_text_config as _normalize_text_co
 
 ARCH = "gemma4"
 BYTE = 6                      # llama.cpp's token type of a byte-fallback token
+GENERATION_CONFIG_JSON = "generation_config.json"   # the checkpoint's generation settings (top_k, top_p, temperature)
 
 
 # ------------------------------------------------------------------ tokenizer
@@ -52,9 +53,16 @@ def tokenizer_kv(ck: C.Checkpoint) -> dict:
     if max(rev) >= n_vocab:
         raise S.ConvertError(f"tokenizer.json: id {max(rev)} is beyond the vocabulary of {n_vocab}")
     tokens, types, raw_of = [], [], {}
+    # the tokens merges name, a merge's two halves and its result: an added, non-special token among them (Ergo's
+    # '\n' and '\n\n') is a vocabulary token as well, so it is spelled and merged like one
+    in_merges = set()
+    for mg in model.get("merges", []):
+        a, b = mg if isinstance(mg, list) else mg.split(" ")
+        in_merges.update((a, b, a + b))
     seen = {}
     for i in range(n_vocab):
-        if i in added:
+        if i in added and not (not added[i].get("special") and rev.get(i) == added[i]["content"]
+                               and added[i]["content"] in in_merges):
             tokens.append(added[i]["content"])
             types.append(C.CONTROL if added[i].get("special") else C.USER_DEFINED)
             continue
@@ -104,7 +112,7 @@ def model_config_kv(ck: C.Checkpoint, drafter: C.Checkpoint | None, name: str | 
     c, tc = ck.config, _normalize_text_config(ck.text)
     A = ARCH + "."
     d = ck.dir
-    gen = json.loads((d / "generation_config.json").read_text(encoding="utf-8")) if (d / "generation_config.json").is_file() else {}
+    gen = json.loads((d / GENERATION_CONFIG_JSON).read_text(encoding="utf-8")) if (d / GENERATION_CONFIG_JSON).is_file() else {}
     card = C.front_matter(d / "README.md")
     rope = tc["rope_parameters"]
     full_r, swa_r = rope["full_attention"], rope["sliding_attention"]
@@ -157,7 +165,7 @@ def model_config_kv(ck: C.Checkpoint, drafter: C.Checkpoint | None, name: str | 
     if drafter is not None:
         dc, dt = drafter.config, _normalize_text_config(drafter.text)
         D = A + "assistant."
-        gen_d = drafter.dir / "generation_config.json"
+        gen_d = drafter.dir / GENERATION_CONFIG_JSON
         n_draft = json.loads(gen_d.read_text(encoding="utf-8")).get("num_assistant_tokens", 0) if gen_d.is_file() else 0
         kv.update({
             D + "block_count": int(dt["num_hidden_layers"]),

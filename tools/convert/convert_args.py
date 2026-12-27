@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import qwen4moe_spec as Q4
+import warm_format as WF
 from model_file import ModelWriter
 
 
@@ -12,7 +13,10 @@ def checkpoint_model_type(d: Path) -> str | None:
     cfg = d / "config.json"
     if not cfg.is_file():
         return None
-    return json.loads(cfg.read_text(encoding="utf-8")).get("model_type")
+    c = json.loads(cfg.read_text(encoding="utf-8"))
+    if not isinstance(c, dict):
+        raise ValueError(f"{cfg}: not a JSON object")
+    return c.get("model_type")
 
 
 def parse_args(description):
@@ -98,9 +102,13 @@ def parse_args(description):
                     help="copy PACK with its Q8_0 dense projections requantized to Q6_K")
     ap.add_argument("--checkpoint", metavar="DIR",
                     help="an NVFP4, FP4-Local, or ERNIE-5.5 safetensors checkpoint: with --sections-from, the language model is read from it; "
-                         "with --requant-dense-q6k, the BF16 projections; alone, a whole qwen35, inkling2, or ernie55 pack")
+                         "with --requant-dense-q6k, the BF16 projections; alone, a whole qwen35, inkling2, ernie55 or ergo pack")
     ap.add_argument("--dense-q8-0", action="store_true",
                     help="with --sections-from and --checkpoint or --exl3: Q8_0 projections instead of Q6_K")
+    WF.add_warm_format_argument(ap, default=None)
+    ap.add_argument("--core-q8", action="store_true",
+                    help="with an ergo --checkpoint: the attention, shared-expert and dense-layer projections as Q8_0 "
+                         "(ggml reference rounding) instead of BF16")
     ap.add_argument("--stream-shards", action="store_true",
                     help="with a DeepSeek-V4.1 --checkpoint: shards arrive in file order and are deleted once used")
     ap.add_argument("--exl3", metavar="DIR",
@@ -132,7 +140,9 @@ def parse_args(description):
                     help="with a gemma4 --checkpoint: the MLP's projections as NVFP4 (the attention's stay FP8)")
     ap.add_argument("--force", action="store_true", help="overwrite --out")
     ap.add_argument("--dry-run", action="store_true",
-                    help="with --gguf (except inkling2): print every section's offset and size without writing the output pack")
+                    help="with --gguf (except inkling2): print every section's offset and size without writing the output pack; "
+                         "with an ergo --checkpoint: the size pass alone (the large sections against --max-part-gb), "
+                         "in seconds, which every real ergo conversion also runs first")
     a = ap.parse_args()
     if a.vision_from and not Path(a.vision_from).is_dir():
         ap.error(f"missing input: {a.vision_from}")
@@ -140,11 +150,13 @@ def parse_args(description):
         ap.error("--vision-from DIR goes with a BF16 Muse Glimmer --checkpoint")
     if a.drafter_hc_mean and not (a.drafter and a.into):
         ap.error("--drafter-hc-mean goes with --drafter DIR --into a qwen4exp pack")
+    if a.warm_format is not None:   # before any branch: only a checkpoint whose loader reads the key takes it
+        model_type, given = WF.warm_format_input(a.checkpoint, a.sections_from, checkpoint_model_type)
+        WF.check_warm_format_target(a, ap, model_type, given)
     if a.max_part_gb <= 0:
         ap.error("--max-part-gb must be above 0")
-    global _PART_CUT
-    _PART_CUT = (a.out, int(a.max_part_gb * 1e9)) if a.out and not (a.into or a.dry_run or a.verify) else None
-    ModelWriter.section_limit = int(a.max_part_gb * 1e9)
+    a.part_limit_bytes = int(a.max_part_gb * 1e9)   # the one byte limit: the writer, the cut and the ergo size pass
+    ModelWriter.section_limit = a.part_limit_bytes
     if a.no_checkpoint_mtp:
         if not a.checkpoint or a.sections_from or a.requant_dense_q6k or a.drafter or a.dflash2 or a.splice or a.into:
             ap.error("--no-checkpoint-mtp needs a standalone Qwen4 MoE --checkpoint")
@@ -170,5 +182,5 @@ def parse_args(description):
         a.mtp or a.splice or a.into or a.roll_back or a.undo_dir or a.verify
         or (not a.gguf and not (a.requant_dense_q6k or a.exl3 or a.checkpoint))
     ):
-        ap.error("--dry-run goes with --gguf conversion only")
+        ap.error("--dry-run goes with --gguf conversion or a --checkpoint only")
     return ap, a

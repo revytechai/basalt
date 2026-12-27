@@ -136,6 +136,20 @@ if(BUILD_TESTING)
             -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/skip_code_test.cmake)
   set_tests_properties(skip_code_test PROPERTIES TIMEOUT 300)
+  # the test files of tools/convert and tools/migrations run under plain unittest, where convert_tests and migration_tests run them: no pytest,
+  # no test function outside a TestCase (a python3 only, no numpy; CPU only, both builds)
+  find_program(BASALT_PYTHON3 NAMES python3 python)
+  if(BASALT_PYTHON3)
+    basalt_cpu_test(NAME unittest_files_test
+      COMMAND ${BASALT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_unittest_files.py ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(unittest_files_test PROPERTIES TIMEOUT 60)
+    # a source the CUDA build adds to a target that cmake/host_only.cmake builds too is on that list as well
+    basalt_cpu_test(NAME host_only_sources_test
+      COMMAND ${BASALT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_host_only.py ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(host_only_sources_test PROPERTIES TIMEOUT 60)
+  else()
+    message(WARNING "basalt tests: no python3 was found: unittest_files_test and host_only_sources_test are NOT registered, so nothing checks that the converter's test files run under plain unittest and that cmake/host_only.cmake lists every source")
+  endif()
   # the GPU tests that take most of the device's memory hold one lock, and batch_graph_memory_test runs alone (CPU only)
   basalt_cpu_test(NAME gpu_memory_lock_test
     COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_memory_lock_test

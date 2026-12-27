@@ -22,14 +22,15 @@ using namespace basalt::core::link;
 // count off where the build brings its own operator new (the thread sanitizer).
 static std::atomic<size_t> g_largest{0}, g_refuse_from{SIZE_MAX};   // requests of g_refuse_from bytes and more fail
 #if !defined(BASALT_LINK_TEST_OWN_HEAP)
-void* operator new(size_t n) {
+// Out of line: GCC warns of a mismatched pair (-Wmismatched-new-delete) when it inlines only one of the two.
+[[gnu::noinline]] void* operator new(size_t n) {
     if (n >= g_refuse_from) throw std::bad_alloc();
     for (size_t seen = g_largest.load(); n > seen && !g_largest.compare_exchange_weak(seen, n);) {}
     if (void* p = std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
 }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void* p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void* p, size_t) noexcept { std::free(p); }
 #endif
 
 namespace {
@@ -321,7 +322,7 @@ void burst_waits() {
         while (taken.size() < 40) taken.push_back(l.accept(0));
     } catch (const LinkError&) {}
     check(callers.size() == 40 && taken.size() == 40,
-          "tcp: of 40 connections at once " + std::to_string(callers.size()) + " connect and " + std::to_string(taken.size()) + " wait to be accepted");
+          "tcp: of 40 connections at once " + std::to_string(callers.size()) + " connect and " + std::to_string(taken.size()) + " wait to be accepted (fewer than 40 also when the system's own limit is that low)");
 }
 
 // Without being told otherwise a listener takes loopback addresses only, judged by the address it would listen on, not by the text.

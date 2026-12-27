@@ -80,6 +80,7 @@ COPY --from=builder /opt/basalt/.venv            /opt/basalt/.venv
 COPY --from=builder /opt/basalt/build/bin/basalt \
                   /opt/basalt/build/bin/basalt-bench \
                   /opt/basalt/build/bin/basalt-device \
+                  /opt/basalt/build/bin/basalt-vision \
                   /opt/basalt/bin/
 COPY --from=builder /opt/basalt/serve            /opt/basalt/serve
 COPY --from=builder /opt/basalt/tools            /opt/basalt/tools

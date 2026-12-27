@@ -11,9 +11,13 @@ TcpSocket TcpSocket::connect(const std::string&, uint16_t, int, std::string& err
     return {};
 }
 SocketIo TcpSocket::write_all(const void*, size_t, int) { return SocketIo::error; }
+SocketIo TcpSocket::write_some(const void*, size_t, int, size_t& put) { put = 0; return SocketIo::error; }
+void wait_any(std::vector<SocketWait>&, int) {}
 SocketIo TcpSocket::read_some(void*, size_t, int, size_t& got) { got = 0; return SocketIo::error; }
+void TcpSocket::watch(bool) {}
 void TcpSocket::close() {}
 TcpListenSocket::~TcpListenSocket() = default;
+int TcpListenSocket::queue() const { return 0; }
 bool TcpListenSocket::open(const std::string&, uint16_t, ListenOn, std::string& err) {
     err = "the expert link's TCP backend is not built on Windows yet";
     return false;
@@ -54,9 +58,20 @@ int wait_for(int fd, short events, int timeout_ms) {
         return r < 0 ? -1 : (r == 0 ? 0 : 1);
     }
 }
-// The connections that may wait to be accepted, enough for a burst with a main process at its end. The system cuts it down to its own limit
-// (128 by default on FreeBSD). A caller that finds the queue full may believe it is connected without being in it.
-constexpr int kListenQueue = 512;
+// Connects fd to one address; false with the reason. A connection that is reset at once was made, and turned away by a full queue before we looked:
+// the first read says that it is gone.
+bool reaches(int fd, const addrinfo& a, const std::string& host, int timeout_ms, std::string& err) {
+    int e = ::connect(fd, a.ai_addr, a.ai_addrlen) == 0 ? 0 : errno;
+    if (e == EINPROGRESS) {
+        const int w = wait_for(fd, POLLOUT, timeout_ms);
+        if (w == 0) { err = "connect to " + host + " timed out"; return false; }
+        socklen_t len = sizeof e;
+        if (w < 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &len) != 0) e = errno;
+    }
+    if (e == 0 || e == ECONNRESET) return true;
+    err = std::strerror(e);
+    return false;
+}
 
 bool gone(int e) { return e == EPIPE || e == ECONNRESET || e == ENOTCONN || e == ECONNABORTED || e == EBADF; }
 
@@ -99,37 +114,38 @@ TcpSocket TcpSocket::connect(const std::string& host, uint16_t port, int timeout
         int fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) { err = std::strerror(errno); continue; }
         if (!nonblocking_nodelay(fd)) { err = std::strerror(errno); ::close(fd); continue; }
-        int r = ::connect(fd, a->ai_addr, a->ai_addrlen);
-        if (r != 0 && errno == EINPROGRESS) {
-            int w = wait_for(fd, POLLOUT, timeout_ms);
-            int soerr = 0;
-            socklen_t len = sizeof soerr;
-            if (w == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0) r = 0;
-            else err = w == 0 ? "connect to " + host + " timed out" : std::string(std::strerror(soerr ? soerr : errno));
-        } else if (r != 0) {
-            err = std::strerror(errno);
-        }
-        if (r == 0) { freeaddrinfo(res); err.clear(); return TcpSocket(fd); }
+        if (reaches(fd, *a, host, timeout_ms, err)) { freeaddrinfo(res); err.clear(); return TcpSocket(fd); }
         ::close(fd);
     }
     freeaddrinfo(res);
     return {};
 }
 
-SocketIo TcpSocket::write_all(const void* data, size_t n, int timeout_ms) {
+SocketIo TcpSocket::write_some(const void* data, size_t n, int timeout_ms, size_t& put) {
+    put = 0;
     if (fd_ < 0) return SocketIo::closed;
-    const char* p = static_cast<const char*>(data);
-    while (n) {
-        ssize_t w = ::send((int) fd_, p, n, MSG_NOSIGNAL);
-        if (w > 0) { p += w; n -= (size_t) w; continue; }
+    for (;;) {
+        const ssize_t w = ::send((int) fd_, data, n, MSG_NOSIGNAL);
+        if (w > 0) { put = (size_t) w; return SocketIo::ok; }
         if (w < 0 && errno == EINTR) continue;
         if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            int r = wait_for((int) fd_, POLLOUT, timeout_ms);
+            const int r = wait_for((int) fd_, POLLOUT, timeout_ms);
             if (r == 0) return SocketIo::timeout;
             if (r < 0) return SocketIo::error;
             continue;
         }
         return (w < 0 && gone(errno)) ? SocketIo::closed : SocketIo::error;
+    }
+}
+
+SocketIo TcpSocket::write_all(const void* data, size_t n, int timeout_ms) {
+    if (fd_ < 0) return SocketIo::closed;
+    const char* p = static_cast<const char*>(data);
+    while (n) {
+        size_t put = 0;
+        if (const SocketIo io = write_some(p, n, timeout_ms, put); io != SocketIo::ok) return io;
+        p += put;
+        n -= put;
     }
     return SocketIo::ok;
 }
@@ -150,6 +166,23 @@ SocketIo TcpSocket::read_some(void* data, size_t n, int timeout_ms, size_t& got)
         }
         return gone(errno) ? SocketIo::closed : SocketIo::error;
     }
+}
+
+void TcpSocket::watch(bool on) {
+    if (fd_ < 0) return;
+    const auto set = [&](int level, int name, int value) { (void) setsockopt((int) fd_, level, name, &value, sizeof value); };
+    // off: the system's usual two hours. The option itself stays on: Linux asks only while it is on; FreeBSD asks on every
+    // connection as long as net.inet.tcp.always_keepalive is 1, which it is by default.
+#if defined(TCP_KEEPIDLE)
+    set(IPPROTO_TCP, TCP_KEEPIDLE, on ? kWatchIdleS : kUsualKeepIdleS);
+#elif defined(TCP_KEEPALIVE)
+    set(IPPROTO_TCP, TCP_KEEPALIVE, on ? kWatchIdleS : kUsualKeepIdleS);   // macOS
+#endif
+#if defined(TCP_KEEPINTVL) && defined(TCP_KEEPCNT)
+    set(IPPROTO_TCP, TCP_KEEPINTVL, on ? kWatchEveryS : kUsualKeepEveryS);
+    set(IPPROTO_TCP, TCP_KEEPCNT, on ? kWatchCount : kUsualKeepCount);
+#endif
+    set(SOL_SOCKET, SO_KEEPALIVE, 1);
 }
 
 void TcpSocket::close() {
@@ -201,6 +234,20 @@ bool TcpListenSocket::open(const std::string& host, uint16_t port, ListenOn on, 
     return true;
 }
 
+int TcpListenSocket::queue() const {
+#if defined(SO_LISTENQLIMIT)
+    int n = 0;
+    socklen_t len = sizeof n;
+    return fd_ >= 0 && getsockopt((int) fd_, SOL_SOCKET, SO_LISTENQLIMIT, &n, &len) == 0 ? n : 0;
+#elif defined(__linux__)
+    tcp_info info{};   // of a listener: tcpi_unacked waits now, tcpi_sacked is the limit
+    socklen_t len = sizeof info;
+    return fd_ >= 0 && getsockopt((int) fd_, IPPROTO_TCP, TCP_INFO, &info, &len) == 0 ? (int) info.tcpi_sacked : 0;
+#else
+    return 0;
+#endif
+}
+
 SocketIo TcpListenSocket::accept(int timeout_ms, TcpSocket& out, std::string& err) {
     for (;;) {
         int c = ::accept((int) fd_, nullptr, nullptr);
@@ -215,6 +262,13 @@ SocketIo TcpListenSocket::accept(int timeout_ms, TcpSocket& out, std::string& er
         if (w == 0) return SocketIo::timeout;
         if (w < 0) { err = std::strerror(errno); return SocketIo::error; }
     }
+}
+
+void wait_any(std::vector<SocketWait>& sockets, int timeout_ms) {
+    std::vector<pollfd> p;
+    for (const SocketWait& w : sockets) p.push_back({(int) w.fd, (short) (w.write ? POLLIN | POLLOUT : POLLIN), 0});
+    const int r = poll(p.data(), (nfds_t) p.size(), timeout_ms);   // interrupted: none is ready, and the caller comes again
+    for (size_t i = 0; i < p.size(); ++i) sockets[i].ready = r > 0 && p[i].revents != 0;
 }
 
 }  // namespace basalt::platform

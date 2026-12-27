@@ -446,12 +446,13 @@ def test_repo_models_are_read_from_cmake_models():
     assert "qwen4exp" in models and len(models) == len(set(models))
 
 
-def test_deprecated_model_is_explicit_only(repo_own):
+def test_a_deprecated_model_has_jobs_of_its_own(repo_own):
     models = cp.builtin_models(REPO)
     deprecated = cp.model_list(REPO, "BASALT_DEPRECATED_MODELS")
     assert "qwen35moe" in deprecated
     jobs = cp.matrix(cp.Plan(), models, True, False, deprecated)
-    assert {j["models"] for j in jobs} == {"all", *models} - set(deprecated)
+    assert {j["models"] for j in jobs} == {"all", *models}          # the full builds leave it out, the releases hold it
+    assert_jobs([j for j in jobs if j["models"] in deprecated], X64, deprecated)
     plan = cp.classify(["tests/models/qwen35/moe_parity_test.cpp"], repo_own)
     assert_jobs(cp.matrix(plan, models, False, False, deprecated), X64, ["qwen35moe"])
     plan.shared = True

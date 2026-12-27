@@ -96,11 +96,51 @@ target_link_libraries(model_file PUBLIC platform warnings)
 if(NOT DEFINED BASALT_BIN_DIR)
   set(BASALT_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
 endif()
-# A program in <build>/bin has no serve/ or data/ above it: install_root() then answers this source tree, which is
-# where a program in <source>/bin found them (an unpacked release still finds its own, above bin/).
-target_compile_definitions(platform PRIVATE BASALT_SOURCE_ROOT="${BASALT_CMAKE_ROOT}")
+# One absolute path, which is where CMake puts a relative one (against the build folder); every rule below uses it.
+cmake_path(ABSOLUTE_PATH BASALT_BIN_DIR BASE_DIRECTORY "${CMAKE_BINARY_DIR}" NORMALIZE)
+
+# A program in <build>/bin has no serve/ or data/ above it. It holds no path of the machine that built it: the build
+# writes the file basalt-build.paths (the source tree, the Python environment, and the folder of the programs it was
+# written for) as the last step, beside the programs, and install_root() reads it there (src/platform/file.cpp). The file
+# is written here, at configure, into <build>/build-paths/, and copied beside the programs by the `build_paths` target
+# (cmake/copy_build_paths.cmake), which every shipped program depends on: no program, archive (tools/package_release.py
+# names its files), image (the Dockerfile names them) or `cmake --install` carries it. The one `venv=` line is added by
+# cmake/python_env.cmake when the build makes the environment.
+function(basalt_write_build_paths venv)
+  # the folder as it really is (links resolved), though the build has not made it yet: the part that exists is resolved, the rest follows it
+  set(_existing "${BASALT_BIN_DIR}")
+  set(_rest "")
+  while(NOT EXISTS "${_existing}")
+    cmake_path(GET _existing FILENAME _name)
+    cmake_path(GET _existing PARENT_PATH _existing)
+    string(PREPEND _rest "/${_name}")
+  endwhile()
+  file(REAL_PATH "${_existing}" _real_bin)
+  string(APPEND _real_bin "${_rest}")
+  set(_text "source_root=${BASALT_CMAKE_ROOT}\nbin_dir=${_real_bin}\n")
+  if(NOT "${venv}" STREQUAL "")
+    string(APPEND _text "venv=${venv}\n")
+  endif()
+  file(WRITE "${CMAKE_BINARY_DIR}/build-paths/basalt-build.paths" "${_text}")
+endfunction()
+basalt_write_build_paths("")
+
+# __FILE__ (assert, error macros) names a source file by its path from the source folder, not by the folder of the
+# machine that built it. nvcc passes the option on to the host compiler, which expands the macro.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fmacro-prefix-map=${BASALT_CMAKE_ROOT}/=>
+                      $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fmacro-prefix-map=${BASALT_CMAKE_ROOT}/=>)
+endif()
+
 function(basalt_ship_to_bin target)
   set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${BASALT_BIN_DIR}>")
+  if(NOT TARGET build_paths)
+    add_custom_target(build_paths ALL
+      COMMAND ${CMAKE_COMMAND} "-DRECORD=${CMAKE_BINARY_DIR}/build-paths/basalt-build.paths" "-DBIN_DIR=${BASALT_BIN_DIR}"
+              -P "${BASALT_CMAKE_ROOT}/cmake/copy_build_paths.cmake"
+      COMMENT "Writing basalt-build.paths beside the programs" VERBATIM)
+  endif()
+  add_dependencies(${target} build_paths)
   basalt_version_resource(${target})
 endfunction()
 

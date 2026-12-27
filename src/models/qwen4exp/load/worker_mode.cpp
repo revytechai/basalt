@@ -7,7 +7,9 @@
 #include "basalt/core/worker_options.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/socket.hpp"
 #include "context.hpp"
+#include "moe/pack_identity_file.hpp"
 
 #include <cuda_runtime.h>
 
@@ -23,6 +25,17 @@ constexpr int kHelloMs = 10 * 60 * 1000;        // the main process waits for th
 
 std::unique_ptr<basalt::core::RemoteWorker> g_remote;
 
+// The width and the experts of the model file, which both sides must have alike: from its section table, no weight is read.
+bool worker_model(const Context& context, basalt::core::WorkerModel& model, std::string& err) {
+    basalt::core::ModelFile file;
+    if (file.open(context.o->model, err, true) && basalt::moe::expert_identity(file.sections(), model.pack, err)) {
+        model.n_embd = context.g->n_embd;
+        return true;
+    }
+    err = "worker mode: " + err;
+    return false;
+}
+
 int fail(const std::string& why) {
     basalt::log::error(kTag, "%s", why.c_str());
     return 1;
@@ -36,10 +49,12 @@ int run_expert_worker_mode(Context& context) {
     if (o.worker_listen.empty() || o.worker_experts.empty()) return fail("--expert-worker needs --worker-listen HOST:PORT and --worker-experts LAYERS/EXPERTS");
     basalt::core::Endpoint ep;
     std::string err;
-    if (!basalt::core::parse_endpoint(o.worker_listen, ep, err)) return fail(err);
+    if (!basalt::core::parse_endpoint(o.worker_listen, basalt::core::kFlagWorkerListen, ep, err)) return fail(err);
     basalt::core::ExpertSet held;
     if (!basalt::core::parse_expert_set(o.worker_experts, g.n_layers, g.n_expert, held, err)) return fail(err);
     if (held.empty()) return fail("--worker-experts names no expert");
+    basalt::core::WorkerModel model;
+    if (!worker_model(context, model, err)) return fail(err);
     basalt::core::ExpertSource* src = *context.srcp;
     if (src == nullptr) return fail("the worker needs the model's experts");
     const auto listener = basalt::core::open_worker_listener(ep, o.worker_allow_network, err);   // before the experts load: a refusal comes at once
@@ -64,9 +79,11 @@ int run_expert_worker_mode(Context& context) {
     }
     basalt::log::info(kTag, "holding %zu experts, %.2f GiB on GPU 0; %s", held.size(), (double) bytes / (1024.0 * 1024 * 1024),
                       basalt::core::listening_text(*listener).c_str());
+    const std::string queue = basalt::core::short_queue_text(listener->queue(), basalt::platform::kListenQueue);
+    if (!queue.empty()) basalt::log::warn(kTag, "%s", queue.c_str());
     try {
         const auto skipped = [](const std::string& why) { basalt::log::warn(kTag, "%s; waiting for the next", why.c_str()); };
-        if (!basalt::core::run_expert_worker(*listener, local, held, g.n_embd, kAcceptMs, err, basalt::core::kHelloTakenMs, skipped)) return fail(err);
+        if (!basalt::core::run_expert_worker(*listener, local, held, model, kAcceptMs, err, basalt::core::kHelloTakenMs, skipped)) return fail(err);
     } catch (const std::exception& e) {
         return fail(std::string("worker listen: ") + e.what());
     }
@@ -76,12 +93,13 @@ int run_expert_worker_mode(Context& context) {
 
 std::unique_ptr<basalt::core::RemoteWorker> connect_worker(Context& context, std::string& err) {
     const auto& o = *context.o;
-    const auto& g = *context.g;
     basalt::core::Endpoint ep;
-    if (!basalt::core::parse_endpoint(o.worker_connect, ep, err)) return nullptr;
+    basalt::core::WorkerModel model;
+    if (!basalt::core::parse_endpoint(o.worker_connect, basalt::core::kFlagWorkerConnect, ep, err) || !worker_model(context, model, err)) return nullptr;
     basalt::log::info(kTag, "connecting to the expert worker at %s (waiting for its hello while it loads)",
                       o.worker_connect.c_str());
-    auto rw = basalt::core::connect_expert_worker(ep, g.n_embd, kHelloMs, err);
+    const auto again = [](const std::string& why) { basalt::log::warn(kTag, "%s", why.c_str()); };
+    auto rw = basalt::core::connect_expert_worker(ep, model, kHelloMs, err, again);
     if (!rw) err += "; start the worker first with --expert-worker --worker-listen HOST:PORT and check the address";
     return rw;
 }
@@ -93,6 +111,7 @@ std::optional<int> start_worker_mode(Context& context) {
                                                          !o.worker_connect.empty(), o.worker_allow_network);
     const bool either_side = o.expert_worker || !o.worker_connect.empty();
     if (why.empty() && either_side && !g.dense()) why = basalt::core::worker_pack_refusal(basalt::kernels::cpu::expert_layout());
+    if (why.empty()) why = basalt::core::worker_adapter_refusal(o.expert_worker, !o.worker_connect.empty(), !o.adapters.empty(), false);
     if (why.empty() && !o.worker_connect.empty() && o.peer_device >= 1)   // set_peer_tier would refuse it, after the whole load
         why = "--worker-connect cannot be combined with a local peer GPU (gpu-mode peer): remove --worker-connect or use another --gpu-mode";
     if (!why.empty()) {

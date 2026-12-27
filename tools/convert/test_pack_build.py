@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -232,27 +233,38 @@ class GgufPartsSizeTest(unittest.TestCase):
 
 
 class PublishFailureTest(unittest.TestCase):
-    """pack_build.write_staged_pack: a failed publish removes the staged file and re-raises."""
+    """pack_build.write_staged_pack: what is left of a finished pack that could not get its name."""
 
-    def test_failed_publish_cleans_up(self):
+    def publish(self, folder, force):
+        class _Job:
+            def __init__(self, w):
+                self.w = w
+        with self.assertRaises(SystemExit) as stop:
+            P.write_staged_pack(Path(folder) / "m.basalt", force, _Job, self.fail, lambda j: None)
+        return str(stop.exception), [p.name for p in Path(folder).iterdir()]
+
+    def test_a_failed_publish_keeps_the_finished_pack(self):
+        for force in (False, True):
+            with self.subTest(force=force), tempfile.TemporaryDirectory() as d, \
+                    mock.patch("os.link", side_effect=OSError("no links")), mock.patch("os.replace", side_effect=OSError("rename failed")), \
+                    mock.patch("os.rename", side_effect=OSError("rename failed")):
+                text, left = self.publish(d, force)
+                self.assertEqual(len(left), 1, left)
+                self.assertTrue(text.endswith(f"the finished file is kept as {Path(d) / left[0]}"), text)
+
+    def test_a_name_taken_meanwhile_keeps_only_the_first(self):
         with tempfile.TemporaryDirectory() as d:
-            out = Path(d) / "m.basalt"
             orig = S.publish_pack
 
-            def boom(partial, out_, force, size_pass=None):
-                raise OSError("rename failed")
+            def late(partial, out, force, size_pass=None):
+                out.write_bytes(b"another writer's")
+                orig(partial, out, force, size_pass)
 
-            S.publish_pack = boom
-            try:
-                class _Job:
-                    def __init__(self, w):
-                        self.w = w
-
-                with self.assertRaises(OSError):
-                    P.write_staged_pack(out, False, _Job, self.fail, lambda j: None)
-            finally:
-                S.publish_pack = orig
-            self.assertEqual([p.name for p in Path(d).iterdir()], [])
+            with mock.patch.object(S, "publish_pack", late):
+                text, left = self.publish(d, False)
+            self.assertIn("exists (use --force to overwrite)", text)
+            self.assertEqual(left, ["m.basalt"])
+            self.assertEqual((Path(d) / "m.basalt").read_bytes(), b"another writer's")
 
 
 if __name__ == "__main__":

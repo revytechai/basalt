@@ -190,8 +190,8 @@ The checkpoint converters for the model families share their common steps in
 .Pa tools/convert/pack_build.py :
 staging the pack beside its destination, writing the tokenizer sections,
 writing the expert
-payload, publishing the finished pack atomically, removing the staged file on
-any failure, and
+payload, publishing the finished pack atomically, removing an unfinished staged file on a
+failure (a finished one is kept, and the error names it), and
 building the metadata's tensor table and source list.
 This is internal to the converter and adds no option.
 .Sh EXIT STATUS

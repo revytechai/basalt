@@ -52,7 +52,7 @@ endif()
 
 # the platform seams below the engine: thread placement and topology, the compiler helpers, large host regions, the
 # piped child, the system questions, the dynamic loader and the file writes and directory calls (CPU only, both platforms).
-foreach(_t cpu_test compiler_test region_test process_pipe_test system_test file_write_test direct_file_rw_test)
+foreach(_t cpu_test compiler_test region_test process_pipe_test system_test build_paths_test file_write_test direct_file_rw_test)
   add_executable(platform_${_t} tests/platform/${_t}.cpp)
   target_link_libraries(platform_${_t} PRIVATE platform Threads::Threads)
   target_include_directories(platform_${_t} PRIVATE include)
@@ -753,3 +753,13 @@ endif()
 # and writes real VRAM, so a machine without a device fails this test rather than skipping it silently -
 # which is correct: an engine that targets one GPU should not report a pass for having no GPU.
 basalt_gpu_test(NAME cuda_device_selftest COMMAND basalt-device --selftest)
+
+# a program holds no path of the machine that built it: the programs of this build by name, what `cmake --install` and the Dockerfile
+# carry, the release archive's four, and the record beside the programs (CPU only; the programs must be built, not run).
+# basalt-bench follows in a commit of its own, which puts it on the list and gives BIN_DIR, so that a program on no list is a failure.
+if(BUILD_TESTING)
+  include(${CMAKE_CURRENT_LIST_DIR}/tests_baked_paths.cmake)
+  basalt_baked_paths_tests(PROGRAMS basalt basalt-device basalt-vision ARCHIVE_PROGRAM basalt
+    INSTALL ${CMAKE_INSTALL_MANDIR}/man1/basalt-convert.1 ${CMAKE_INSTALL_MANDIR}/man5/basalt.5
+    IMAGE basalt basalt-bench basalt-device basalt-vision)
+endif()

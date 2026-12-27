@@ -171,32 +171,18 @@ void test_attend_and_q8_parity(cudaStream_t st) {
             const int nk_r = std::min(qpos_h[(size_t) r] + 1, kTop);
             if (nk_r <= 64) continue;
             for (int h = 0; h < kHeads; ++h) {
-                std::vector<double> scores((size_t) nk_r);
-                double mx = -1e300, sum = 0.0, acc[kSdsaHeadDim] = {};
-                for (int ki = 0; ki < nk_r; ++ki) {
-                    const int64_t key = qpos_h[(size_t) r] + 1 > kTop ? sel_h[(size_t) r * kTop + ki] : ki;
-                    double kv_k[kSdsaHeadDim]; decode_vec(key, 0, kv_k);
-                    double dot = 0.0;
-                    for (int d = 0; d < kSdsaHeadDim; ++d) dot += (double) q_in[(size_t) r * ld_q + h * kSdsaHeadDim + d] * kv_k[d];
-                    scores[(size_t) ki] = dot * (double) scale; mx = std::max(mx, scores[(size_t) ki]);
-                }
-                for (int ki = 0; ki < nk_r; ++ki) {
-                    const int64_t key = qpos_h[(size_t) r] + 1 > kTop ? sel_h[(size_t) r * kTop + ki] : ki;
-                    const double w = std::exp(scores[(size_t) ki] - mx); sum += w;
-                    double kv_v[kSdsaHeadDim]; decode_vec(key, 1, kv_v);
-                    for (int d = 0; d < kSdsaHeadDim; ++d) acc[d] += w * kv_v[d];
-                }
-                double norm_max = 0.0;
-                for (int d = 0; d < kSdsaHeadDim; ++d) norm_max = std::max(norm_max, std::fabs(acc[d] / sum));
+                double refv[kSdsaHeadDim];
+                const double norm_max = ref_attend(nk_r, q_in.data() + (size_t) r * ld_q + h * kSdsaHeadDim, (double) scale,
+                    kTop, qpos_h[(size_t) r], &sel_h[(size_t) r * kTop], decode_vec, refv);
                 for (int d = 0; d < kSdsaHeadDim; ++d) {
-                    const double ref = acc[d] / sum; const size_t ii = ((size_t) r * kHeads + h) * kSdsaHeadDim + d;
+                    const double ref = refv[d]; const size_t ii = ((size_t) r * kHeads + h) * kSdsaHeadDim + d;
                     const double er = std::fabs((double) hrows[ii] - ref);
-                    max_abs_mc = std::max(max_abs_mc, er);
-                    mc_bf16_diff = std::max(mc_bf16_diff, std::fabs((double) hrows[ii] - (double) h16[ii]));
+                    max_abs_mc = worst(max_abs_mc, er);
+                    mc_bf16_diff = worst(mc_bf16_diff, std::fabs((double) hrows[ii] - (double) h16[ii]));
                     if (r == 3) {
                         const double err = std::fabs((double) h1[(size_t) h * kSdsaHeadDim + d] - ref);
-                        max_abs = std::max(max_abs, err); max_rel = std::max(max_rel, err / (norm_max + 1e-2));
-                        max_abs_rows = std::max(max_abs_rows, er);
+                        max_abs = worst(max_abs, err); max_rel = worst(max_rel, err / (norm_max + 1e-2));
+                        max_abs_rows = worst(max_abs_rows, er);
                     }
                 }
             }
@@ -284,8 +270,8 @@ void test_attend_h8_parity(cudaStream_t st) {
             }
             for (int d = 0; d < kSdsaHeadDim; ++d) {
                 const double ref = acc[d] / sum;
-                max_abs = std::max(max_abs, std::fabs((double) h8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
-                max_abs_r = std::max(max_abs_r, std::fabs((double) hr8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
+                max_abs = worst(max_abs, std::fabs((double) h8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
+                max_abs_r = worst(max_abs_r, std::fabs((double) hr8[((size_t) 3 * kH8 + h) * kSdsaHeadDim + d] - ref));
             }
         }
         char msg[160];

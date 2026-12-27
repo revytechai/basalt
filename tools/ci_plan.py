@@ -5,7 +5,7 @@
     ci_plan.py explain PATH...                                                        (what each path would run)
 
 Everything outside a pull request builds everything: 4 full builds (ubuntu-24.04, ubuntu-24.04-arm, windows-2022,
-windows-11-arm) and each non-deprecated model alone on ubuntu-24.04. A pull request builds what its changed files
+windows-11-arm) and every model alone on ubuntu-24.04 (a deprecated one on windows-2022 too). A pull request builds what its changed files
 could break:
 
     Python server, UI, tools, docs only        no build
@@ -438,7 +438,7 @@ def matrix(plan, models, event_everything, draft, deprecated=()):
 
 
 def _matrix(plan, models, event_everything, deprecated):
-    # Full builds omit deprecated adapters. Keep their explicit jobs when a PR touches their sources,
+    # Full builds omit deprecated adapters, which the releases hold. Everything builds them alone, and so does a PR that touches their sources,
     # even if a shared change or the number of models would normally collapse those jobs into "all".
     everything = event_everything or plan.everything
     if everything or plan.shared or len(plan.models) >= FULL_BUILD_IN_MODEL_BUILDS:
@@ -446,7 +446,7 @@ def _matrix(plan, models, event_everything, deprecated):
         jobs = [entry(r, "all") for r in runners]
         if everything:
             jobs += [entry("ubuntu-24.04", m) for m in models if m not in deprecated]
-        return jobs + [entry(r, m) for m in models if m in deprecated and m in plan.models for r in X64_RUNNERS]
+        return jobs + [entry(r, m) for m in models if m in deprecated and (everything or m in plan.models) for r in X64_RUNNERS]
     return [entry(r, m) for m in models if m in plan.models for r in X64_RUNNERS]
 
 

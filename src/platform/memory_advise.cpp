@@ -86,15 +86,20 @@ void advise_willneed(int fd, uint64_t offset, uint64_t bytes) {
 #else
 namespace {
 constexpr uint64_t kAdviseStep = 128ull << 10;
+#if defined(__linux__)
+using PageState = unsigned char;   // what mincore() writes for a page
+#else
+using PageState = char;
+#endif
 }
 
 bool in_memory(const void* p, uint64_t bytes) {
     if (p == nullptr) return false;
     const uintptr_t pg = (uintptr_t) system_page_size(), at = (uintptr_t) p & ~(pg - 1), end = (uintptr_t) p + bytes;
-    std::vector<unsigned char> pages((end - at + pg - 1) / pg);
+    std::vector<PageState> pages((end - at + pg - 1) / pg);
     if (pages.empty()) return true;
     if (mincore((void*) at, end - at, pages.data()) != 0) return false;
-    return std::all_of(pages.begin(), pages.end(), [](unsigned char page) { return (page & 1) != 0; });
+    return std::all_of(pages.begin(), pages.end(), [](PageState page) { return (page & 1) != 0; });
 }
 
 bool read_ahead_enabled() { return true; }

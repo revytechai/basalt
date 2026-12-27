@@ -22,11 +22,12 @@ void gpu_bench_pair_v8_dev(int h, int ff, int groups, int per, cudaStream_t s, i
     const size_t set_bytes = offs[(size_t) groups];
     size_t free_b = 0, total_b = 0;
     CK(cudaMemGetInfo(&free_b, &total_b));
-    if (free_b / 4 < set_bytes + ((size_t) 64 << 20)) {
+    const size_t budget = bench_budget(free_b, total_b);
+    if (budget < set_bytes + ((size_t) 64 << 20)) {
         std::printf("bench PAIR1 v8_dev (%dx%d): skipped, %zu MiB free of %zu MiB\n", h, ff, free_b >> 20, total_b >> 20);
         return;
     }
-    const int rot = (int) std::max<size_t>(1, std::min<size_t>(256 / (size_t) groups + 1, free_b / 4 / set_bytes));
+    const int rot = (int) std::max<size_t>(1, std::min<size_t>(256 / (size_t) groups + 1, budget / set_bytes));
     uint8_t* d_blobs = nullptr;
     float *d_x = nullptr, *d_out = nullptr;
     void* d_scr = nullptr;

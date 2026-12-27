@@ -13,16 +13,19 @@ set(BASALT_SUCCESSOR_qwen35moe "Qwen4-35B-A3B (qwen4exp)")
 # The cache keeps the word, not the list: a list would stay in the folder and leave every newer model out. A folder that
 # already holds a value keeps it.
 set(BASALT_MODELS all CACHE STRING
-    "Models to build: all (the default), or a semicolon list from: ${BASALT_BUILTIN_MODELS}")
+    "Models to build: all (the default), a semicolon list from: ${BASALT_BUILTIN_MODELS}, or both")
 string(REPLACE ";" ", " _basalt_valid "${BASALT_BUILTIN_MODELS}")
 if(NOT BASALT_MODELS)
   message(FATAL_ERROR "BASALT_MODELS is empty: leave it out to build the default models, or give a semicolon list from: "
                       "${_basalt_valid} (quote the list, as in \"-DBASALT_MODELS=qwen4exp;deepseek41\")")
 endif()
-# The resolved list, as a normal variable over the cache entry for the rest of the configure.
-if(BASALT_MODELS STREQUAL "all")
-  set(BASALT_MODELS ${BASALT_BUILTIN_MODELS})
-  list(REMOVE_ITEM BASALT_MODELS ${BASALT_DEPRECATED_MODELS})
+# The resolved list, as a normal variable over the cache entry for the rest of the configure. "all" may stand in a list:
+# "all;qwen35moe" is the default models and that one, which is what a release holds.
+if("all" IN_LIST BASALT_MODELS)
+  set(_basalt_default ${BASALT_BUILTIN_MODELS})
+  list(REMOVE_ITEM _basalt_default ${BASALT_DEPRECATED_MODELS})
+  list(REMOVE_ITEM BASALT_MODELS all)
+  set(BASALT_MODELS ${_basalt_default} ${BASALT_MODELS})
 endif()
 
 list(REMOVE_DUPLICATES BASALT_MODELS)
