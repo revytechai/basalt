@@ -1,4 +1,4 @@
-// src/models/qwen4exp/load/worker_mode.hpp - 2816 worker mode for Qwen4: this process as an expert worker
+// src/models/qwen4exp/load/worker_mode.hpp - worker mode for Qwen4: this process as an expert worker
 // (--expert-worker), or the main process connected to one (--worker-connect).
 #pragma once
 

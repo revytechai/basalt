@@ -55,7 +55,12 @@ uint64_t os_pinnable_memory() { return sysctl_count("vm.stats.vm.v_free_count") 
 // The OS's own reading as one HostMemory (upstream 7cb30546d's shape), the same four figures as Linux gives.
 HostMemory os_memory() {
     HostMemory m;
-    m.available = m.pinnable = m.host_available = m.host_pinnable = os_available_memory();
+    // One reading of the two page counts, so that the figures come from the same moment: pages freed between two readings could otherwise put pinnable above available.
+    const uint64_t page = sysctl_count("hw.pagesize");
+    const uint64_t free_pages = sysctl_count("vm.stats.vm.v_free_count");
+    const uint64_t inactive_pages = sysctl_count("vm.stats.vm.v_inactive_count");
+    m.available = m.host_available = (free_pages + inactive_pages) * page;
+    m.pinnable = m.host_pinnable = free_pages * page;   // free pages only, as the comment above says: the pin is not promised from inactive pages
     return m;
 }
 }  // namespace

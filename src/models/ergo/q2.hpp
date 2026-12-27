@@ -1,11 +1,11 @@
-// src/models/ergo/q2.hpp - Amazon Ergo (2823): the 2-bit warm tier of the expert cache.  A block cache block that
+// src/models/ergo/q2.hpp - Amazon Ergo: the 2-bit warm tier of the expert cache.  A block cache block that
 // cools out of the MXFP4 tier keeps a 2-bit copy: each 32-value MXFP4 block (17 bytes) becomes a Q2 block of 9
 // bytes, one E8M0 scale byte s and 32 two-bit codes, code c meaning (c - 1.5) * 2^(s - 127), so the levels are
 // -1.5, -0.5, 0.5 and 1.5 times the block's step.  The conversion works in MXFP4 code space (no float rounding):
 // the step is the smallest power of two with every |value| <= 2 * step, so each value lands within half a step of
 // its level.  9 / 17 of the MXFP4 bytes: one cache block (16 up rows or 32 down rows, 69,632 bytes) becomes 36,864
 // bytes, nine 4 KiB pages, so the warm copies keep the block layout and stay page aligned.  Header-only, no CUDA.
-// RETIRED (Track 2823, 2026-12-15): the E8M0 Q2 warm tier lost too much accuracy on real Ergo experts (cosine
+// Retired: the E8M0 Q2 warm tier lost too much accuracy on real Ergo experts (cosine
 // 0.42-0.75). Nothing writes Q2 copies any more (the copy pass is warm_pack.hpp, in src/moe/warm_format.hpp
 // formats), and moe.warm_format refuses "q2". This header stays only for kernels/ops.cu's GPU dequant and its
 // tests until a GPU kernel for the warm formats replaces them; do not build new code on it.

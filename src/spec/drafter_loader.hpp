@@ -1,4 +1,4 @@
-// src/spec/drafter_loader.hpp - loading a DSpark drafter directory and its tie to the target pack (2823).
+// src/spec/drafter_loader.hpp - loading a DSpark drafter directory and its tie to the target pack.
 //
 // A drafter directory holds config.json and model.safetensors (BF16), and basalt-drafter.json, the sidecar that ties
 // it to one target pack:

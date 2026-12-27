@@ -193,8 +193,12 @@ double num(const std::map<std::string, std::string>& m, const char* k, double df
 }
 
 bool read_shape(const std::map<std::string, std::string>& m, DSparkShape& sh, std::string& err) {
-    sh.intermediate = (int) num(m, "intermediate_size", 0);
-    sh.sliding_window = (int) num(m, "sliding_window", 0);
+    // a double outside int's range, or not a number, turned into an int is undefined: both sizes are checked first
+    const double intermediate = num(m, "intermediate_size", 0), window = num(m, "sliding_window", 0);
+    const auto in_int = [](double v) { return v >= -2147483648.0 && v <= 2147483647.0; };   // false for NaN too
+    if (!in_int(intermediate) || !in_int(window)) { err = "drafter: intermediate_size or sliding_window is not a number that fits an int"; return false; }
+    sh.intermediate = (int) intermediate;
+    sh.sliding_window = window > 0 ? (int) window : 0;   // null (not a number: 0) and a negative value both mean full attention, as before
     sh.rope_theta = num(m, "rope_theta", 1e6);
     sh.rms_eps = num(m, "rms_norm_eps", 1e-6);
     // causality: is_causal, else dflash_config.causal, else sliding-attention layers (vLLM's rule)

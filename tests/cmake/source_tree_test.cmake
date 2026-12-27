@@ -149,7 +149,7 @@ file(WRITE "${_env_src}/CMakeLists.txt"
   "set(CMAKE_CXX_STANDARD 20)\n"
   "include(\"${_copy}/cmake/platform.cmake\")\n"
   "include(\"${_copy}/cmake/python_env.cmake\")\n")
-if(CMAKE_HOST_WIN32)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
   set(_stub "${_stub_dir}/uv.cmd")
   file(WRITE "${_stub}"
     "@echo off\r\nsetlocal\r\nset \"project=.\"\r\n"

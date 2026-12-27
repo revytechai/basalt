@@ -258,12 +258,10 @@ void Channel::take_one() {
         credits_ += (uint32_t) h.seq;
         return;
     }
-#if !defined(BASALT_LINK_SEED_BUG)
     if (h.seq != recv_seq_) {
         broken_ = true;   // its payload is still unread on the stream
         throw LinkError(Fail::protocol, "expert link: frame " + std::to_string(h.seq) + " arrived where " + std::to_string(recv_seq_) + " is due");
     }
-#endif
     if (pending_.size() >= window_) {
         broken_ = true;   // sent without a credit: its payload is not read, and nothing more is queued
         throw LinkError(Fail::protocol, "expert link: a frame beyond the window of " + std::to_string(window_) + " unread frames");

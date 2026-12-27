@@ -1,4 +1,4 @@
-// src/spec/drafter.hpp - the generic drafter interface (2823), the same for every model and every draft method.
+// src/spec/drafter.hpp - the generic drafter interface, the same for every model and every draft method.
 //
 // A drafter proposes tokens after an anchor (the target's last pick, not yet run). The target verifies them in one
 // k-token pass and accepts a prefix (greedy_accept / sampling_accept in generic_spec.hpp). A drafter declares what it

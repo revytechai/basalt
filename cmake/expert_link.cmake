@@ -35,10 +35,25 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME expert_link_test COMMAND expert_link_test)
   set_tests_properties(expert_link_test PROPERTIES TIMEOUT 120)
   # the seeded bug (the receiver skips its sequence check): this test passes only when the suite reports that very check
-  # as failed, so an unrelated failure (a flaky port, a crash) does not turn it green
-  add_library(expert_link_seedbug STATIC src/core/expert_link.cpp src/platform/socket.cpp)
+  # as failed, so an unrelated failure (a flaky port, a crash) does not turn it green. The damaged copy of expert_link.cpp
+  # is made here, at configure time, in the build folder: the shipped source has no switch for it. If the check's text is
+  # no longer the one below (it was reworded), the configure stops, so the proof cannot quietly stop proving.
+  set(_seed_check [=[    if (h.seq != recv_seq_) {
+        broken_ = true;   // its payload is still unread on the stream
+        throw LinkError(Fail::protocol, "expert link: frame " + std::to_string(h.seq) + " arrived where " + std::to_string(recv_seq_) + " is due");
+    }
+]=])
+  set(_seed_src ${CMAKE_CURRENT_LIST_DIR}/../src/core/expert_link.cpp)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_seed_src})
+  file(READ ${_seed_src} _seed_text)
+  string(FIND "${_seed_text}" "${_seed_check}" _seed_at)
+  if(_seed_at EQUAL -1)
+    message(FATAL_ERROR "expert_link_seedbug: the receiver's sequence check in src/core/expert_link.cpp is not the text cmake/expert_link.cmake removes; update both together")
+  endif()
+  string(REPLACE "${_seed_check}" "" _seed_text "${_seed_text}")
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/expert_link_seedbug/expert_link.cpp "${_seed_text}")
+  add_library(expert_link_seedbug STATIC ${CMAKE_CURRENT_BINARY_DIR}/expert_link_seedbug/expert_link.cpp src/platform/socket.cpp)
   target_include_directories(expert_link_seedbug PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../include)
-  target_compile_definitions(expert_link_seedbug PRIVATE BASALT_LINK_SEED_BUG)
   target_link_libraries(expert_link_seedbug PUBLIC Threads::Threads PRIVATE warnings)
   add_executable(expert_link_seedbug_test tests/core/expert_link_test.cpp)
   target_link_libraries(expert_link_seedbug_test PRIVATE expert_link_seedbug warnings)

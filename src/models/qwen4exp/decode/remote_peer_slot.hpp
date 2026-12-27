@@ -1,4 +1,4 @@
-// src/models/qwen4exp/decode/remote_peer_slot.hpp - 2816: the remote expert worker's peer, as the decode engine sees it.
+// src/models/qwen4exp/decode/remote_peer_slot.hpp - the remote expert worker's peer, as the decode engine sees it.
 // The engine (model_qwen4exp_engine) asks whether a worker is connected; the start (model_qwen4exp, load/worker_mode)
 // owns the worker and sets the peer here. The slot lives in the engine so the engine never calls up into the start's
 // library, which links after it: a program that links the engine alone (kv_disk_verifier_test) or reaches the engine

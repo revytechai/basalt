@@ -20,7 +20,7 @@ constexpr float kRelaxedDraftingDefault = 0.5f;
 constexpr int kTopK = 10;                // the routed experts per token
 constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log probability
 
-// 2816 worker mode: the flags only this fork has. Kept out of apply_flag, which asks it last, so apply_flag's complexity stays at
+// Worker mode: the flags only this fork has. Kept out of apply_flag, which asks it last, so apply_flag's complexity stays at
 // upstream's and a merge of upstream's flags does not meet our cases in its switch.
 bool apply_worker_flag(const model::FlagRow& row, const std::string& text, Options& o) {
     using model::Flag;

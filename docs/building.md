@@ -91,7 +91,7 @@ The generator is fixed when a build folder is first configured: to change it, co
 ## Optional host optimizations
 
 These three settings are disabled by default and work independently on Linux with GCC for C, C++ and the nvcc host passes.
-Use a separate worktree for each build that needs its own `bin/`. Replace `PACK` with the model file.
+Each build folder holds its own `bin/`, so one source tree can have several. Replace `PACK` with the model file.
 
 - `-DBASALT_HOST_TUNE=<cpu>` passes `-mtune=<cpu>` to C, C++ and the nvcc host compiler. For example, use
   `-DBASALT_HOST_TUNE=znver5` or `-DBASALT_HOST_TUNE=skylake`. CMake checks that all three accept the target.
@@ -104,21 +104,21 @@ Use a separate worktree for each build that needs its own `bin/`. Replace `PACK`
 ```sh
 cmake -S . -B build-pgo -G Ninja -DBASALT_MODELS=mistral5 -DBASALT_PGO=GENERATE
 cmake --build build-pgo --target basalt-bench
-bin/basalt-bench --model PACK -t conv,struct,prose
+build-pgo/bin/basalt-bench --model PACK -t conv,struct,prose
 cmake -S . -B build-pgo -DBASALT_PGO=USE
 cmake --build build-pgo --target basalt-bench
 ```
 
 - `-DBASALT_BOLT=ON` keeps relocations in `basalt` and adds two targets. Install `llvm-bolt` and its instrumentation
   runtime. The instrumented engine writes `basalt.fdata` in the build folder at exit. Train it in one session and
-  optimize the same binary before rebuilding. The optimized copy leaves `bin/basalt` in place.
+  optimize the same binary before rebuilding. The optimized copy leaves `<build>/bin/basalt` in place.
 
 ```sh
 cmake -S . -B build-bolt -G Ninja -DBASALT_MODELS=mistral5 -DBASALT_BOLT=ON
 cmake --build build-bolt --target basalt-bench bolt-instrument
-bin/basalt-bench --engine bin/basalt-instrument --model PACK -t conv,struct,prose
+build-bolt/bin/basalt-bench --engine build-bolt/bin/basalt-instrument --model PACK -t conv,struct,prose
 cmake --build build-bolt --target bolt-optimize
-bin/basalt-bench --engine bin/basalt-bolt --model PACK -t conv,struct,prose
+build-bolt/bin/basalt-bench --engine build-bolt/bin/basalt-bolt --model PACK -t conv,struct,prose
 ```
 
 To combine all three, add `-DBASALT_HOST_TUNE=znver5 -DBASALT_BOLT=ON` to the first PGO configure. After the `USE` build,

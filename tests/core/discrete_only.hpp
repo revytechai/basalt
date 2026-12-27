@@ -3,9 +3,8 @@
 // they are tested without a GPU (discrete_only_test).
 //
 // On an integrated GPU (the GB10) the device's memory is the host's: a test that fills "the card" fills the machine,
-// and on a GB10 one did (ds41_vision_reserve_test, 2026-12-22): NV_ERR_NO_MEMORY, the OOM killer, a reboot, and
-// another service on the machine that shared the memory went down with it. So on such a device a test either skips
-// (discrete_only) or takes a bounded budget (integrated_budget).
+// and the OOM killer ends whatever else runs on it. So on such a device a test either skips (discrete_only) or takes
+// a bounded budget (integrated_budget).
 #pragma once
 
 #include <algorithm>
@@ -27,10 +26,10 @@ inline DeviceGate discrete_only(const char* test, int integrated, const char* wh
                        " on this device (an integrated GPU, its memory is the host's); " + why};
 }
 
-/// The share of an integrated GPU's total memory one test may take: 1/16, about 7.6 GiB of a GB10's 121 GiB.
+/// The share of an integrated GPU's total memory one test may take: 1/16.
 inline constexpr uint64_t kIntegratedShareDivisor = 16;
 /// The host memory a test leaves free on an integrated GPU after its budget: the OS, the page cache the engine reads
-/// through, and what else the machine runs (a GB10 had another service of 23 GB on it).
+/// through, and what else the machine runs.
 inline constexpr uint64_t kIntegratedHostMarginBytes = 32ull << 30;
 
 /// The bytes a test may allocate when it would take `wanted` bytes out of `free` of `total`. A discrete card: `wanted`,

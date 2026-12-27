@@ -21,12 +21,12 @@ void check(bool ok, const std::string& what) {
 }  // namespace
 
 void worker_mode_checks() {
-    // 2816: a main process with a remote expert worker keeps the VRAM experts as loaded (the adaptive tier would swap the
+    // A main process with a remote expert worker keeps the VRAM experts as loaded (the adaptive tier would swap the
     // worker's experts, marked not resident so their activations reach the pool, back in and evict local ones)
     check(adapt_every_for_run(4, false) == 4 && adapt_every_for_run(1, false) == 1, "no worker: the adaptive tier keeps its period");
     check(adapt_every_for_run(4, true) == 0 && adapt_every_for_run(0, true) == 0, "a remote worker: the adaptive tier is off");
 
-    // 2816: the worker flags' combinations, refused by the start's sources step (listen and experts are the worker's own)
+    // The worker flags' combinations, refused by the start's sources step (listen and experts are the worker's own)
     check(!worker_flag_conflict(false, true, false, true).empty(), "connect with listen is refused");
     check(!worker_flag_conflict(false, false, true, true).empty(), "connect with experts is refused");
     check(!worker_flag_conflict(false, true, false, false).empty(), "listen without --expert-worker is refused");

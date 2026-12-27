@@ -12,6 +12,23 @@ from serve.handler_body import BadBody
 from serve.security import may_save, on_this_machine, own_page
 
 
+CONFIG_ROUTES = {
+    "/api/config/read": "the config can be read",
+    "/api/config/check": "a config can be checked",
+    "/api/config/merge": "a config edit can be merged",
+    "/api/config/save": "the config can be changed",
+}
+
+
+def _save_refused(what: str, local: bool) -> tuple[int, str] | None:
+    """Why the config editor writes nothing, as a status and a message: an action that is not save, or a client that may not."""
+    if what != "save":
+        return 404, "not found"
+    if not local:
+        return 403, "without an API key the config can be changed only from a browser on the server's own machine or its private network"
+    return None
+
+
 CONTROL_BODY_MAX = 64 << 10                 # the body limit for control routes (/load, /unload, /api/pricing, ...)
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
 CAPABILITIES = ["answer_now", "logprobs", "documents"]
@@ -236,9 +253,9 @@ def page_routes(router, shared):
             if what == "merge":
                 change = (req["target"], req.get("changes"), req.get("remove") is True) if "target" in req else None
                 return self._json(200, editor.merge(req.get("base"), req.get("text"), req.get("picks"), local, change))
-            if not local:
-                return self._json(403, {"error": {"message": "without an API key the config can be changed only from a "
-                                                             "browser on the server's own machine or its private network"}})
+            refused = _save_refused(what, local)
+            if refused:
+                return self._json(refused[0], {"error": {"message": refused[1]}})
             if router.registering:                       # the start still reads the file for its models
                 return self._json(503, {"error": {"message": "the server is still starting: save again in a moment"}})
             try:

@@ -214,7 +214,7 @@ bool PeerExperts::prepare(int device, ExpertSource& src, int64_t n_layers, int64
 }
 
 namespace {
-// 2816: a plain tier served to a remote main process is launched without `out`, so it stages through h_x_/h_out_. Kept out of
+// A plain tier served to a remote main process is launched without `out`, so it stages through h_x_/h_out_. Kept out of
 // open_plain, whose complexity then stays at upstream's.
 bool alloc_remote_staging(float*& h_x, float*& h_out, int64_t n_embd, std::string& err) {
     const size_t bytes = (size_t) g_cap * n_embd * sizeof(float);

@@ -1,4 +1,4 @@
-// src/models/ergo/q2_test.cpp - Amazon Ergo (2823): the 2-bit warm tier on synthetic MXFP4 blocks: the block-aligned
+// src/models/ergo/q2_test.cpp - Amazon Ergo: the 2-bit warm tier on synthetic MXFP4 blocks: the block-aligned
 // layout, the half-step round-trip bound, the nearest level, the code order, and the refusals.
 #include "models/ergo/q2.hpp"
 #include "models/ergo/q2_fixtures.hpp"

@@ -57,7 +57,7 @@ struct Options : CommonOptions {
     bool peer_exclusive = false;
     /// The peer takes no prompt layers: long prompts are read entirely on the main card (--no-prompt-split).
     bool no_prompt_split = false;
-    /// 2816 worker mode. --expert-worker: this process serves experts to one main process.
+    /// Worker mode. --expert-worker: this process serves experts to one main process.
     bool expert_worker = false;
     std::string worker_listen;    ///< --worker-listen HOST:PORT (the worker)
     bool worker_allow_network = false;   ///< --worker-allow-network: --worker-listen may be an address other machines reach

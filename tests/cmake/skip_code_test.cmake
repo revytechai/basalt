@@ -9,7 +9,7 @@
 #   cpu_exits_0                  Passed
 #   cpu_exits_1                  Failed    (a real failure is still one)
 #   own_code_3_exits_77          Failed    (a test that sets its own SKIP_RETURN_CODE keeps it)
-# Before the default, the Muse Glimmer pack tests on a Spark without a pack exited 77 and were counted as failures.
+# Before the default, the Muse Glimmer pack tests without a pack exited 77 and were counted as failures.
 
 cmake_minimum_required(VERSION 3.24)
 

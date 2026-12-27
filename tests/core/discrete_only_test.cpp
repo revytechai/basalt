@@ -34,7 +34,7 @@ int main() {
     const auto other = discrete_only("x", 2, why);   // any nonzero value is integrated; the value is reported as read
     expect(!other.run && other.reason.find("cudaDevAttrIntegrated = 2") != std::string::npos, "a nonzero value other than 1 skips, value as read");
 
-    // the budget: a GB10 reads about 121 GiB total, about 116 GiB free when idle
+    // the budget, at the sizes an integrated GPU reports (121 GiB total, 116 GiB free when idle)
     const uint64_t total = 121 * kGiB, idle = 116 * kGiB, quarter = idle / 4;
     expect(integrated_budget(quarter, idle, total, 0) == quarter, "a discrete card keeps a quarter of free memory (unchanged)");
     expect(integrated_budget(idle, idle, total, 0) == idle, "a discrete card keeps even all of free memory (unchanged)");

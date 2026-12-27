@@ -1,4 +1,4 @@
-// src/moe/warm_format.hpp - the selectable warm-tier formats of the generic MoE expert cache (Track 2823).
+// src/moe/warm_format.hpp - the selectable warm-tier formats of the generic MoE expert cache.
 //
 // A warm copy of an expert keeps each weight row (groups run along the row, as in MXFP4) in a smaller format, so more
 // experts fit in RAM than at the pack's hot format. Any model's expert rows can use it: the format only needs the row

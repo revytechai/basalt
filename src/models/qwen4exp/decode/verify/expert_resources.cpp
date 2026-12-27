@@ -83,7 +83,7 @@ bool Verifier::dm_init(std::string& err) {
     // ones the peer holds copies of, and the tail brings the head and mixer splits with it.  A stage of a layer split
     // keeps the host-planned doorbell graph for those windows, and a forced zero-doorbell graph never leaves.
     const bool leaves = !split && !ar_forced_;
-    if (basalt::models::qwen4exp::generate::remote_peer() != nullptr) {   // 2816: the host plans every window, so the pool can hand the worker its experts
+    if (basalt::models::qwen4exp::generate::remote_peer() != nullptr) {   // the host plans every window, so the pool can hand the worker its experts
         basalt::log::info("basalt verify", "the device-planned MoE tail is off: a remote expert worker is connected");
         return true;
     }

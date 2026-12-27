@@ -370,15 +370,13 @@ void no_worker() {
 
 int main() {
     hello_codec();
-#if !defined(_WIN32)
-    over_tcp();
-    width_mismatch();
-#endif
+    if (basalt::platform::kTcpLinkBuilt) {   // where the link is not built (the refusing stubs) the cases that need a live connection do not apply
+        over_tcp();
+        width_mismatch();
+    }
     no_worker();
     bad_first_frame_and_port();
-#if !defined(_WIN32)
-    held_not_local();
-#endif
+    if (basalt::platform::kTcpLinkBuilt) held_not_local();
     std::printf("expert_worker: %s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }

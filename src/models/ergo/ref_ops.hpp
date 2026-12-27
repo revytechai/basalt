@@ -1,4 +1,4 @@
-// src/models/ergo/ref_ops.hpp - Amazon Ergo (2823) CPU reference ops: the BF16 rounding, the RMS norm, relu^2, the
+// src/models/ergo/ref_ops.hpp - Amazon Ergo CPU reference ops: the BF16 rounding, the RMS norm, relu^2, the
 // residual gate, the sigmoid top-k router, MXFP4 row dequantization and one routed expert, in the arithmetic of
 // tools/convert/ergo_reference.py so the kernels can be checked against them.  Header-only, no CUDA.
 #pragma once

@@ -1,4 +1,4 @@
-// src/models/ergo/cache_snapshot.hpp - Amazon Ergo (2823): warm restart, Ergo's snapshot format over the shared
+// src/models/ergo/cache_snapshot.hpp - Amazon Ergo: warm restart, Ergo's snapshot format over the shared
 // module (src/moe/cache_snapshot.hpp).  The encoding, the refusals and the reload order are the shared ones; what
 // stays here is Ergo's: the magic and version its snapshot files carry, and the block size they are matched against.
 #pragma once

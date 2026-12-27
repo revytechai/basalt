@@ -1,4 +1,4 @@
-// src/models/ergo/expert_cache.hpp - Amazon Ergo (2823): the expert cache, Ergo's own geometry over the shared
+// src/models/ergo/expert_cache.hpp - Amazon Ergo: the expert cache, Ergo's own geometry over the shared
 // module (src/moe/block_cache.hpp).  The bookkeeping itself (the block-level LFU with aging, the precision tiers,
 // the pins) is the shared one; what stays here is Ergo's: the block unit, the fixed block size its packs are cut at,
 // and the count of blocks one expert blob takes.

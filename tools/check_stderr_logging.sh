@@ -8,7 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 allow=tools/stderr_logging.allow
-pattern='\bstderr\b|std::cerr|std::clog|\bperror\('
+# (word boundaries as bracket classes: no \b in an extended regular expression everywhere, FreeBSD's git grep refuses it)
+pattern='(^|[^[:alnum:]_])stderr([^[:alnum:]_]|$)|std::cerr|std::clog|(^|[^[:alnum:]_])perror\('
 
 declare -A allowed
 while read -r count path; do
@@ -19,7 +20,16 @@ while read -r count path; do
 done < "${allow}"
 
 declare -A hits
+# git grep exits 0 with hits, 1 with none, above 1 when it failed: a failure stops the check, it is not "nothing found"
+rc=0
+rows=$(git grep -nE "${pattern}" -- src include \
+         ':!*parity*' ':!*_test.*' ':!*_bench.*' ':!src/kernels/cpu/ggml' ':!include/basalt/log.hpp') || rc=$?
+if (( rc > 1 )); then
+  echo "stderr logging: git grep failed (exit ${rc}); the check did not run" >&2
+  exit 2
+fi
 while IFS= read -r row; do
+  [[ -z "${row}" ]] && continue
   path="${row%%:*}"
   code="${row#*:}"; code="${code#*:}"
   code="${code#"${code%%[![:space:]]*}"}"
@@ -27,8 +37,7 @@ while IFS= read -r row; do
   code="${code%%//*}"
   [[ "${code}" =~ ${pattern} ]] || continue
   hits["${path}"]=$(( ${hits["${path}"]:-0} + 1 ))
-done < <(git grep -nE "${pattern}" -- src include \
-           ':!*parity*' ':!*_test.*' ':!*_bench.*' ':!src/kernels/cpu/ggml' ':!include/basalt/log.hpp' || true)
+done <<< "${rows}"
 
 status=0
 for path in "${!hits[@]}"; do

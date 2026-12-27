@@ -197,7 +197,8 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 - Each side keeps up to 4 unread frames of up to 256 MiB each, about 1 GiB in all.
 - The worker serves one main process, the first that has it compute something, and exits when that one ends. A connection that ends before
   that, or does not take the worker's first message within 30 seconds (more for a worker with very many experts), is closed, and the worker
-  waits for the next one. It gives up after a day.
+  waits for the next one. It gives up after a day. A connection that keeps sending the bytes of one large frame is not closed after
+  the 30 seconds: it holds the worker for as long as it keeps sending.
 
 ## Prompt processing
 

@@ -335,7 +335,7 @@ void Verifier::prepare_device() {
     basalt::kernels::mid_chain_init();
 }
 
-// 2816: with a remote expert worker connected the windows ring the pool, which sends the worker's experts to it: not the zero-doorbell graph
+// With a remote expert worker connected the windows ring the pool, which sends the worker's experts to it: not the zero-doorbell graph
 static void worker_ends_zero_doorbell(bool& all_resident) {
     if (basalt::models::qwen4exp::generate::remote_peer() != nullptr) all_resident = false;
 }

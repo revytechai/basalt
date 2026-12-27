@@ -1,4 +1,4 @@
-// src/spec/dspark_forward.hpp - the CPU reference of a DSpark drafter with a Qwen3-style DFlash backbone (2823).
+// src/spec/dspark_forward.hpp - the CPU reference of a DSpark drafter with a Qwen3-style DFlash backbone.
 //
 // Used by Ergo's drafter (Amazon-FMR/Ergo-dspark) and any DSpark drafter of the same shape. Host memory, float32
 // arithmetic over BF16 weights.

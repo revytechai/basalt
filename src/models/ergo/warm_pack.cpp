@@ -1,4 +1,4 @@
-// src/models/ergo/warm_pack.cpp - Amazon Ergo (2823): the warm copy pass (warm_pack.hpp).
+// src/models/ergo/warm_pack.cpp - Amazon Ergo: the warm copy pass (warm_pack.hpp).
 #include "models/ergo/warm_pack.hpp"
 
 #include "basalt/platform/file.hpp"

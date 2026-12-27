@@ -1,4 +1,4 @@
-// basalt/core/expert_worker.hpp - a basalt expert worker and the main side's connection to it (2816). The worker
+// basalt/core/expert_worker.hpp - a basalt expert worker and the main side's connection to it. The worker
 // listens (worker-listen), takes one main process, tells it which (layer, expert) pairs it holds in a hello frame, then
 // serves its local ExpertPeer with serve_expert_peer. The main side connects, reads the hello, checks the model width
 // and gets a RemotePeer over the held set. CUDA-free: the worker's local peer is a PeerExperts in the engine, a

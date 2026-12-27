@@ -7,12 +7,17 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
 #include <utility>
 
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
 #if defined(_WIN32)
 #include "basalt/platform/mapped_file.hpp"
 #include "basalt/platform/win.hpp"
@@ -24,14 +29,46 @@ void check(bool ok, const std::string& what) {
     std::printf("system %-60s -> %s\n", what.c_str(), ok ? "ok" : "FAILED   <-- WRONG");
     failures |= !ok;
 }
+// temp_dir() as it behaves: $TMPDIR when it names an absolute path (trailing slashes trimmed, a lone "/" kept), else /tmp (relative, empty, unset). Not checked on Windows, which follows TMP and TEMP.
+void check_temp_dir() {
+#if !defined(_WIN32)
+    const char* old = std::getenv("TMPDIR");
+    const std::string saved = old != nullptr ? old : "";
+    const bool had = old != nullptr;
+    const auto with = [](const char* value) {
+        if (value == nullptr) unsetenv("TMPDIR");
+        else setenv("TMPDIR", value, 1);
+        return basalt::platform::temp_dir();
+    };
+    check(with("/var/scratch/work") == "/var/scratch/work", "temp_dir: an absolute TMPDIR is used");
+    check(with("/var/scratch/work///") == "/var/scratch/work", "temp_dir: trailing slashes are trimmed");
+    check(with("/") == "/", "temp_dir: a lone slash stays");
+    check(with("relative/dir") == "/tmp", "temp_dir: a relative TMPDIR gives /tmp");
+    check(with("") == "/tmp", "temp_dir: an empty TMPDIR gives /tmp");
+    check(with(nullptr) == "/tmp", "temp_dir: an unset TMPDIR gives /tmp");
+    if (had) setenv("TMPDIR", saved.c_str(), 1);
+    else unsetenv("TMPDIR");
+#endif
+}
 // FreeBSD: kinfo_proc gives the thread count and no disk-wait state is read; available memory comes from sysctl.
 // Nothing to check elsewhere.
 void check_freebsd_readings(const basalt::platform::ThreadWaits& w) {
 #if defined(__FreeBSD__)
     check(w.threads >= 1 && w.waiting == 0, "FreeBSD: threads_in_disk_wait counts this process's threads, none waiting");
     basalt::platform::HostMemory hm;
-    // pinnable is free pages, read apart from available, so it is not compared here: the two can be sampled apart
+    // pinnable (free pages) and available (free plus inactive) come from one reading of the page counts, so pinnable never exceeds available
     check(basalt::platform::host_available_memory(hm) && hm.available > 0, "FreeBSD: available memory reads from sysctl");
+    // The pinnable figure takes free pages only (dirty inactive pages need a pageout first, and a pin promised and then failed is worse than one refused up front): it never exceeds
+    // the available one, and with a lot of inactive pages it is less by about those pages. The sysctls are read apart, so the margin is far under the inactive amount.
+    uint32_t inactive = 0, page = 0;
+    size_t len = sizeof inactive, plen = sizeof page;
+    const bool read = sysctlbyname("vm.stats.vm.v_inactive_count", &inactive, &len, nullptr, 0) == 0 && sysctlbyname("hw.pagesize", &page, &plen, nullptr, 0) == 0;
+    const uint64_t inactive_bytes = (uint64_t) inactive * page;
+    check(hm.pinnable <= hm.available, "FreeBSD: pinnable memory does not exceed available memory");
+    if (read && inactive_bytes >= (1ull << 30))
+        check(hm.pinnable + inactive_bytes / 2 <= hm.available, "FreeBSD: with " + std::to_string(inactive_bytes >> 20) + " MiB inactive, pinnable memory (free pages only) is less than available by about that");
+    else
+        std::printf("system FreeBSD: fewer than 1 GiB of inactive pages (%llu MiB): the difference of pinnable and available is not checked on this machine\n", (unsigned long long) (inactive_bytes >> 20));
 #else
     (void) w;
 #endif
@@ -199,6 +236,7 @@ int main() {
     const ThreadWaits w = threads_in_disk_wait();
     check(w.waiting <= w.threads, "threads_in_disk_wait counts waiting within all");
     check_freebsd_readings(w);
+    check_temp_dir();
     if (!mi.empty()) check(w.threads >= 1, "and lists this process's threads");
 
     check(keep_full_speed(), "keep_full_speed is accepted");

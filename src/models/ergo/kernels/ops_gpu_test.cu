@@ -1,4 +1,4 @@
-// src/models/ergo/kernels/ops_gpu_test.cu - Amazon Ergo (2823) CUDA kernels (kernels/ops.cu) against the CPU reference
+// src/models/ergo/kernels/ops_gpu_test.cu - Amazon Ergo CUDA kernels (kernels/ops.cu) against the CPU reference
 // of src/models/ergo/ref_ops.hpp: every launcher on the same seeded inputs as the ref:: op it mirrors, the router's tie
 // rule and its row shorter than top_k, one routed expert on the testdata blob, and each launcher's geometry refusals.
 // A failure prints where and exits nonzero; the last line is "ergo_ops_gpu_test: all ok".

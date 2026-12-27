@@ -1,4 +1,4 @@
-// src/models/ergo/warm_pack.hpp - Amazon Ergo (2823): the warm copy pass.  It writes every routed expert of an ergo
+// src/models/ergo/warm_pack.hpp - Amazon Ergo: the warm copy pass.  It writes every routed expert of an ergo
 // pack in a warm-tier format of src/moe/warm_format.hpp (any model's format, chosen per pack) into one file beside
 // the pack, the warm tier's source on disk: a 4 KiB text header, then for each MoE layer in order, each expert in
 // order, one 4 KiB-aligned slot holding the expert's warm rows (up rows, then down rows; each row

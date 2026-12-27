@@ -9,8 +9,7 @@
 #   ds41_vision_reserve_test, exl3_gpu_parity   RESOURCE_LOCK gpu_memory
 #   ds41_prefill_ffn_parity, an_ordinary_gpu_test   neither (the properties go to the named tests only;
 #                               ds41_prefill_ffn_parity allocates a footprint that fits, not the free memory)
-# On a GB10 a parallel ctest ran batch_graph_memory_test (it holds about 110 GiB of a GB10's 121) beside other GPU
-# tests, and the OOM killer ended it and six others.
+# batch_graph_memory_test holds most of the device's memory: run beside other GPU tests it can take them down with it.
 
 cmake_minimum_required(VERSION 3.24)
 

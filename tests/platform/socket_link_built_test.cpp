@@ -19,6 +19,7 @@ void check(bool ok, const char* what) {
     if (!ok) ++failures;
 }
 
+#if BASALT_TCP_LINK_BUILT
 void link_works() {
     std::string err;
     TcpListenSocket l;
@@ -32,7 +33,6 @@ void link_works() {
     size_t got = 0;
     check(c.write_all(&out, 1, 2000) == SocketIo::ok, "write one byte");
     check(s.read_some(&in, 1, 2000, got) == SocketIo::ok && got == 1 && in == 'x', "read the same byte back");
-#if BASALT_TCP_LINK_BUILT
     // the listener and both ends of the connection close in a program this process starts
     int sockets = 0, kept = 0;
     for (int fd = 3; fd < 256; ++fd) {
@@ -42,9 +42,8 @@ void link_works() {
         kept += (fcntl(fd, F_GETFD) & FD_CLOEXEC) == 0;
     }
     check(sockets >= 3 && kept == 0, "a child process gets none of the open sockets");
-#endif
 }
-
+#else
 // Runs only where BASALT_TCP_LINK_BUILT is 0 (Windows today), so no Linux or macOS build exercises it. The refusing
 // stubs in platform/socket.cpp set err on every call. Port 1 and 100 ms only bound the call if a stub ever tried.
 void link_refuses() {
@@ -55,11 +54,17 @@ void link_refuses() {
     TcpSocket c = TcpSocket::connect("127.0.0.1", 1, 100, err);
     check(!c.valid() && !err.empty(), "connect refuses with a reason");
 }
+#endif
 }  // namespace
 
 int main() {
-    if constexpr (kTcpLinkBuilt) link_works();
-    else link_refuses();
+    // the one switch the flag and socket.cpp both read: each build holds the one function that applies to it
+    static_assert(kTcpLinkBuilt == (BASALT_TCP_LINK_BUILT != 0), "kTcpLinkBuilt reads BASALT_TCP_LINK_BUILT");
+#if BASALT_TCP_LINK_BUILT
+    link_works();
+#else
+    link_refuses();
+#endif
     std::printf("socket_link_built: %s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }

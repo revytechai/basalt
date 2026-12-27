@@ -17,7 +17,15 @@ done < "${allow}"
 
 status=0
 declare -A seen
+# git grep exits 0 with hits, 1 with none, above 1 when it failed: a failure stops the check, it is not "nothing found"
+rc=0
+rows=$(git grep -nE '^[[:space:]]*#[[:space:]]*include[[:space:]]+"[^"]*\.cu"' -- src include tests) || rc=$?
+if (( rc > 1 )); then
+  echo "cu includes: git grep failed (exit ${rc}); the check did not run" >&2
+  exit 2
+fi
 while IFS= read -r row; do
+  [[ -z "${row}" ]] && continue
   path="${row%%:*}"
   inc="${row#*:}"; inc="${inc#*:}"
   inc="${inc#*\"}"; inc="${inc%%\"*}"
@@ -28,7 +36,7 @@ while IFS= read -r row; do
     echo "  Give that code its own translation unit (a header for what both need), or list it in ${allow} with the reason." >&2
     status=1
   fi
-done < <(git grep -nE '^[[:space:]]*#[[:space:]]*include[[:space:]]+"[^"]*\.cu"' -- src include tests || true)
+done <<< "${rows}"
 
 for key in "${!allowed[@]}"; do
   if [[ -z "${seen[${key}]:-}" ]]; then

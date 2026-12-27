@@ -15,8 +15,8 @@ endfunction()
 # allocates until cudaMalloc fails; ds41_vision_reserve_test fills the card down to 64 MiB; exl3_gpu_parity's
 # benchmarks take up to a quarter of it. (ds41_prefill_ffn_parity is not one: its peer_reserve_bytes is room the peer
 # tier leaves free, and it allocates only a footprint picked to fit beside it.) They share one ctest resource lock, so
-# no two run at once, and batch_graph_memory_test (about 110 GiB of a GB10's 121) runs alone: beside other GPU tests
-# under ctest -j4 on a GB10 the OOM killer ended it and six others. The lock only orders basalt's own tests: on an
+# no two run at once, and batch_graph_memory_test (it holds most of the device's memory) runs alone: beside other GPU
+# tests under ctest -j4 the OOM killer can end it and the others. The lock only orders basalt's own tests: on an
 # integrated GPU, whose memory is the host's, the tests themselves skip or bound what they take
 # (tests/core/discrete_only.hpp). The properties go on by name once the directory is read, wherever each test is
 # registered. A CUDA build without one of the names warns: a model turned off leaves its tests out, and a renamed test

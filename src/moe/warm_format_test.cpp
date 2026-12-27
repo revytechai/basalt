@@ -1,4 +1,4 @@
-// src/moe/warm_format_test.cpp - the selectable warm-tier formats (2823): names and refusals, row sizes, the FP8 E4M3
+// src/moe/warm_format_test.cpp - the selectable warm-tier formats: names and refusals, row sizes, the FP8 E4M3
 // scale code against an exhaustive oracle, every format held bit-exactly to a reference written from the spec, the
 // clip search beating plain min/max, outliers kept exactly, damaged rows refused.
 #include "moe/warm_format.hpp"

@@ -1,4 +1,4 @@
-// src/models/ergo/pack.hpp - Amazon Ergo (2823): open an ergo .basalt pack (tools/convert/checkpoint_ergo.py's output)
+// src/models/ergo/pack.hpp - Amazon Ergo: open an ergo .basalt pack (tools/convert/checkpoint_ergo.py's output)
 // and check it: every core tensor the converter writes for its hyperparameters, each one's type and shape against the
 // hyperparameters and its byte size against both, its place in the gguf section with no two
 // overlapping, and the MXFP4 expert layout (one [up | down] blob per expert, 4096-aligned, each MoE layer once).

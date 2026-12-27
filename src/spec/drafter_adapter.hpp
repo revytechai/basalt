@@ -1,4 +1,4 @@
-// src/spec/drafter_adapter.hpp - the existing per-model DSpark drafters behind the generic drafter interface (2823).
+// src/spec/drafter_adapter.hpp - the existing per-model DSpark drafters behind the generic drafter interface.
 //
 // Each model that ships its own DSpark drafter gives it its own call shape: a window (session)
 // index, inject/commit of target features, and draft_begin/draft_end or draft. Rather than a second draft

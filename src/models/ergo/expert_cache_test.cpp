@@ -1,4 +1,4 @@
-// src/models/ergo/expert_cache_test.cpp - Amazon Ergo (2823): the expert cache's block-level LFU with aging and tiers,
+// src/models/ergo/expert_cache_test.cpp - Amazon Ergo: the expert cache's block-level LFU with aging and tiers,
 // held against a whole-expert LRU on the cases where the two must choose differently.
 #include "models/ergo/expert_cache.hpp"
 
