@@ -12,7 +12,7 @@
 # with no device present, and nothing runs CUDA during the build.
 #
 # The tree inside the image is a release archive's, with the venv already
-# installed: bin/, serve/, tools/, data/ and .venv/ under one top directory. A
+# installed: bin/, serve/, tools/, data/, docs/ and .venv/ under one top directory. A
 # binary finds its install root as the directory above itself, and reads the
 # expert profiles from <install root>/data/profiles, execs the python of
 # <install root>/.venv for `basalt serve` and looks for the basalt-vision
@@ -36,9 +36,9 @@ ARG CUDA_TAG=13.4.3
 # ------------------------------------------------------------------ build stage
 FROM nvcr.io/nvidia/cuda:${CUDA_TAG}-devel-ubuntu24.04 AS builder
 
-# Models built into the image (cmake -DBASALT_MODELS): "all" builds every model; a semicolon list of
+# Models built into the image (cmake -DBASALT_MODELS): "all" and the deprecated ones it skips; a semicolon list of
 # architecture ids from BASALT_BUILTIN_MODELS (see cmake/models.cmake) builds only those, for hosts that serve a subset.
-ARG BASALT_MODELS=all
+ARG BASALT_MODELS="all;qwen35moe"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -50,10 +50,14 @@ COPY . /opt/basalt/
 
 # The build makes /opt/basalt/.venv with uv (cmake/python_env.cmake) on the image's /usr/bin/python3, which the final stage
 # has at the same path: never on a Python uv would download into the builder's home, which the final stage does not copy.
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+# COPY preserves checkout modes. Keep the shipped sources readable by the runtime user even with umask 077.
+# The web-only docs are removed after the build, which stamps a checkout with missing tracked files as modified.
+RUN chmod -R a+rX,go-w serve tools data docs pyproject.toml uv.lock LICENSE THIRD_PARTY_LICENSES \
+    && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
         -DBASALT_MODELS="${BASALT_MODELS}" -DBASALT_VENV_DIR=/opt/basalt/.venv \
     && UV_PYTHON=/usr/bin/python3 UV_PYTHON_PREFERENCE=only-system UV_PYTHON_DOWNLOADS=never \
-       cmake --build build -j"$(nproc)"
+       cmake --build build -j"$(nproc)" \
+    && rm -rf docs/img docs/community docs/assets
 
 # ----------------------------------------------------------------- final stage
 FROM nvcr.io/nvidia/cuda:${CUDA_TAG}-runtime-ubuntu24.04
@@ -69,12 +73,18 @@ RUN apt-get update \
 WORKDIR /opt/basalt
 
 # The runtime tree: the binaries, the server and the tools it imports, the data/
-# the engine reads, the venv, and the licences.
+# the engine reads, the docs, the venv, and the licences.
 COPY --from=builder /opt/basalt/.venv            /opt/basalt/.venv
-COPY --from=builder /opt/basalt/build/bin        /opt/basalt/bin
+# The programs by name, never the folder build/bin: that holds basalt-build.paths, the build's record of its own source
+# and environment folders, which belongs to the build and not in an image (the image finds its tree above bin/).
+COPY --from=builder /opt/basalt/build/bin/basalt \
+                  /opt/basalt/build/bin/basalt-bench \
+                  /opt/basalt/build/bin/basalt-device \
+                  /opt/basalt/bin/
 COPY --from=builder /opt/basalt/serve            /opt/basalt/serve
 COPY --from=builder /opt/basalt/tools            /opt/basalt/tools
 COPY --from=builder /opt/basalt/data             /opt/basalt/data
+COPY --from=builder /opt/basalt/docs             /opt/basalt/docs
 COPY --from=builder /opt/basalt/pyproject.toml \
                   /opt/basalt/uv.lock \
                   /opt/basalt/
@@ -102,6 +112,9 @@ ENV HOME=/data \
     PATH=/opt/basalt/bin:$PATH
 
 USER 1000:1000
+
+# Check the same import the server needs before it starts.
+RUN .venv/bin/python -c "import serve.doctor"
 
 # Serve the config from the /data mount, bound to 0.0.0.0 so a mapped port
 # reaches the server (loopback is the built-in default). Arguments given after

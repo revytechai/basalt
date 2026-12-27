@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -80,7 +81,9 @@ struct Json {
 };
 
 /// Parses `text`.  False with `err` (and the position) on a syntax error.
-bool parse_json(const char* text, size_t n, Json& out, std::string& err);
+/// An optional filter keeps selected top-level object members. Every value is still validated.
+bool parse_json(const char* text, size_t n, Json& out, std::string& err,
+                const std::function<bool(const std::string&)>& keep = {});
 
 class ModelFile {
 public:

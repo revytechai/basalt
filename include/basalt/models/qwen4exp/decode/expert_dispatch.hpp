@@ -6,9 +6,14 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 
+namespace basalt::adapter {
+class Bank;
+}
+
 namespace basalt::core {
 
 class ExpertPeer;
+class PeerExperts;
 
 /// The adapter's own state.  One per session, reused every layer so the token path allocates nothing.
 struct ExpertDispatch {
@@ -131,6 +136,12 @@ struct ExpertDispatch {
     /// even when they are resident here (same kernels, same bits).  They read as not resident in the residency
     /// tables (their slots stay), so prefill may stream them.
     bool peer_first = false;
+    /// The peer when it is a card of this machine: the only one that takes adapters. Null for a remote worker.
+    PeerExperts* peer_card = nullptr;
+    /// The adapters, and the one of each row of the window being dispatched (-1: the base model); null: a window of the base model's, or
+    /// no adapter has factors for routed experts.
+    const adapter::Bank* adapters = nullptr;
+    const int32_t* row_adapter = nullptr;
     int64_t peer_entries = 0;      ///< routed entries the peer served in verify windows
     /// The server's expert map: the sample's routed entries in verify windows (counted once the server asks for it).
     ExpertMapTally map;
