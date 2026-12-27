@@ -40,6 +40,32 @@ void fnv(uint64_t& h, const float* p, size_t n) {
 }
 
 
+// The line of one type: its hash against the frozen one, whether a token's words hang on how many tokens there are, and what a new C library needs to be told apart. True when frozen.
+bool report_type(const char* build, const Frozen& fz, const uint64_t (&h)[3], size_t tok_diff, size_t silu_diff, bool print) {
+    const bool ok = h[0] == fz.hash || h[0] == kFrozenAlt[&fz - kFrozen];
+    std::printf("  type %2d %s rows: hash %016llx %s, token-count dependence %zu\n", fz.type, build, (unsigned long long) h[0],
+                ok ? "(frozen)" : "(DIFFERS from the frozen hash)", tok_diff);
+    if (print || !ok) std::printf("    {%d, 0x%016llxull},   // gate/up words alone %016llx, dot words alone %016llx\n", fz.type, (unsigned long long) h[0], (unsigned long long) h[1], (unsigned long long) h[2]);
+    if (silu_diff) std::printf("  type %2d %s rows: %zu gate/up words are not silu(dot) * dot of the same rows (informational: the gate/up kernel may sum in another order than the dot kernel)\n", fz.type, build, silu_diff);
+    return ok;
+}
+
+// The gate/up words of MAXT tokens that are not silu(gate dot) * (up dot) of the dot rows `dp`: through this C library's expf they are the same bits, whatever the library.
+size_t words_not_silu_of_dots(int type, const cpu::NativeFmt& f, DotFn dot, const uint8_t* blob, const void* const* act, float* const* fp, float* const* dp) {
+    std::vector<std::vector<float>> up(MAXT, std::vector<float>(FF));
+    float* upp[MAXT];
+    for (int t = 0; t < MAXT; ++t) upp[t] = up[(size_t) t].data();
+    dot(type, blob + f.up_off, f.gu_row, H, act, MAXT, upp, 0, FF);
+    const cpu::SwiGlu plain{};
+    size_t differ = 0;
+    for (int t = 0; t < MAXT; ++t)
+        for (int r = 0; r < FF; ++r) {
+            const float want = cpu::swiglu(plain, dp[t][r], up[(size_t) t][(size_t) r]);
+            differ += std::memcmp(&fp[t][r], &want, 4) != 0;
+        }
+    return differ;
+}
+
 // One build's rows against the frozen hashes: mode 0 random codes, 1 every code bit set, 2 random codes with saturating
 // activations, 3 every code bit clear; 1 to MAXT tokens over all FF rows. When base_gu/base_dot are supplied, every
 // output is also compared bit for bit with that base build. Returns the number of failures.
@@ -51,8 +77,8 @@ int frozen_rows(const char* build, GuFn gu, DotFn dot, bool print, GuFn base_gu 
         cpu::NativeFmt f;
         std::string err;
         if (!cpu::native_fmt(type, 20, H, FF, f, err)) { std::printf("native_fmt(%d): %s\n", type, err.c_str()); return 1; }
-        uint64_t h = 1469598103934665603ull;
-        size_t tok_diff = 0;
+        uint64_t h[3] = {1469598103934665603ull, 1469598103934665603ull, 1469598103934665603ull};   // all words; the gate/up words alone (they carry the C library's expf); the dot words alone
+        size_t tok_diff = 0, silu_diff = 0;
         std::mt19937 rng(11 + (unsigned) type);
         for (int mode = 0; mode < 4; ++mode) {
             std::vector<uint8_t> blob(2 * f.up_off);
@@ -105,8 +131,13 @@ int frozen_rows(const char* build, GuFn gu, DotFn dot, bool print, GuFn base_gu 
                     base_dot(type, blob.data(), f.gu_row, H, ap, nt, db_base, 0, FF);
                 }
                 for (int t = 0; t < nt; ++t) {
-                    fnv(h, fp[t], FF);
-                    fnv(h, dp[t], FF);
+                    fnv(h[0], fp[t], FF);
+                    fnv(h[0], dp[t], FF);
+                    fnv(h[1], fp[t], FF);
+                    fnv(h[2], dp[t], FF);
+                }
+                if (nt == MAXT) silu_diff += words_not_silu_of_dots(type, f, dot, blob.data(), ap, fp, dp);
+                for (int t = 0; t < nt; ++t) {
                     tok_diff += (size_t) (std::memcmp(fp[t], one_ff[(size_t) t].data(), FF * 4) != 0) +
                                 (size_t) (std::memcmp(dp[t], one_d[(size_t) t].data(), FF * 4) != 0);
                     if (base_gu && base_dot &&
@@ -119,11 +150,7 @@ int frozen_rows(const char* build, GuFn gu, DotFn dot, bool print, GuFn base_gu 
                 }
             }
         }
-        const bool ok = h == fz.hash || h == kFrozenAlt[&fz - kFrozen];
-        std::printf("  type %2d %s rows: hash %016llx %s, token-count dependence %zu\n", type, build, (unsigned long long) h,
-                    ok ? "(frozen)" : "(DIFFERS from the frozen hash)", tok_diff);
-        if (print) std::printf("    {%d, 0x%016llxull},\n", type, (unsigned long long) h);
-        bad += !ok;
+        bad += !report_type(build, fz, h, tok_diff, silu_diff, print);
         bad += tok_diff != 0;
     }
     return bad;

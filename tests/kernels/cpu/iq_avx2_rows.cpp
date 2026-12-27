@@ -262,6 +262,7 @@ int iq_rows_cases(bool vnni, bool bmi2, bool avx512, int& bad, int& compared, st
             std::printf("native_fmt(16, 16): %s\n", qerr.c_str());
             return 1;
         }
+        const int bad_before_exact = bad;   // the label below is this check's own: `bad` runs on from the checks before it
         size_t qdiff = 0;
         for (int trial = 0; trial < 16; ++trial) {
             for (auto& v : h) v = trial == 0 ? 0.f : nd(rng);
@@ -328,7 +329,7 @@ int iq_rows_cases(bool vnni, bool bmi2, bool avx512, int& bad, int& compared, st
                 ++bad;
             }
         }
-        std::printf("  exact IQ down rows & Q8_K quant_h (cols=%d): %s\n", kCols, bad ? "FAIL" : "bit-exact ok");
+        std::printf("  exact IQ down rows & Q8_K quant_h (cols=%d): %s\n", kCols, bad > bad_before_exact ? "FAIL" : "bit-exact ok");
     }
     // Exact multi-token AVX2 IQ gate/up dispatch (limit, softcap, GELU; uniform & mixed) + multi-chunk nt/edge checks.
     {
@@ -343,6 +344,7 @@ int iq_rows_cases(bool vnni, bool bmi2, bool avx512, int& bad, int& compared, st
             dequant_q8_K(acts[(size_t) t].data(), actf[(size_t) t].data(), kCols);
             ap[t] = acts[(size_t) t].data();
         }
+        const int bad_before_pairs = bad;
         const auto run_pair = [&](int gu_type, int up_type) {
             cpu::NativeFmt base_f{};
             std::string err;
@@ -499,7 +501,7 @@ int iq_rows_cases(bool vnni, bool bmi2, bool avx512, int& bad, int& compared, st
         run_pair(16, 17);
         run_pair(18, 21);
         run_pair(22, 23);
-        std::printf("  exact IQ256 gate/up (limit=7, softcap, gelu; uniform & mixed): %s\n", bad ? "FAIL" : "bit-exact ok");
+        std::printf("  exact IQ256 gate/up (limit=7, softcap, gelu; uniform & mixed): %s\n", bad > bad_before_pairs ? "FAIL" : "bit-exact ok");
     }
     return 0;
 }
