@@ -104,7 +104,24 @@ Outcome VulkanDevice::not_while_recording(const char* what) const {
 
 Outcome VulkanDevice::sync() {
     Outcome r = not_while_recording("sync");
+    if (r.ok) r = usable("sync");
+    if (r.ok) r = show_host(queue_);
+    for (VulkanQueue* q : queues_)
+        if (r.ok) r = show_host(*q);
     return r.ok ? drain() : r;
+}
+
+// A signalled fence says that the device is done, not that the host sees what it wrote: that takes a barrier to the host stage (Vulkan specification, Synchronization, the note on fences and host access).
+// A queue whose last command already was one gets no second one.
+Outcome VulkanDevice::show_host(VulkanQueue& q) {
+    if (q.host_sees_all) return {};   // (work that an earlier drain waited for counts as unseen: that drain had no barrier)
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    Outcome o = begin_cb(q, cb, nullptr);
+    if (!o.ok) return o;
+    record_host_barrier(cb, q.compute);
+    o = submit(q, cb, {}, {});
+    q.host_sees_all = o.ok;   // a barrier that was not submitted is asked for again
+    return o;
 }
 
 Outcome VulkanDevice::behind_host_refusal(const VulkanQueue& q) const {
@@ -159,6 +176,7 @@ void VulkanDevice::order_before(VulkanQueue& q, VkCommandBuffer cb, const Comman
 }
 
 Outcome VulkanDevice::begin_cb(VulkanQueue& q, VkCommandBuffer& cb, const CommandAccess* acc) {
+    q.host_sees_all = false;   // the command this begins may write
     const bool batch = gathering() && &q == &queue_;   // batching on, or a host event open (nothing behind it can start before the host fires it)
     if (host_waits_open_ > 0) host_peak_.commands = std::max(host_peak_.commands, ++behind_commands_);   // counted where the work is made
     if (batch && q.batch_cb != VK_NULL_HANDLE) {

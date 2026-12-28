@@ -64,8 +64,8 @@ int main() {
     // 2. replay: one submit, the ops' answer on the contents of the buffers
     uint64_t at = dev.submit_count();
     CHECK_MSG((o = dev.replay(q, *rec)).ok, "replay: %s", o.why.c_str());
-    CHECK((o = dev.sync()).ok);
     CHECK_MSG(dev.submit_count() - at == 1, "a replay took %llu submits", (unsigned long long) (dev.submit_count() - at));
+    CHECK((o = dev.sync()).ok);
     CHECK(same(download_floats(dev, sa), expected(a, z, w)));
 
     // 3. the buffers' contents change: the replay gives the NEW answer. A recording that captured the values would give the old one
@@ -73,11 +73,12 @@ int main() {
     CHECK(dev.upload(sa.buf, 0, a2.data(), kCount * 4, q).ok && dev.upload(sz.buf, 0, z2.data(), kCount * 4, q).ok && dev.upload(sw.buf, 0, w2.data(), kCount * 4, q).ok);
     at = dev.submit_count();
     CHECK((o = dev.replay(q, *rec)).ok);
+    const uint64_t replayed = dev.submit_count() - at;
     CHECK(dev.sync().ok);
     const std::vector<float> got = download_floats(dev, sa);
     CHECK_MSG(same(got, expected(a2, z2, w2)), "the replay did not run on the new contents");
     CHECK_MSG(!same(got, expected(a, z, w)), "the replay returned the first answer");
-    std::printf("recorded 3 ops; replayed twice on different contents; submits per replay: %llu\n", (unsigned long long) (dev.submit_count() - at));
+    std::printf("recorded 3 ops; replayed twice on different contents; submits per replay: %llu\n", (unsigned long long) replayed);
 
     // 4. replays back to back (the second waits for the first), and the per-op path beside the recording
     for (int i = 0; i < 3; ++i) CHECK((o = dev.replay(q, *rec)).ok);
