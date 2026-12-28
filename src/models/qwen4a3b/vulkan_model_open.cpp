@@ -259,13 +259,14 @@ void Core::alloc_scratch() {
     const Geo& G = *g;
     Arena& a = shared;
     qsa_scratch.resize((size_t) G.L);
+    const QsaScratchCounts counts = qsa_scratch_counts(G, opt);
     for (int l = 0; l < G.L; ++l) {
         if (!G.qsa(l)) continue;
         QsaScratch& q = qsa_scratch[(size_t) l];
-        q.sel = a.i32_fresh((size_t) 1 + G.WIDTH);
-        q.steps = a.i32_fresh(4);
-        q.scores = a.fresh_f32((size_t) opt.max_cells / G.IBLK + 2);
-        q.partials = a.fresh_f32(backend::qsa_attend_scratch_floats(1, G.WIDTH, 64, G.NH, G.HD));
+        q.sel = a.i32_fresh(counts.sel);
+        q.steps = a.i32_fresh(counts.steps);
+        q.scores = a.fresh_f32(counts.scores);
+        q.partials = a.fresh_f32(counts.partials);
     }
     hc.resize((size_t) G.L * 2 + 1);
     for (HcDev& d : hc) {
@@ -492,6 +493,7 @@ bool VulkanModel::open(backend::Device& device, const offload::PackProfile& prof
     if (m.opened) { err = "already open"; return false; }
     if (!open_model(m, device, profile, path, options_in, err)) {
         m.give_back();   // every buffer made until then is given back: a refused open leaves nothing on the device
+        if (err.empty()) err = "the device refused a buffer or a copy of the model and gave no reason";
         return false;
     }
     return true;

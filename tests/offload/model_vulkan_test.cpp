@@ -739,6 +739,7 @@ struct ModelRun {
             CHECK(r.tokens == half.tokens);
             CHECK(d <= kLogitTol);
         }
+        CHECK_MSG(tie::controls_hold(), "the controls of the rounding tie do not hold");
         for (const int slots : {E, 0}) {
             q4::VulkanOptions o2 = base;
             o2.expert_card_slots = slots;
@@ -753,7 +754,13 @@ struct ModelRun {
             if (g_stq) CHECK_MSG(quiet >= (int) t.logits.size() - 1, "at most one step may differ by more than %.0e (a router tie), %d of %zu are quiet", kQuietStep, quiet, t.logits.size());
             std::printf("%s the card: logits differ from the half-and-half run by %.3g, the tokens %s\n", slots ? "every expert on" : "no expert on", d, t.tokens == half.tokens ? "are the same" : "DIFFER");
             CHECK(t.tokens == half.tokens);
-            CHECK_MSG(d <= (g_stq ? kLogitTolStqRuns : kLogitTol), "logits differ by %.3g", d);
+            if (g_stq) { CHECK_MSG(d <= kLogitTolStqRuns, "logits differ by %.3g", d); continue; }
+            const size_t first = tie::first_tie(half.expert_in, t.expert_in);
+            if (first < t.logits.size()) std::printf("  an input of the experts sits on the edge of two codes in step %zu, and the runs take one each: from there the logits are held to %.0e\n", first, tie::kAfterTie);
+            for (size_t i = 0; i < std::min(t.logits.size(), half.logits.size()); ++i) {
+                const double at = rel_err(t.logits[i], std::vector<double>(half.logits[i].begin(), half.logits[i].end()));
+                CHECK_MSG(at <= tie::limit(i, first, kLogitTol), "step %zu: logits differ by %.3g", i, at);
+            }
         }
     }
 

@@ -17,6 +17,7 @@ public:
     Device& inner;
     int alloc_index = 0;   ///< the allocation that fails (0: none); the count is of the allocations asked for
     int upload_index = 0;  ///< the upload that fails (0: none)
+    bool mute = false;     ///< the failure comes without a reason
     int allocs = 0, uploads = 0;
 
     explicit FailingDevice(Device& inner) : inner(inner) {}
@@ -30,13 +31,13 @@ public:
     std::string kernels_ran() const override { return inner.kernels_ran(); }
     Outcome alloc(uint64_t bytes, bool host_visible, Buffer& out) override {
         ++allocs;
-        if (alloc_index != 0 && allocs == alloc_index) return {false, "alloc: the device has no room for " + std::to_string(bytes) + " bytes"};
+        if (alloc_index != 0 && allocs == alloc_index) return {false, mute ? std::string() : "alloc: the device has no room for " + std::to_string(bytes) + " bytes"};
         return inner.alloc(bytes, host_visible, out);
     }
     void free(Buffer& b) override { inner.free(b); }
     Outcome upload(const Buffer& b, uint64_t off, const void* src, uint64_t bytes, Queue& q) override {
         ++uploads;
-        if (upload_index != 0 && uploads == upload_index) return {false, "upload: the copy was refused"};
+        if (upload_index != 0 && uploads == upload_index) return {false, mute ? "" : "upload: the copy was refused"};
         return inner.upload(b, off, src, bytes, q);
     }
     Outcome download(const Buffer& b, uint64_t off, void* dst, uint64_t bytes, Queue& q) override { return inner.download(b, off, dst, bytes, q); }

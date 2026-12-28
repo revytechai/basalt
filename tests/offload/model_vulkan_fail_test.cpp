@@ -1,6 +1,5 @@
 // tests/offload/model_vulkan_fail_test.cpp - the model's open() against a device that cannot hold every buffer it asks for: the allocation or the upload of a chosen index fails, and the open
-// must refuse with the reason and leave no model open. The buffers the model made are given back: the device is left as it was (the layer ring's own open is the offload layer's business:
-// where it fails, it keeps what it had taken).
+// must refuse with the reason and leave no model open. The buffers the model made are given back: the device is left as it was.
 #include "vulkan_test.hpp"
 
 #include "failing_device.hpp"
@@ -43,6 +42,10 @@ void one_failure(VulkanDevice& dev, const std::string& path, const q4::VulkanOpt
     CHECK_MSG(!model.is_open(), "the %s %d failed and the model is open", what, index);
     CHECK_MSG(has(why, upload ? "the copy was refused" : "the device has no room"), "the %s %d failed and the open does not say why: %s", what, index, why.c_str());
     CHECK_MSG(dev.memory_buffer_bytes() == before, "the %s %d failed: the device holds %llu bytes more than before (%s)", what, index, (unsigned long long) (dev.memory_buffer_bytes() - before), why.c_str());
+    failing.allocs = failing.uploads = 0;   // the same failure without a reason: refused all the same, and the open has one of its own
+    failing.mute = true;
+    const bool muted = model.open(failing, modelpack::kProfile, path, o, why);
+    CHECK_MSG(!muted && !why.empty(), "the %s %d failed without a reason: the open %s, and says '%s'", what, index, muted ? "went on" : "refused", why.c_str());
     failing.alloc_index = failing.upload_index = 0;   // the device works again: the same model opens, the failure before it is forgotten
     const bool again = model.open(failing, modelpack::kProfile, path, o, why);
     CHECK_MSG(again, "after the %s %d failed the same model does not open: %s", what, index, why.c_str());

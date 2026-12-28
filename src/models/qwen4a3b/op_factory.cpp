@@ -208,10 +208,11 @@ bool plan_drafting(const PackDrafter& own, const std::string& asked, int window_
 
 bool plan_drafting(const offload::Pack& pack, const std::string& asked, int window_rows, VulkanOptions& opt, Drafting& out, std::string& err) {
     out = Drafting{};
+    if (window_rows < 2 && asked.empty()) return true;   // nothing drafts and nothing was named: the pack's drafter is not read
     const PackDrafter own = read_pack_drafter(pack);
     if (!drafter_named_ok(own, asked, err)) return false;   // a drafter the user named is checked in every case
     if (window_rows < 2) {
-        if (!asked.empty()) out.line = drafting_warning(asked);
+        out.line = drafting_warning(asked);
         return true;
     }
     return plan_drafting(own, asked, window_rows, opt, out, err);

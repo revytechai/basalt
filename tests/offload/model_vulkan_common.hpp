@@ -3,6 +3,7 @@
 // function; it is included by that one file.
 #pragma once
 
+#include "rounding_tie.hpp"
 #include "basalt/backend/rope_table.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/rope_scaling.hpp"

@@ -82,7 +82,7 @@ struct Arena {
     /// A failure of the owner's own: the first one is kept, the rest are of no account.
     void note(const backend::Outcome& o) {
         if (o.ok) return;
-        if (why.empty()) why = o.why;
+        if (why.empty()) why = o.why.empty() ? "the device refused a buffer and gave no reason" : o.why;
     }
     void release();
 };
@@ -187,14 +187,19 @@ struct StepCtx {
     I8Product i8;         ///< the int8 product of a weight
 };
 
-/// The scratch of one sparse-attention layer: the selection's row (its count and the cells it names), the selection's steps, the blocks' scores and the attention's partials. The plan and the
-/// allocation read it from here, so both count the same bytes.
+/// The scratch of one sparse-attention layer, in values of four bytes: the plan counts these (qsa_scratch_bytes) and Core::alloc_scratch makes buffers of them.
+struct QsaScratchCounts {
+    size_t sel;        ///< the count and the cells the selection names
+    size_t steps;      ///< the steps of the selection
+    size_t scores;     ///< the blocks' scores
+    size_t partials;   ///< the attention's partials
+};
+inline QsaScratchCounts qsa_scratch_counts(const Geo& g, const VulkanOptions& opt) {
+    return {(size_t) 1 + g.WIDTH, 4, (size_t) opt.max_cells / g.IBLK + 2, (size_t) backend::qsa_attend_scratch_floats(1, g.WIDTH, 64, g.NH, g.HD)};
+}
 inline uint64_t qsa_scratch_bytes(const Geo& g, const VulkanOptions& opt) {
-    const uint64_t sel = (1 + (uint64_t) g.WIDTH) * 4;                      // the count and the cells the selection names
-    const uint64_t steps = 4 * 4;                                           // the steps of the selection
-    const uint64_t scores = ((uint64_t) opt.max_cells / g.IBLK + 2) * 4;   // the blocks' scores
-    const uint64_t partials = (uint64_t) backend::qsa_attend_scratch_floats(1, g.WIDTH, 64, g.NH, g.HD) * 4;
-    return sel + steps + scores + partials;
+    const QsaScratchCounts c = qsa_scratch_counts(g, opt);
+    return 4 * (uint64_t) (c.sel + c.steps + c.scores + c.partials);
 }
 
 /// What a layer of a step is: the weights of the layer's bundle and what the shared steps need of them.

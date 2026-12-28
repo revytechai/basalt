@@ -4,6 +4,7 @@
 //   * the card holds half of the experts the full plan has on it: the rest run on the host;
 //   * the card holds none of them and only part of the layers: the rest through the ring;
 //   * the sizing itself: the plan fits the budget it was given, and the full plan did not.
+#include "rounding_tie.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/models/qwen4a3b/auto_size.hpp"
@@ -32,6 +33,7 @@ struct Run {
     std::string why;
     std::vector<int> tokens;
     std::vector<std::vector<float>> logits;
+    tie::Rows expert_in;
     q4::MemoryReport memory;
     off::HandoffReport report;
     off::RingCounters ring;
@@ -53,8 +55,10 @@ Run run_model(const std::string& path, const q4::VulkanOptions& opt) {
             r.tokens.push_back(token);
             std::vector<float> lg;
             int greedy = 0;
-            if (!model.step(token, &lg, greedy, r.why)) { r.ok = false; break; }
+            q4::StepTrace st;
+            if (!model.step(token, &lg, greedy, r.why, &st)) { r.ok = false; break; }
             r.logits.push_back(lg);
+            r.expert_in.push_back(st.expert_input);
             if (step >= kPrompt - 1) token = greedy;
         }
         r.report = model.handoff_report();
@@ -64,9 +68,10 @@ Run run_model(const std::string& path, const q4::VulkanOptions& opt) {
     return r;
 }
 
-double distance(const Run& a, const Run& b) {
+// the worst distance of the steps [from, to)
+double distance(const Run& a, const Run& b, size_t from, size_t to) {
     double worst = 0;
-    for (size_t i = 0; i < std::min(a.logits.size(), b.logits.size()); ++i) {
+    for (size_t i = from; i < std::min({a.logits.size(), b.logits.size(), to}); ++i) {
         double scale = 1e-30;
         for (float v : b.logits[i]) scale = std::max(scale, (double) std::fabs(v));
         for (size_t j = 0; j < a.logits[i].size(); ++j) worst = std::max(worst, std::fabs((double) a.logits[i][j] - (double) b.logits[i][j]) / scale);
@@ -156,11 +161,12 @@ static void check_case(const Fixture& fx, const Case& c) {
     const Run r = run_model(fx.path, s.opt);
     CHECK_MSG(r.ok, "%s: %s", c.name, r.why.c_str());
     if (!r.ok) return;
-    const double d = distance(r, fx.reference);
+    const size_t first = tie::first_tie(fx.reference.expert_in, r.expert_in);   // where the two part at a rounding tie, if they do
+    const double d = distance(r, fx.reference, 0, first), after = distance(r, fx.reference, first, r.logits.size());
     std::printf("  the run: %d of %d experts on the card, %d of %d layers resident; the tokens %s the full plan's, logits differ by %.3g\n", s.opt.expert_card_slots, E, r.memory.resident_layers,
                 LAYERS, r.tokens == fx.reference.tokens ? "are those of" : "DIFFER from", d);
     CHECK(r.tokens == fx.reference.tokens);
-    CHECK(d <= kLogitTol);
+    CHECK_MSG(d <= kLogitTol && after <= tie::kAfterTie, "%zu steps up to a rounding tie differ by %.3g, the rest by %.3g", first, d, after);
     if (s.opt.expert_card_slots < E) CHECK(r.report.host_pairs > 0);
     if (r.memory.resident_layers < LAYERS) CHECK(r.ring.copies + r.ring.direct_writes > 0);
 }
