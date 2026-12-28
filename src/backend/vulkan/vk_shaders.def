@@ -35,3 +35,4 @@
 #include "shader_table/moe_experts_mma.def"
 #include "shader_table/moe_experts_one.def"
 #include "shader_table/dense_matrix.def"
+#include "shader_table/head_i8_matrix.def"

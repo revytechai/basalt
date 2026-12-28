@@ -24,6 +24,8 @@
 //                                                          run. auto: fp16 where it can run, else plain, and the `kernels:` line says why. tile: not built yet, refused. The `ran:` lines say what ran
 //   --expert-one-token                                     the coded experts of ONE TOKEN: a workgroup reads a row's whole weight in one round trip, where the fp16 kernel walks the
 //                                                          values in steps of 128. A decode step only (one activation row), and not bit for bit the other kernels' (the error against double is no larger)
+//   --int8-matrix                                          the int8 head's whole-number product on int8 cooperative matrices: the activations are rounded to int8 a token (as
+//                                                          --dense-act w8a8 does) and the sum of a row and a token is an int32 on the matrices. The plain form's bits, bit for bit
 //   --batch-host-routed                                   batch the decode step too when some experts are on the host (default: that step submits one command at a time, measured faster)
 //   --no-device-routing                                    route on the host (two host waits a layer) even with every expert on the card (HandoffConfig::device_routing): the same bits
 //   --require-ring                                         refuse (exit 3) when the layer budget leaves every layer resident, so the layer ring is not exercised
@@ -309,6 +311,7 @@ int parse_flags(Cli& c, ArgCursor&, const std::string& a) {
     else if (a == "--dense-rows4") c.opt.dense_rows = true;                  // the BF16 matvec four rows a workgroup; the same bits
     else if (a == "--dense-tokens16") c.opt.dense_tokens = true;             // the dense matvecs and the int8 head of a window with a workgroup a (row, 16 tokens): a weight read once for the window; the same bits. Measured: a gain from 128 rows, a loss at 16 and at 2 to 8 rows: for whole blocks of 16 from a measured size on, not for a drafting window
     else if (a == "--dense-matrix") c.opt.dense_matrix = true;               // the dense int8, FP8 and BF16 products of a window on fp16 cooperative matrices: the activations are coded into fp16 values and a scale a token; not the plain form's bits, but a token's bits do not depend on the window's other tokens
+    else if (a == "--int8-matrix") c.opt.int8_matrix = true;                // the int8 head's whole-number product on int8 cooperative matrices: the activations are rounded to int8 a token and the sum is an int32 on the matrices; the plain form's bits, bit for bit
     else if (a == "--route-rank") c.opt.route_rank = true;                   // the router's top-k by rank instead of k barrier passes; the same experts and weights
     else if (a == "--act-lanes") c.opt.act_lanes = true;                     // the experts' activation rounding with a lane an element; the same bits
     else if (a == "--argmax-split")c.opt.argmax_split = true;               // the pick over the vocabulary in two stages on many workgroups; the same token

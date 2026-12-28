@@ -846,6 +846,14 @@ struct KernelChoices {
     /// dense_matrix runs only for a matvec over at least this many activation rows (a prompt chunk), never for fewer (a decode step is one row, a drafting window 2 to 16): the plain form
     /// runs for the fewer rows. 32 is the least number of rows the form is meant for.
     int dense_matrix_min_rows = 32;
+    /// The head's whole-number product on int8 cooperative matrices (head_i8_matrix.comp): the activations are rounded to int8 a token (w8a8_quantize.comp), the weights are the int8 codes of the head's plane,
+    /// and the sum of a row and a token is an int32 the cooperative matrices compute. EXACT: an int32 sum is the same in any order, so every result is the plain kernel's bit for bit, and the two float
+    /// products at the end are the plain kernel's, in its order. A device without an int8 matrix shape with an int32 result runs the plain form, and the report says why. Needs a K a multiple of the
+    /// shape's K; other K runs the plain form.
+    bool int8_matrix = false;
+    /// int8_matrix runs only for a head over at least this many activation rows (a prompt chunk), never for fewer (a decode step is one row): the plain form runs for the fewer rows. 32 is the least number of
+    /// rows the form is meant for.
+    int int8_matrix_min_rows = 32;
     ExpertKernel expert_kernel = ExpertKernel::Plain;
     /// The fp16 expert kernel: a tile's products start only when the tile before has its sum, instead of in the order the driver likes. The same bits; for timing. Not used by the plain kernel.
     bool expert_ordered = false;
@@ -866,7 +874,8 @@ inline bool set_kernel_field(KernelChoices& c, const std::string& name, int valu
     const Field fields[] = {{"expert_rows", nullptr, &c.expert_rows}, {"dense_rows", &c.dense_rows, nullptr}, {"dense_tokens", &c.dense_tokens, nullptr}, {"shuffle_tree", &c.shuffle_tree, nullptr},
                             {"attend_lanes", &c.attend_lanes, nullptr}, {"hazard_barriers", &c.hazard_barriers, nullptr}, {"argmax_split", &c.argmax_split, nullptr}, {"route_rank", &c.route_rank, nullptr},
                             {"act_lanes", &c.act_lanes, nullptr}, {"fusion", &c.fusion, nullptr}, {"flush_layers", nullptr, &c.flush_layers}, {"ple_late", &c.ple_late, nullptr},
-                            {"expert_ordered", &c.expert_ordered, nullptr}, {"dense_matrix", &c.dense_matrix, nullptr}, {"expert_one_token", &c.expert_one_token, nullptr}};
+                            {"expert_ordered", &c.expert_ordered, nullptr}, {"dense_matrix", &c.dense_matrix, nullptr}, {"expert_one_token", &c.expert_one_token, nullptr},
+                            {"int8_matrix", &c.int8_matrix, nullptr}};
     std::string names;
     bool found = false;
     for (const Field& f : fields) {

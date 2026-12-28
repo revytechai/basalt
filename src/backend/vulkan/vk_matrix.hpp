@@ -4,6 +4,7 @@
 #include "vk_functions.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,8 @@ struct MatrixSupport {
     bool extension = false;        ///< VK_KHR_cooperative_matrix, on a Vulkan 1.3 device
     bool feature = false;          ///< cooperativeMatrix, with its properties saying that compute shaders may use it
     bool float16 = false;          ///< shaderFloat16
+    bool int8 = false;             ///< shaderInt8: the int8 matrices and the 8-bit codes they read
+    bool storage8 = false;         ///< storageBuffer8BitAccess: the codes of the weights and of the activations are read a byte at a time
     bool memory_model = false;     ///< vulkanMemoryModel: the shader compiler declares that capability for every cooperative-matrix module
     bool maintenance4 = false;     ///< the workgroup size comes from a specialization constant (LocalSizeId)
     uint32_t subgroup_min = 0, subgroup_max = 0;
@@ -31,9 +34,14 @@ struct MatrixShape {
 inline constexpr uint32_t kMatrixSubgroups = 4, kMatrixPairTiles = 2, kMatrixRowTiles = 4;   ///< of one workgroup; tiles of N pairs and of M weight rows a subgroup (moe_experts_mma.comp)
 inline constexpr uint32_t kMatrixTokenTiles = 2;   ///< the token tiles a subgroup (dense_matrix.comp): N tokens each
 inline constexpr uint32_t kMatrixShape8 = 8, kMatrixShape16 = 16;   ///< the shapes the dense matrix form has a module for (dense_matrix.comp): 8 x 8 x 8 and 16 x 16 x 16
+inline constexpr uint32_t kInt8ShapeK = 128;   ///< the K values a step of the int8 head (head_i8_matrix.comp): the shape's K divides it
 
 /// "" and the shape the expert kernel takes, or what the device lacks. Of the shapes that fit, the one with the most products comes first: a load of a matrix
 /// costs several products, and a small group makes one tile of pairs only. Then many columns, many rows.
 std::string choose_matrix_shape(const MatrixSupport& s, MatrixShape& out);
+
+/// "" and the shape the int8 head takes (head_i8_matrix.comp), or why there is none: an int8 matrix shape with an int32 result, in one subgroup, not saturating. The largest comes first (the weights of
+/// a row are read once for a whole tile of tokens); `refusal` gives "" for a shape that can run, or what stands against it, and then the next one is asked.
+std::string choose_int8_matrix_shape(const MatrixSupport& s, const std::function<std::string(const MatrixShape&)>& refusal, MatrixShape& out);
 
 }  // namespace basalt::backend::vulkan_detail

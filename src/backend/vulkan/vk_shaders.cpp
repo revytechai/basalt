@@ -34,6 +34,7 @@
 #include "shader_table/moe_experts_mma.spv.inc"
 #include "shader_table/moe_experts_one.spv.inc"
 #include "shader_table/dense_matrix.spv.inc"
+#include "shader_table/head_i8_matrix.spv.inc"
 
 namespace basalt::backend::vulkan_detail {
 

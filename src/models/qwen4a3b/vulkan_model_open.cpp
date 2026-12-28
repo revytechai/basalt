@@ -413,6 +413,7 @@ static backend::KernelChoices asked_choices(const VulkanOptions& o, backend::Ker
     kc.dense_tokens = kc.dense_tokens || o.dense_tokens;
     kc.dense_tokens_min_rows = o.dense_tokens_min_rows;
     kc.dense_matrix = kc.dense_matrix || o.dense_matrix;
+    kc.int8_matrix = kc.int8_matrix || o.int8_matrix;
     kc.shuffle_tree = kc.shuffle_tree || o.shuffle_tree;
     kc.attend_lanes = kc.attend_lanes || o.attend_lanes;
     kc.flush_layers = o.flush_layers != 0 ? o.flush_layers : kc.flush_layers;
@@ -422,7 +423,7 @@ static backend::KernelChoices asked_choices(const VulkanOptions& o, backend::Ker
 }
 
 static bool asks_any(const backend::KernelChoices& c) {
-    return c.expert_kernel != backend::ExpertKernel::Plain || c.expert_rows != 0 || c.dense_rows || c.dense_tokens || c.dense_matrix || c.shuffle_tree || c.attend_lanes || c.hazard_barriers || c.argmax_split || c.route_rank || c.act_lanes || c.fusion || c.flush_layers != 0 || c.ple_late || c.expert_one_token;
+    return c.expert_kernel != backend::ExpertKernel::Plain || c.expert_rows != 0 || c.dense_rows || c.dense_tokens || c.dense_matrix || c.int8_matrix || c.shuffle_tree || c.attend_lanes || c.hazard_barriers || c.argmax_split || c.route_rank || c.act_lanes || c.fusion || c.flush_layers != 0 || c.ple_late || c.expert_one_token;
 }
 
 // the kernel forms (backend::KernelChoices): the device's defaults (the proven forms it can take), plus what the options ask for, minus what kernels_off turns off; the device selects them and

@@ -155,6 +155,38 @@ struct ChunkModes {
     int mode_chunks() { return compare_chunks({{false, E}, {false, E / 2}, {true, E}, {true, E / 2}}, {1, 15, 16, 17, 127, 128, 129, 300}, {16, 128}, 320, "model_vulkan_test chunks"); }
     // the chunks the sizing may choose where there is room, to the largest: a prompt just past one chunk, and one just past the largest. Two of the four forms: a token-by-token run is long here
     int mode_large_chunks() { return compare_chunks({{false, E}, {true, E / 2}}, {513, 2100}, {16, 128, 512, q4::kMaxPrefillChunk}, 2112, "model_vulkan_test large-chunks"); }
+
+    // KernelChoices::int8_matrix in the batched prefill (chunks of 32 and 128) with the int8 head (dense_act_w8a8): the logits of the last row, byte for byte against the plain head's (the form is EXACT:
+    // an int32 sum is the same in any order), and the same between the two chunk sizes
+    int mode_int8_matrix() {
+        std::printf("the int8 head's matrix products against the plain head: prompts in chunks of 32 and 128\n");
+        q4::VulkanOptions o = base;
+        o.dense_act_w8a8 = true;   // the int8 head: the activations are rounded to int8 a token
+        o.expert_card_slots = E;
+        o.max_cells = 192;
+        q4::VulkanOptions m = o;
+        m.int8_matrix = true;
+        const Snapshot c32 = prefill_snapshot(path, m, 32, 130), c128 = prefill_snapshot(path, m, 128, 130), plain = prefill_snapshot(path, o, 32, 130);
+        CHECK_MSG(c32.ok && c128.ok && plain.ok, "chunks of 32 and 128: %s | %s | %s", c32.why.c_str(), c128.why.c_str(), plain.why.c_str());
+        if (!c32.ok || !c128.ok || !plain.ok) return finish("model_vulkan_test int8_matrix");
+        CHECK_MSG(c32.logits.size() == plain.logits.size() && !c32.logits.empty() && std::memcmp(c32.logits.data(), plain.logits.data(), c32.logits.size() * 4) == 0,
+                  "chunks of 32: the last row's logits differ from the plain head's");
+        CHECK_MSG(c32.logits.size() == c128.logits.size() && !c128.logits.empty() && std::memcmp(c32.logits.data(), c128.logits.data(), c32.logits.size() * 4) == 0,
+                  "chunks of 32 and 128: the last row's logits differ");
+        CHECK_MSG(c32.picks == plain.picks && same_pick(c32, plain), "chunks of 32: the prompt's last pick differs from the plain head's");
+        if (c32.startup.find("int8_matrix cannot run") != std::string::npos) std::printf("the device cannot run the int8 matrix head: the plain head ran for all\n");
+        else
+            for (const Snapshot* s : {&c32, &c128}) {
+                const int chunk = s == &c32 ? 32 : 128;
+                CHECK_MSG(s->ran.find("head_i8_matrix") != std::string::npos, "chunks of %d: the int8 matrix head did not run:\n%s", chunk, s->ran.c_str());
+                CHECK_MSG(s->startup.find("int8 head on int8 cooperative matrices") != std::string::npos, "chunks of %d: the plan does not name the int8 matrix head: %s", chunk, s->startup.c_str());
+            }
+        CHECK_MSG(plain.ran.find("head_i8_matrix") == std::string::npos, "chunks of 32: the int8 matrix head ran without being asked:\n%s", plain.ran.c_str());
+        const size_t differ = differing_values(c32.logits, plain.logits);
+        std::printf("chunks of 32 and 128: the last row's %zu logits are the plain head's byte for byte, and the same between the two chunk sizes (%zu of %zu differ)\n", c32.logits.size(), differ, c32.logits.size());
+        check_pick_control();
+        return finish("model_vulkan_test int8_matrix");
+    }
 };
 
 }  // namespace

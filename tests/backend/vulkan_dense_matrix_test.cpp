@@ -191,19 +191,9 @@ KernelChoices matrix_choices(bool on, int min_rows = 1) {
 
 /// One call of the dense product, the plain form or the cooperative-matrix one: the results, and whether something was written past the last of them.
 std::vector<float> run(VulkanDevice& dev, const Plane& p, const std::vector<float>& x, int tokens, bool matrix, bool* tail_intact = nullptr, int min_rows = 1) {
-    std::string said;
-    CHECK_MSG(dev.select_kernels(matrix_choices(matrix, min_rows), &said).ok, "select_kernels: %s", said.c_str());
-    constexpr size_t kGuard = 4096;
-    const size_t n = (size_t) p.rows * tokens;
-    Span sx = upload_floats(dev, x), sy = upload_floats(dev, std::vector<float>(n + kGuard, -7.0f));
-    const Outcome o = dev.ops().matvec_tokens(dev, dev.queue(), MatvecTokensArgs{.kind = p.kind, .w = p.w, .scales = p.scales, .x = sx, .y = sy, .rows = p.rows, .K = p.K, .tokens = tokens});
-    CHECK_MSG(o.ok, "matvec_tokens rows=%d K=%d T=%d: %s", p.rows, p.K, tokens, o.why.c_str());
-    std::vector<float> got = o.ok ? download_floats(dev, sy) : std::vector<float>();
-    if (tail_intact != nullptr) *tail_intact = got.size() > n && std::all_of(got.begin() + (long) n, got.end(), [](float v) { return v == -7.0f; });
-    got.resize(n);
-    dev.free(sx.buf);
-    dev.free(sy.buf);
-    return got;
+    return guarded_run(dev, matrix_choices(matrix, min_rows), {p.rows, p.K, tokens}, x, tail_intact, [&](const Span& sx, const Span& sy) {
+        return dev.ops().matvec_tokens(dev, dev.queue(), MatvecTokensArgs{.kind = p.kind, .w = p.w, .scales = p.scales, .x = sx, .y = sy, .rows = p.rows, .K = p.K, .tokens = tokens});
+    });
 }
 
 /// The rms and the largest error of one row against the oracle.
@@ -314,8 +304,6 @@ void mode_values(VulkanDevice& dev) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------ b: the grouping
-
-bool same_bits(const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * 4) == 0; }
 
 /// The place of the weights: a model's matrices lie behind one another in one buffer, so the same matrix behind five rows of other bytes gives the same bits.
 void placement_case(VulkanDevice& dev, MatvecKind kind) {
@@ -697,22 +685,9 @@ void expect_refusal(VulkanDevice& dev, const Plane& p, const Span& w, const Span
 /// The refusals: a device with no usable matrix shape, a misaligned offset and a wrong size.
 void mode_refusals(VulkanDevice& dev) {
     // no matrix shape: the form does not run and the report says why
-    {
-        MatrixSupport none;
-        none.extension = none.feature = none.float16 = none.memory_model = none.maintenance4 = true;
-        none.subgroup_min = none.subgroup_max = 32;
-        Env e;
-        e.backend->set_matrix_support_for_test(none);
-        open_or_skip(e);
-        VulkanDevice& other = *e.dev;
-        KernelChoices c;
-        c.dense_matrix = true;
-        std::string said;
-        CHECK_MSG(other.select_kernels(c, &said).ok, "the refusal: the request was refused: %s", said.c_str());
-        CHECK_MSG(other.kernel_plan().dense_matrix_i8 == ShaderId::Count, "the refusal: the plan has the dense matrix kernel");
-        CHECK_MSG(has(said, "dense_matrix cannot run") && has(said, "no fp16 matrix shape"), "the refusal: the report does not say why: %s", said.c_str());
-        std::printf("REFUSAL no matrix shape: %s\n", said.c_str());
-    }
+    KernelChoices no_shape;
+    no_shape.dense_matrix = true;
+    check_no_shape(no_shape, &VulkanDevice::KernelPlan::dense_matrix_i8, "dense_matrix cannot run", "no fp16 matrix shape");
     // the checks of the plain op: a misaligned offset and a wrong size, with the form selected
     constexpr int kRows = 64, kK = 512, kTokens = 64;
     Plane p = make_plane(dev, MatvecKind::I8, kRows, kK, 31u);

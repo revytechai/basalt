@@ -211,6 +211,18 @@ foreach(_shape 8 16)
   # the BF16 products: the weights are read as BF16 values and the row's scale is made in the workgroup, so the build binds one buffer less
   basalt_vulkan_shader(dense_matrix_bf16_${_shape} dense_matrix.comp -DCOOP_M=${_shape} -DCOOP_N=${_shape} -DCOOP_K=${_shape} -DDENSE_BF16=1 --target-env=vulkan1.3 -O0)
 endforeach()
+# KernelChoices::int8_matrix: the head's whole-number product on int8 cooperative matrices. The shape is a build-time constant, so there is a module a shape: the GB10's 16 x 16 x 32 and 16 x 8 x 32, the
+# software driver's 8 x 8 x 8. -O0 after the function's -O, as the other matrix shaders: the optimiser of shaderc 2023.8 (Ubuntu 24.04) crashes on these, the driver optimises them itself.
+# The two faulty modules a shape (the codes read as unsigned, the two products in the other order) are the faults the test plants: the test runs them in place of the module (set_shader_substitute).
+basalt_vulkan_shader(head_i8_matrix_8_8_8 head_i8_matrix.comp -DCOOP_M=8 -DCOOP_N=8 -DCOOP_K=8 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_16_16_32 head_i8_matrix.comp -DCOOP_M=16 -DCOOP_N=16 -DCOOP_K=32 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_16_8_32 head_i8_matrix.comp -DCOOP_M=16 -DCOOP_N=8 -DCOOP_K=32 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_unsigned_8_8_8 head_i8_matrix.comp -DCOOP_M=8 -DCOOP_N=8 -DCOOP_K=8 -DFAULT_UNSIGNED_CODES=1 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_unsigned_16_16_32 head_i8_matrix.comp -DCOOP_M=16 -DCOOP_N=16 -DCOOP_K=32 -DFAULT_UNSIGNED_CODES=1 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_unsigned_16_8_32 head_i8_matrix.comp -DCOOP_M=16 -DCOOP_N=8 -DCOOP_K=32 -DFAULT_UNSIGNED_CODES=1 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_order_8_8_8 head_i8_matrix.comp -DCOOP_M=8 -DCOOP_N=8 -DCOOP_K=8 -DFAULT_PRODUCT_ORDER=1 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_order_16_16_32 head_i8_matrix.comp -DCOOP_M=16 -DCOOP_N=16 -DCOOP_K=32 -DFAULT_PRODUCT_ORDER=1 --target-env=vulkan1.3 -O0)
+basalt_vulkan_shader(head_i8_matrix_order_16_8_32 head_i8_matrix.comp -DCOOP_M=16 -DCOOP_N=8 -DCOOP_K=32 -DFAULT_PRODUCT_ORDER=1 --target-env=vulkan1.3 -O0)
 
 target_sources(backend PRIVATE
   src/backend/vulkan/vk_memory.cpp src/backend/vulkan/vk_queues.cpp src/backend/vulkan/vk_spirv.cpp src/backend/vulkan/vk_shaders.cpp src/backend/vulkan/vk_backend.cpp ${_vk_headers})
@@ -555,6 +567,15 @@ foreach(_m values grouping special faults refusals precision)
   set_tests_properties(vulkan_dense_matrix_${_m} PROPERTIES TIMEOUT 1500)
   set_property(TEST vulkan_dense_matrix_${_m} APPEND PROPERTY ENVIRONMENT ${_vk_env_coopmat})
 endforeach()
+# KernelChoices::int8_matrix: the head's whole-number product on int8 cooperative matrices (the bits against the plain kernel's and against an int32 oracle, the windows of the weights, the offsets,
+# the special rows, the planted faults and the refusals)
+basalt_vulkan_program(vulkan_int8_matrix_test)
+foreach(_m bits windows special faults refusals)
+  basalt_vulkan_run(vulkan_int8_matrix_${_m} vulkan_int8_matrix_test ${_m})
+  set_tests_properties(vulkan_int8_matrix_${_m} PROPERTIES TIMEOUT 1500)
+  set_property(TEST vulkan_int8_matrix_${_m} APPEND PROPERTY ENVIRONMENT ${_vk_env_coopmat})
+endforeach()
+basalt_cpu_test(NAME vulkan_int8_matrix_shapes COMMAND vulkan_int8_matrix_test shapes)
 # the timing mode: what a call costs, plain against the 16-tokens form, by matrix and tokens (the smoke checks the bits and the lines on any device; the times are for the GB10)
 basalt_vulkan_run(vulkan_dense_tokens_bench_smoke vulkan_dense_tokens_test bench --smoke)
 set_tests_properties(vulkan_dense_tokens_bench_smoke PROPERTIES TIMEOUT 600)

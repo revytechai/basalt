@@ -9,6 +9,8 @@
 // a shader that read that way would fail the same comparison.
 #include "vulkan_test_util.hpp"
 
+#include "dense_shared.hpp"
+
 #include "basalt/ggml/ggml.h"
 
 #include <algorithm>
@@ -401,32 +403,7 @@ static int mode_bf16(Device& dev) {
 
 // ------------------------------------------------------------------------------------------------------------------ head
 
-// the int8 head's arithmetic on the host: one scale a column, rint to nearest even, an exact int32 sum, then (float) acc * s * row scale
-struct HeadVariant { bool away = false; bool scale_ulp = false; bool other_order = false; };
-
-static std::vector<float> head_reference(const std::vector<int8_t>& codes, const std::vector<float>& sw, const std::vector<float>& x, int rows, int n_in, int ncols,
-                                         HeadVariant v = {}) {
-    std::vector<float> y((size_t) ncols * rows);
-    for (int t = 0; t < ncols; ++t) {
-        const float* xr = &x[(size_t) t * n_in];
-        float amax = 0.0f;
-        for (int k = 0; k < n_in; ++k) amax = std::fmax(amax, std::fabs(xr[k]));
-        const float s = amax / 127.0f, inv = s > 0.0f ? 1.0f / s : 0.0f;
-        const float s_used = v.scale_ulp ? std::nextafter(s, std::numeric_limits<float>::infinity()) : s;
-        std::vector<int> q(n_in);
-        for (int k = 0; k < n_in; ++k) {
-            const float tq = xr[k] * inv;
-            q[k] = std::max(-127, std::min(127, (int) (v.away ? std::round(tq) : std::nearbyint(tq))));
-        }
-        for (int r = 0; r < rows; ++r) {
-            int32_t acc = 0;
-            for (int k = 0; k < n_in; ++k) acc += q[k] * (int) codes[(size_t) r * n_in + k];
-            const float a = (float) acc;
-            y[(size_t) t * rows + r] = v.other_order ? a * (s_used * sw[r]) : (a * s_used) * sw[r];
-        }
-    }
-    return y;
-}
+// the int8 head's arithmetic on the host: one scale a column, rint to nearest even, an exact int32 sum, then (float) acc * s * row scale (dense_shared.hpp)
 
 // matvec_tokens: every token's rows are the single-row op's, bit for bit (all three formats, 1, 3 and 16 tokens; the weights are read once for the tokens, not once a token)
 /// The weights of the tokens' matvecs: the three formats' planes and their scales.

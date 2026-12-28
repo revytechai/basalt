@@ -305,6 +305,8 @@ void DeviceProbe::read_features() {
 void DeviceProbe::read_matrix_support() {
     MatrixSupport& s = pd.matrix;
     s.float16 = v12 && f12.shaderFloat16 == VK_TRUE;
+    s.int8 = v12 && f12.shaderInt8 == VK_TRUE;
+    s.storage8 = v12 && f12.storageBuffer8BitAccess == VK_TRUE;
     s.memory_model = v12 && f12.vulkanMemoryModel == VK_TRUE;
     s.subgroup_min = v13 ? p13.minSubgroupSize : 0;
     s.subgroup_max = v13 ? p13.maxSubgroupSize : 0;
