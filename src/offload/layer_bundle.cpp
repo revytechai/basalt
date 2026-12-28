@@ -57,7 +57,7 @@ uint16_t f32_to_f16_exact(float f) {
     const int32_t exp = (int32_t) ((x >> 23) & 0xff) - 127 + 15;
     uint32_t man = x & 0x7fffffu;
     if ((x & 0x7fffffffu) == 0) return (uint16_t) sign;
-    if ((x & 0x7f800000u) == 0x7f800000u) return (uint16_t) (sign | 0x7c00u | (man >> 13));   // an infinity or a NaN
+    if ((x & 0x7f800000u) == 0x7f800000u) return (uint16_t) (sign | 0x7c00u | (man >> 13) | (man != 0 ? 0x200u : 0u));   // an infinity, or a NaN that stays one
     if (exp <= 0) {   // an f16 subnormal
         man |= 0x800000u;
         return (uint16_t) (sign | (man >> (14 - exp)));

@@ -15,6 +15,11 @@
 
 namespace basalt::models::qwen4a3b {
 
+UserSet user_set_of(const model::OpModelRequest& request) {
+    const auto given = [&request](const char* flag) { return std::find(request.given_flags.begin(), request.given_flags.end(), flag) != request.given_flags.end(); };
+    return UserSet{given("--max-context"), request.expert_cache > 0};   // --expert-cache auto is -1, and 0 is auto too, as for the CUDA start: neither is a number to keep
+}
+
 VulkanOptions start_options(int64_t max_context, int expert_cache, int n_expert, bool kv_int8, int window_rows) {
     VulkanOptions opt;   // every other field is VulkanOptions' default, which is what model_run runs with
     // every expert on the card unless --expert-cache asks for fewer: the experts left to the host run on the CPU pool, a placement whose output is
@@ -109,10 +114,10 @@ Sizing sizing_for(const offload::Pack& pack, const backend::Capabilities& caps, 
     const SizeProbe probe = [&pack](const VulkanOptions& o, MemoryReport& m, std::string& why) { return plan_memory(pack, o, m, why); };
     const uint64_t vram = reserves.vram_given ? (uint64_t) std::max(reserves.vram_mib, 0) << 20 : sizing_reserve_bytes();
     const uint64_t ram = (uint64_t) std::max<int64_t>(reserves.ram_mib, 0) << 20;
-    Sizing s = choose_sizing(probe, sizing_budget(caps, host_available, vram, ram), asked, n_expert, set.expert_cache, set.max_context);
+    Sizing s = choose_sizing(probe, sizing_budget(caps, host_available, vram, ram), asked, n_expert, set.expert_cache, set.max_context, *pack.profile);
     // a card that cannot hold the smallest plan beside the model's reserve takes the small-card reserve when the user did not name one (the CUDA engine's rule)
     if (!s.ok && s.smallest_plan && !reserves.vram_given && vram > kSizingSmallCardReserveBytes) {
-        Sizing t = choose_sizing(probe, sizing_budget(caps, host_available, kSizingSmallCardReserveBytes, ram), asked, n_expert, set.expert_cache, set.max_context);
+        Sizing t = choose_sizing(probe, sizing_budget(caps, host_available, kSizingSmallCardReserveBytes, ram), asked, n_expert, set.expert_cache, set.max_context, *pack.profile);
         const std::string lowered = std::to_string(vram >> 20) + " MiB to " + std::to_string(kSizingSmallCardReserveBytes >> 20) + " MiB";
         if (t.ok) {
             t.line += "; the card reserve is lowered from " + lowered + " because the smallest plan does not fit with it (--vram-reserve-mib sets it)";
@@ -181,11 +186,11 @@ std::string drafting_warning(const std::string& asked) {
 
 bool plan_drafting(const PackDrafter& own, const std::string& asked, int window_rows, VulkanOptions& opt, Drafting& out, std::string& err) {
     out = Drafting{};
+    if (!drafter_named_ok(own, asked, err)) return false;   // a drafter the user named is checked in every case: a window of one row does not excuse it
     if (window_rows < 2) {
         if (!asked.empty()) out.line = drafting_warning(asked);
         return true;
     }
-    if (!drafter_named_ok(own, asked, err)) return false;
     draft_with(opt, own.weights);
     const std::string windows = "verify windows of up to " + std::to_string(window_rows) + " rows, drafted by ";
     if (own.weights) {
@@ -203,11 +208,13 @@ bool plan_drafting(const PackDrafter& own, const std::string& asked, int window_
 
 bool plan_drafting(const offload::Pack& pack, const std::string& asked, int window_rows, VulkanOptions& opt, Drafting& out, std::string& err) {
     out = Drafting{};
+    const PackDrafter own = read_pack_drafter(pack);
+    if (!drafter_named_ok(own, asked, err)) return false;   // a drafter the user named is checked in every case
     if (window_rows < 2) {
         if (!asked.empty()) out.line = drafting_warning(asked);
         return true;
     }
-    return plan_drafting(read_pack_drafter(pack), asked, window_rows, opt, out, err);
+    return plan_drafting(own, asked, window_rows, opt, out, err);
 }
 
 std::string requests_line(const VulkanOptions& o, const MemoryReport& mem) {
@@ -273,12 +280,10 @@ bool make_sizing(MakeCtx& c) {
     // with no --expert-cache and no --max-context the placement is chosen from what the card and the RAM have free (auto_size.hpp), for the KV format asked; a setting the user gave stands or is refused
     if (!offload::read_pack(c.req.path, offload::kQwen4A3b, c.pack, c.err)) return false;
     c.context_given = std::find(c.req.given_flags.begin(), c.req.given_flags.end(), "--max-context") != c.req.given_flags.end();
-    // the pack's drafter: the start reads it once and decides with it (read_pack_drafter); where the window is one row it is not read at all
-    if (!c.rows_given || c.rows >= 2) c.own = read_pack_drafter(c.pack);
-    // the drafter the user named: this backend runs the pack's DFlash 2 alone, and it must run here (the refusals as today, where the start drafts)
-    if (c.rows_given ? c.rows >= 2 : true) {
-        if (!drafter_named_ok(c.own, c.req.drafter, c.err)) return false;
-    }
+    // the pack's drafter: the start reads it once and decides with it (read_pack_drafter); where the window is one row it is not read at all, unless the user named a drafter
+    if (!c.rows_given || c.rows >= 2 || !c.req.drafter.empty()) c.own = read_pack_drafter(c.pack);
+    // the drafter the user named: this backend runs the pack's DFlash 2 alone, and it must run here (in every case: a window of one row does not excuse it)
+    if (!drafter_named_ok(c.own, c.req.drafter, c.err)) return false;
     c.asked = start_options(c.req.max_context, c.req.expert_cache, c.n_expert, c.int8, c.rows);
     c.asked.sequences = std::max(1, c.req.sessions);
     c.asked.prefill_chunk = asked_chunk(c.req.prompt_chunk_rows, c.device.desc().kind);
@@ -287,11 +292,16 @@ bool make_sizing(MakeCtx& c) {
     c.with_drafter = c.asked;
     if (c.own.weights != nullptr) draft_with(c.with_drafter, c.own.weights);
     if (!c.rows_given) c.with_drafter.rewind_windows = 1;   // the start's c.own c.rows keep the rewind; the user's c.rows set it
-    const UserSet set{c.context_given, c.req.expert_cache > 0};
+    const UserSet set = user_set_of(c.req);
     c.sized_without = start_sizing(c.pack, c.device.desc().caps, platform::available_memory(), c.asked, set, c.n_expert, reserves_of(c.req));
     c.sized_with = c.sized_without;
     if (c.own.weights != nullptr && (!c.rows_given || c.rows >= 2))
         c.sized_with = start_sizing(c.pack, c.device.desc().caps, platform::available_memory(), c.with_drafter, set, c.n_expert, reserves_of(c.req));
+    // a drafter the user named has to run: where its plan does not fit, the start is refused with the reason (one the start chose for itself is only turned off)
+    if (!c.req.drafter.empty() && c.own.weights != nullptr && !c.sized_with.ok) {
+        c.err = c.sized_with.err;
+        return false;
+    }
     // the rows: the user's, or the start's own
     if (!c.rows_given) {
         const SpecChoice chosen = choose_spec_rows(c.device.desc().kind, false, 0, drafter_here(c.own), c.sized_with, c.sized_without);

@@ -57,6 +57,8 @@ std::string asked_chunk_note(int64_t rows);
 
 /// What the user set of a start's placement: kept as given, or refused with what would fit. The rest the start may lower.
 struct UserSet { bool max_context = false, expert_cache = false; };
+/// What the user set of a start's placement: --max-context, by its flag, and --expert-cache, by a number above 0 (auto and 0 leave the count to the sizing).
+UserSet user_set_of(const model::OpModelRequest& request);
 /// What the user set of the memory the sizing leaves free: --vram-reserve-mib (given: that many MiB; not given: the model's own, lowered to 300 MiB on a card that cannot hold the smallest plan
 /// otherwise, as the CUDA engine's expert cache does) and --ram-reserve-mib (RAM left to the system; the program's default is 2048).
 struct Reserves { int vram_mib = 0; bool vram_given = false; int64_t ram_mib = 2048; };

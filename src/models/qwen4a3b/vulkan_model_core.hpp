@@ -70,14 +70,20 @@ struct KvPlan {
 };
 KvPlan kv_plan(const Geo& g, const VulkanOptions& opt);
 
-/// Device buffers one owner allocated and frees: the model's shared ones, or one conversation's.
+/// Device buffers one owner allocated and frees: the model's shared ones, or one conversation's. The first failure is kept: the plan cannot run without every buffer it made.
 struct Arena {
     backend::Device* dev = nullptr;
     std::vector<Span> owned;
+    std::string why;   ///< the first failure: the reason the plan cannot run (empty: none)
     Span fresh_f32(size_t n, float fill = 0.0f);
     Span f32_upload(const std::vector<float>& v);
     Span i32_fresh(size_t n);
     Span bytes_fresh(uint64_t bytes, Dtype t, uint64_t count);
+    /// A failure of the owner's own: the first one is kept, the rest are of no account.
+    void note(const backend::Outcome& o) {
+        if (o.ok) return;
+        if (why.empty()) why = o.why;
+    }
     void release();
 };
 
@@ -181,7 +187,17 @@ struct StepCtx {
     I8Product i8;         ///< the int8 product of a weight
 };
 
-/// A layer of a step: the weights of the layer's bundle and what the shared steps need of them.
+/// The scratch of one sparse-attention layer: the selection's row (its count and the cells it names), the selection's steps, the blocks' scores and the attention's partials. The plan and the
+/// allocation read it from here, so both count the same bytes.
+inline uint64_t qsa_scratch_bytes(const Geo& g, const VulkanOptions& opt) {
+    const uint64_t sel = (1 + (uint64_t) g.WIDTH) * 4;                      // the count and the cells the selection names
+    const uint64_t steps = 4 * 4;                                           // the steps of the selection
+    const uint64_t scores = ((uint64_t) opt.max_cells / g.IBLK + 2) * 4;   // the blocks' scores
+    const uint64_t partials = (uint64_t) backend::qsa_attend_scratch_floats(1, g.WIDTH, 64, g.NH, g.HD) * 4;
+    return sel + steps + scores + partials;
+}
+
+/// What a layer of a step is: the weights of the layer's bundle and what the shared steps need of them.
 template <typename Step>
 struct Layer {
     Step& st;
@@ -336,6 +352,10 @@ struct Core {
     std::unique_ptr<backend::OpDrafter> drafter;   // the pack's own (VulkanOptions::drafter), over `pass`; it goes first
 
     ~Core();
+    /// The buffers the model made: given back in the order they were made (the drafter reads the model's buffers, the hand-off the experts')
+    void give_back();
+    /// The first failure of the model's own buffers: the reason the plan cannot run (empty: none)
+    std::string alloc_failure() const;
     bool load_global(int group, Buffer& out, std::string& err);
     // open(): the pieces (vulkan_model_open.cpp)
     bool place_weights(const Groups& gr, std::string& err);

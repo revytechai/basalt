@@ -52,6 +52,11 @@ if(BUILD_TESTING)
     add_executable(auto_size_test tests/offload/auto_size_test.cpp)
     target_link_libraries(auto_size_test PRIVATE model_qwen4a3b_vk warnings)
     basalt_cpu_test(NAME auto_size_test COMMAND auto_size_test)
+    # what a start reads of the flags the command line gave: the settings the user set and the drafter the user named: no device, no pack
+    add_executable(op_start_flags_test tests/offload/op_start_flags_test.cpp)
+    target_link_libraries(op_start_flags_test PRIVATE model_qwen4a3b_vk warnings)
+    basalt_cpu_test(NAME op_start_flags_test COMMAND op_start_flags_test)
+    set_tests_properties(op_start_flags_test PROPERTIES TIMEOUT 60)
     # the pack's DFlash 2 drafter as a backend reads it (models/qwen4a3b/dflash2_weights.hpp): every matrix value for value, and what is not one refused; no device, no pack
     add_executable(dflash2_weights_test tests/offload/dflash2_weights_test.cpp)
     target_link_libraries(dflash2_weights_test PRIVATE model_qwen4a3b_vk warnings)
@@ -214,6 +219,8 @@ if(BUILD_TESTING)
       target_link_libraries(moe_coded_handoff_vulkan_test PRIVATE offload_host warnings)
       basalt_vulkan_run(moe_coded_handoff_vulkan_test moe_coded_handoff_vulkan_test)
       set_property(TEST moe_coded_handoff_vulkan_test APPEND PROPERTY ENVIRONMENT ${_vk_env_coopmat})
+      # a CPU implementation compiles the coded experts' shader on one thread: minutes on a slow core
+      set_tests_properties(moe_coded_handoff_vulkan_test PROPERTIES TIMEOUT 1800)
       # the same under the synchronization validation layer, where it is installed: the coding passes, gate and up, down and the combine are ordered with hazard barriers on
       basalt_vulkan_sync_run(moe_coded_handoff_sync_test moe_coded_handoff_vulkan_test CLEAN)
       if(TEST moe_coded_handoff_sync_test)
@@ -249,6 +256,13 @@ if(BUILD_TESTING)
       target_link_libraries(model_vulkan_test PRIVATE model_qwen4a3b_vk warnings)
       basalt_vulkan_run(model_vulkan_test model_vulkan_test)
       set_tests_properties(model_vulkan_test PROPERTIES TIMEOUT 900)
+      # the model's open against a device that cannot hold every buffer it asks for: the allocation or the upload of a chosen index fails, and the open refuses with the reason, leaves no
+      # model open and gives every buffer it made back
+      add_executable(model_vulkan_fail_test tests/offload/model_vulkan_fail_test.cpp)
+      target_include_directories(model_vulkan_fail_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/backend ${_vk_dir} ${_vk_gen} ${BASALT_VULKAN_INCLUDE_DIR})
+      target_link_libraries(model_vulkan_fail_test PRIVATE model_qwen4a3b_vk warnings)
+      basalt_vulkan_run(model_vulkan_fail_test model_vulkan_fail_test)
+      set_tests_properties(model_vulkan_fail_test PROPERTIES TIMEOUT 900)
       # the same adapter over a pack with STQ-Trellis experts, mixed rates in a layer (layout v8 per-expert types), written to disk
       basalt_vulkan_run(model_vulkan_stq_test model_vulkan_test stq)
       set_tests_properties(model_vulkan_stq_test PROPERTIES TIMEOUT 900)
@@ -259,6 +273,8 @@ if(BUILD_TESTING)
       # what plan_memory says a chunk of 2048 rows takes against what the open model takes of the device
       basalt_vulkan_run(model_vulkan_chunk_memory_test model_vulkan_test chunk-memory)
       basalt_vulkan_run(model_vulkan_stq_chunk_memory_test model_vulkan_test stq chunk-memory)
+      # the plan's device total against what the device was given
+      basalt_vulkan_run(model_vulkan_plan_memory_test model_vulkan_test plan-memory)
       # the dispatches of a prompt pass do not grow with its rows
       basalt_vulkan_run(model_vulkan_chunk_dispatches_test model_vulkan_test chunk-dispatches)
       # experts outside the model in a routing plan: the pass fails and says why

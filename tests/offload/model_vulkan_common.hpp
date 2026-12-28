@@ -471,12 +471,15 @@ struct Same {
 Same compare_runs(const Trace& a, const Trace& b) {
     Same s;
     s.tokens_same = a.tokens == b.tokens;
+    s.differ = (int) (std::max(a.logits.size(), b.logits.size()) - std::min(a.logits.size(), b.logits.size()));   // a step one of them has not
+    const int absent = s.differ != 0 ? (int) std::min(a.logits.size(), b.logits.size()) : -1;
     for (size_t i = 0; i < std::min(a.logits.size(), b.logits.size()); ++i)
-        if (differing_values(b.logits[i], a.logits[i]) != 0) {
+        if (a.logits[i].size() != b.logits[i].size() || differing_values(b.logits[i], a.logits[i]) != 0) {
             ++s.differ;
             if (s.first_step < 0) s.first_step = (int) i;
             s.worst = std::max(s.worst, worst_rel(b.logits[i], a.logits[i]));
         }
+    if (s.first_step < 0) s.first_step = absent;
     return s;
 }
 
@@ -491,6 +494,10 @@ void check_determinism_control() {
     one_bit.logits[0][1] = std::nextafter(one_bit.logits[0][1], 3.0f);   // one bit changed
     const Same s = compare_runs(first, one_bit);
     CHECK_MSG(s.differ == 1 && s.first_step == 0 && s.worst > 0, "the negative control: a run with one changed bit was called the same");
+    Trace no_row = first, narrow = first;
+    no_row.logits.clear();
+    narrow.logits[0].pop_back();
+    CHECK_MSG(compare_runs(first, no_row).differ == 1 && compare_runs(first, no_row).first_step == 0 && compare_runs(first, narrow).differ == 1, "the negative control: a run with fewer logits was called the same");
     Trace other_token = first;
     other_token.tokens.push_back(8);
     CHECK_MSG(!compare_runs(first, other_token).tokens_same, "the negative control: a run with another token was called the same");

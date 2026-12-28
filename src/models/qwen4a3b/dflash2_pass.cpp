@@ -226,7 +226,7 @@ uint64_t Dflash2Pass::device_bytes() const {
     return n;
 }
 
-void Dflash2Pass::reset() { empty_ = true, waiting_ = 0; }
+void Dflash2Pass::reset() { empty_ = true, waiting_ = 0, begun_ = 0; }   // the tokens noted stay, as the CUDA drafter keeps them: they only widen what the head may name
 
 Outcome Dflash2Pass::place(int64_t pos, int rows) {
     const Dflash2Shape& s = weights_.shape;

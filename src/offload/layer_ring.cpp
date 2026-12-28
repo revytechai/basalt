@@ -347,7 +347,7 @@ struct LayerRing::Impl {
         for (int l = 0; l < K && o.ok; ++l) {
             Buffer b;
             o = dev.alloc(layer_bytes[(size_t) l], false, b);
-            if (!o.ok) return {false, "layer ring: resident layer " + std::to_string(l) + ": " + o.why};
+            if (!o.ok) { if (temp.ptr) dev.free_host(temp); return {false, "layer ring: resident layer " + std::to_string(l) + ": " + o.why}; }
             resident.push_back(b);
             HostBuffer pin;
             uint64_t off = 0;

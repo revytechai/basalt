@@ -168,8 +168,8 @@ struct FailingSyncRig : Rig {
 /// The rig's own failure: a sync that fails after a successful dispatch is the run's failure, with the sync's reason. The plain path needs no fp16 shape.
 inline int check_sync_failure(VulkanDevice& dev) {
     const mx::Geometry g{512, 512};
-    const mx::Pool pool(g, 2, 11);
-    const mx::Rows rows(g.n_embd, 2, 13);
+    const mx::Pool pool(g, 24, 11);   // a row takes eight different experts, and a third of them are drawn from
+    const mx::Rows rows(g.n_embd, 24, 13);
     mx::Plan p;
     const mx::Layer l = rows.window(pool, 0, 1, false, p);
     FailingSyncRig run(dev);

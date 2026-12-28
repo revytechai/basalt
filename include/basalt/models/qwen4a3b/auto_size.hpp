@@ -50,8 +50,6 @@ inline constexpr uint64_t kSizingNoBudgetMarginPercent = 10;
 inline constexpr uint64_t kSizingCacheBlocks = 12, kSizingKvBytesFp16 = 21 * 1024, kSizingKvBytesInt8 = 12 * 1024;
 /// The rows a prompt chunk is sized from: this many, doubled while there is room, to what was asked. It comes last, out of what the context, the layers and the experts leave.
 inline constexpr int kSizingMinChunk = 16;
-/// The fewest positions the sizing lowers an unasked context to, before it refuses.
-inline constexpr int kSizingMinCells = 1024;
 
 /// The reserve a card too small for the smallest plan lowers to, as the CUDA engine does (kQwen4expSmallCardReserveMib): only when --vram-reserve-mib was not given.
 inline constexpr uint64_t kSizingSmallCardReserveBytes = 300ull << 20;
@@ -70,7 +68,8 @@ struct Sizing {
 };
 
 /// `n_expert` is the pack's experts a layer (what "every expert on the card" means). `asked` holds what an unsized start would run with (every expert on the card, the default context); `experts_given` and `context_given` say which of its fields the user set,
-/// and those are kept as they are or refused. The others are lowered, in the order: positions (to kSizingMinCells), resident layers, experts, until the plan fits `budget`.
-Sizing choose_sizing(const SizeProbe& probe, const SizingBudget& budget, const VulkanOptions& asked, int n_expert, bool experts_given, bool context_given);
+/// and those are kept as they are or refused. The others are lowered, in the order: positions (to the fewest the profile runs with), resident layers, experts, until the plan fits `budget`. `profile` is the model's own: the fewest positions
+/// its indexer can select with are read from it (offload_profile.hpp: min_context_cells).
+Sizing choose_sizing(const SizeProbe& probe, const SizingBudget& budget, const VulkanOptions& asked, int n_expert, bool experts_given, bool context_given, const offload::PackProfile& profile);
 
 }  // namespace basalt::models::qwen4a3b

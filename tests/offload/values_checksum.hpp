@@ -9,7 +9,7 @@ namespace values {
 
 /// FNV-1a over the bytes of the values, in the order they are in.
 inline uint64_t fnv1a_f32(const std::vector<float>& v) {
-    uint64_t h = 1469598103934665603ull;
+    uint64_t h = 14695981039346656037ull;
     const unsigned char* p = reinterpret_cast<const unsigned char*>(v.data());
     for (size_t i = 0; i < v.size() * sizeof(float); ++i) h = (h ^ p[i]) * 1099511628211ull;
     return h;

@@ -7,6 +7,7 @@
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/models/qwen4a3b/auto_size.hpp"
+#include "basalt/models/qwen4a3b/offload_profile.hpp"
 #include "basalt/models/qwen4a3b/op_options.hpp"
 #include "basalt/models/qwen4a3b/vulkan_model.hpp"
 #include <algorithm>
@@ -91,7 +92,7 @@ struct Fixture {
         b.known = true;
         b.device_bytes = budget_bytes;
         b.basis = "a simulated card of " + std::to_string(budget_bytes) + " bytes";
-        return q4::choose_sizing(probe, b, from, E, false, false);
+        return q4::choose_sizing(probe, b, from, E, false, false, *pack.profile);
     }
 };
 
@@ -184,7 +185,7 @@ static void test_start_sizing_own(Fixture& fx, const q4::VulkanOptions& own, con
 static void test_start_sizing_refused(Fixture& fx, const q4::VulkanOptions& own, const q4::MemoryReport& own_mem, const Capabilities& big, uint64_t kBig) {
     q4::VulkanOptions floor_o = own;   // the smallest plan the sizing falls back to: no expert on the card, the least context, the layers through the least ring
     floor_o.expert_card_slots = 0;
-    floor_o.max_cells = q4::kSizingMinCells;
+    floor_o.max_cells = off::min_context_cells(modelpack::kProfile);
     uint64_t widest_layer = 0;
     for (uint64_t b : own_mem.layer_sizes) widest_layer = std::max(widest_layer, b);
     floor_o.layer_budget_bytes = (uint64_t) own.ring_slots * widest_layer;

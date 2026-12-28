@@ -138,7 +138,7 @@ bool read_ops(const std::string& file, int& step, std::vector<q4::TracedOp>& ops
     char magic[8];
     uint32_t count = 0;
     if (size < 16 || !f.read(magic, 8) || std::memcmp(magic, "BOPS1", 5) != 0 || !f.read((char*) &step, 4) || !f.read((char*) &count, 4)) return false;
-    if ((uint64_t) count > (uint64_t) left() / 16) return false;   // every record takes at least 16 bytes
+    if ((uint64_t) count > (uint64_t) left() / 12) return false;   // every record takes at least 12 bytes
     ops.resize(count);
     for (q4::TracedOp& o : ops) {
         uint32_t len = 0, n = 0;

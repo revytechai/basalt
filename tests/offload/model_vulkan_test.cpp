@@ -6,6 +6,7 @@
 // a pack with a tensor under the wrong name (a falsifier); and the refusals, each naming what is wrong (a trellis expert, a missing tensor, a wrong shape, a form the op would
 // round, a pack without the int8 projections).
 #include "model_vulkan_chunks.hpp"
+#include "model_vulkan_plan.hpp"
 #include "model_vulkan_common.hpp"
 #include "model_vulkan_experts.hpp"
 
@@ -132,6 +133,7 @@ struct ModelRun {
                       "chunks of 32 and 128, int8 %d: the last row's logits differ", (int) int8);
             size_t differ = differing_values(c32.logits, plain.logits);
             const double worst = worst_rel(c32.logits, plain.logits);
+            CHECK_MSG(c32.picks == plain.picks, "chunks of 32, int8 %d: the picks of the window differ from the plain form's", (int) int8);
             CHECK_MSG(same_pick(c32, plain), "chunks of 32, int8 %d: the prompt's last pick differs from the plain form's", (int) int8);
             CHECK_MSG(worst <= 0.05, "chunks of 32, int8 %d: the logits are not near the plain form's (worst relative %.6g)", (int) int8, worst);
             std::printf("chunks of 32 and 128, int8 %d: the last row's %zu logits are the same byte for byte and the picks are the plain form's; against the plain form %zu of %zu logits differ (worst relative %.6g)\n", (int) int8, c32.logits.size(), differ, c32.logits.size(), worst);
@@ -144,6 +146,7 @@ struct ModelRun {
     int named_mode(int argc, char** argv) {
         if (has_arg(argc, argv, "determinism")) return mode_determinism();
         if (has_arg(argc, argv, "sync")) return mode_sync();
+        if (has_arg(argc, argv, "plan-memory")) return plan_memory_against_the_device(path, base);
         if (has_arg(argc, argv, "false-ids")) return ChunkModes{path, base}.mode_false_ids();
         if (has_arg(argc, argv, "chunk-memory")) return ChunkModes{path, base}.mode_chunk_memory();
         if (has_arg(argc, argv, "chunk-dispatches")) return ChunkModes{path, base}.mode_chunk_dispatches();
@@ -850,17 +853,10 @@ struct ModelRun {
         }
     }
 
-    void case_the_serialising_diagnostic() {
-        q4::VulkanOptions ser = base;
-        ser.serialize = true;
-        const Trace t = run_model(path, ser);
-        CHECK_MSG(t.ok, "serialized: %s", t.why.c_str());
-        if (t.ok) {
-            const int differ = differing_steps(t, half);
-            std::printf("serialized (the device idled after every stage and card op): the logits are bit-identical to the free-running run at %zu of %zu steps\n", t.logits.size() - (size_t) differ, t.logits.size());
-            CHECK(differ == 0 && t.tokens == half.tokens);
-        }
-    }
+
+    void case_the_serialising_diagnostic() { the_serialising_diagnostic(path, base, half); }
+
+    void case_the_batched_trace() { the_batched_trace(path, base); }
 
     void case_the_per_op_dump() {
         const std::vector<q4::TracedOp>& a = half.ops;
@@ -993,6 +989,7 @@ int main(int argc, char** argv) {
     m.case_teacher_forced_parity();
     m.case_the_rotation_from_the_models_keys();
     m.case_the_serialising_diagnostic();
+    m.case_the_batched_trace();
     m.case_the_per_op_dump();
     m.case_the_falsifier_swapped_shared_expert();
     m.case_the_refusals();

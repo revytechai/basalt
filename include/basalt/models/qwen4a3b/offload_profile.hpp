@@ -24,6 +24,13 @@ namespace basalt::offload {
 inline constexpr PackProfile kQwen4A3b = {"Qwen4-35B-A3B", "qwen4exp", 40, 4, 256, 8, 2048, 16, 256, 2, 32, 16, 128, 128, 4, 2048, 4,
                                           512, 4, 256, 64, 248320, 1, 128, 16, 248044, "qwen4exp-40x256.prof"};
 
+/// The fewest positions the KV cache may hold: the indexer selects idx_top_k cells and pools them into blocks of idx_block, so one row's selection spans idx_top_k + idx_block - 1 cells; the cache is
+/// paged in fours, so the fewest is that width in whole fours. The sizing's floor and the model's own check read it from here, so there is one number and not two.
+inline int min_context_cells(const PackProfile& p) {
+    const int64_t width = p.idx_top_k + p.idx_block - 1;
+    return (int) ((width + 3) / 4 * 4);
+}
+
 /// The published pack's own n-gram hash constants (src/models/qwen4exp/kernels/ngram.cpp:35-58), for tests and for a pack that states none.
 inline PleConsts ple_published_consts() {
     PleConsts c;

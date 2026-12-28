@@ -81,7 +81,6 @@ struct VulkanOptions {
     bool ple_late = false;           ///< read the token's n-gram rows while the first layers run: the step is submitted up to the n-gram block, and the host hashes and reads the rows (and uploads them, queue-ordered behind what runs) while the GPU executes; the same commands and bits. Needs batching
     bool batch_commands = true;          ///< submit a step's commands in batches (Device::set_batching) instead of one by one: the same bits, about 2 submits a layer instead of ~50
     double rope_freq_base = 0;           ///< 0: the pack's qwen4exp.rope.freq_base (1e7 when it names none)
-    uint64_t host_arena_bytes = 0;       ///< not used by open(); plan_memory reports the RAM the experts take
     bool kv_int8 = false;                ///< the K and V caches as int8 codes with an f16 scale per 64 values (the engine's --kv int8): half the cache; the rule is the op's (backend kv_append)
     int prefill_chunk = 1;               ///< the prompt tokens one layer pass takes in prefill(): 1 (the default) is the token-by-token path, 2 to kMaxPrefillChunk batches (device scratch for that many rows is kept)
     int sequences = 1;                   ///< the sequences the model holds, each with max_cells cells and a state of its own (VulkanModel::beside): all of them are allocated by open()
@@ -110,6 +109,7 @@ struct MemoryReport {
     uint64_t layers_resident = 0, ring = 0;
     uint64_t experts_card = 0;           ///< card_slots x layers x slot
     uint64_t kv = 0, scratch = 0;        ///< kv: the cells and the state of every sequence
+    uint64_t qsa_scratch = 0;             ///< the attention layers' scratch: the selection, the steps, the blocks' scores and the partials, a layer each (of scratch)
     int sequences = 1;                   ///< VulkanOptions::sequences
     uint64_t sequence = 0;               ///< the most one more sequence takes, of kv and scratch together
     uint64_t handoff_host = 0;           ///< host: the hand-off's buffers the device reads (they grow with the prompt chunk)

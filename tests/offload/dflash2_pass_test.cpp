@@ -147,12 +147,12 @@ struct Pair {   // the drafter on the device and the one in double, told the sam
             worst_chance = std::max(worst_chance, std::fabs(got.chance[t] - want.chance[t]));
             ++compared;
             unlisted += got.ids[t] == want.ids[t] && got.ids[t] % 2 == 0;
-            if (got.ids[t] == want.ids[t]) continue;
-            std::printf("%s: draft %zu at %lld is token %d, in double %d, whose score is %.3g above the next\n", name, t, (long long) at, got.ids[t], want.ids[t], want.margin[t]);
             // a token the eligible set does not have is a fault, whatever its score: the tolerance below is for the arithmetic's rounding, not for a different candidate set
             const bool in_list = eligible_token(eligible, got.ids[t]);
             if (!in_list) ++outside;
             CHECK_MSG(in_list, "%s: draft %zu at %lld is token %d, which the %zu eligible tokens do not have", name, t, (long long) at, got.ids[t], eligible.size());
+            if (got.ids[t] == want.ids[t]) continue;
+            std::printf("%s: draft %zu at %lld is token %d, in double %d, whose score is %.3g above the next\n", name, t, (long long) at, got.ids[t], want.ids[t], want.margin[t]);
             CHECK_MSG(want.margin[t] < kTie, "%s", name);
             ++ties;
             break;   // the drafts after it follow another token
@@ -207,6 +207,20 @@ void refuses(Pair& p) {
     CHECK_MSG(p.dev.live_buffers() == live_before, "the refusals left %llu device buffers behind", (unsigned long long) (p.dev.live_buffers() - live_before));
 }
 
+// A reset forgets the block begun: end() after it fails by name. The tokens noted stay, as in the CUDA drafter.
+void reset_forgets_a_begun_block(VulkanDevice& dev, const Target& target, const q4::Dflash2Weights& w) {
+    std::string err;
+    q4::Dflash2Pass pass;
+    q4::Dflash2TargetSpans spans{on_device(dev, target.table, Dtype::F16), target.plane(dev), (int) VOCAB};
+    CHECK_MSG(pass.open(dev, w, spans, err), "%s", err.c_str());
+    Span s = on_device(dev, hidden_states(0, 4), Dtype::F32);
+    CHECK_MSG(pass.commit(s, 0, 4, err), "%s", err.c_str());
+    CHECK_MSG(pass.begin(5, 4, 3, err), "%s", err.c_str());
+    pass.reset();
+    q4::Dflash2Drafts out;
+    CHECK_MSG(!pass.end(out, err) && has(err, "no block was begun"), "end() after a reset: %s", err.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -249,6 +263,7 @@ int main() {
         CHECK_MSG(margin < Pair::kTie, "the fault case: the margin is not within the tie");
         CHECK_MSG(!eligible_token(odd, unlisted_id), "the fault case: a token the list does not have was taken for one of its own");
     }
+    reset_forgets_a_begun_block(*e.dev, target, weights(files, pack, {}, odd));
     Pair open(*e.dev, "not causal", target, weights(files, pack, {{"causal", "false"}}, {}));
     through_a_text(open, 0);
     open.done();

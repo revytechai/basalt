@@ -373,8 +373,9 @@ bool plan_memory(const Pack& pack, const VulkanOptions& opt, MemoryReport& out, 
     m.kv = (uint64_t) qsa_layers * (2 * cells * g.NKV * g.HD * (opt.kv_int8 ? 1 : 2) + (opt.kv_int8 ? 2 * cells * g.NKV * (g.HD / 64) * 2 : 0) + (cells / g.IBLK + 2) * g.IDX * 4) + (uint64_t) gdn_layers * ((uint64_t) g.S * g.HV * g.S * 4 + (uint64_t) g.C * 3 * 4);
     // each attention layer's page table, its open block's keys, its spare key row and the block's position (Core::alloc_seq)
     m.kv += (uint64_t) qsa_layers * 4 * (cells / g.PAGE + (uint64_t) g.IBLK * g.IDX + 1);
-    m.scratch = 4ull * g.D * 4 * 8 + (uint64_t) g.C * 4 * 4 + (uint64_t) qsa_layers * 0 + (uint64_t) backend::qsa_attend_scratch_floats(1, g.WIDTH, 64, g.NH, g.HD) * 4 +
-                (uint64_t) backend::ple_scratch_floats(g.N, g.HC) * 4 + (uint64_t) g.D * backend::kPleHistoryRows * 4 + (uint64_t) g.V * 4 * 2;
+    // the scratch of a step: the one row's own, and every attention layer's (the selection, the steps, the blocks' scores and the attention's partials), which Core::alloc_scratch allocates from the same figures
+    m.qsa_scratch = (uint64_t) qsa_layers * qsa_scratch_bytes(g, opt);
+    m.scratch = 4ull * g.D * 4 * 8 + (uint64_t) g.C * 4 * 4 + m.qsa_scratch + (uint64_t) backend::ple_scratch_floats(g.N, g.HC) * 4 + (uint64_t) g.D * backend::kPleHistoryRows * 4 + (uint64_t) g.V * 4 * 2;
     if (opt.prefill_chunk >= 2) m.scratch += batch_scratch_bytes(g, opt);
     const int rows = std::max(1, opt.prefill_chunk);
     const offload::HandoffBytes hand = offload::handoff_bytes(rows, g.TOP, g.N, g.FF, g.E, stq_experts(pack), opt.expert_kernel != backend::ExpertKernel::Plain);   // auto may still run the plain kernel: counted all the same

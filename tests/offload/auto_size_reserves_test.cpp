@@ -8,6 +8,7 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/model/op_registry.hpp"
 #include "basalt/models/qwen4a3b/auto_size.hpp"
+#include "basalt/models/qwen4a3b/offload_profile.hpp"
 #include "basalt/models/qwen4a3b/op_options.hpp"
 #include "basalt/platform/memory.hpp"
 #include <algorithm>
@@ -45,7 +46,7 @@ Costs costs_of(const off::Pack& pack) {
     CHECK(q4::plan_memory(pack, c.own, c.own_mem, err));
     q4::VulkanOptions floor_o = c.own;
     floor_o.expert_card_slots = 0;
-    floor_o.max_cells = q4::kSizingMinCells;
+    floor_o.max_cells = off::min_context_cells(modelpack::kProfile);
     uint64_t widest = 0;
     for (uint64_t b : c.own_mem.layer_sizes) widest = std::max(widest, b);
     floor_o.layer_budget_bytes = (uint64_t) c.own.ring_slots * widest;
@@ -80,9 +81,9 @@ void small_card_lowers_the_reserve(const off::Pack& pack, const Costs& c) {
     CHECK_MSG(!unset_ok.ok && unset_ok.err.find("--vram-reserve-mib") != std::string::npos, "short even with the 300 MiB reserve: the refusal names the flag");
 }
 
-/// What the experts and the server's caches take in RAM, as the sizing counts it (auto_size.cpp, check_ram).
+/// What the experts, the server's caches and the hand-off's host buffers take in RAM, as the sizing counts it (auto_size.cpp, check_ram).
 uint64_t ram_need(const Costs& c) {
-    return c.own_mem.experts_ram + c.own_mem.ple_table + q4::kSizingCacheBlocks * c.own_mem.checkpoint_block + (uint64_t) std::min(c.own.max_cells, 8192) * q4::kSizingKvBytesFp16;
+    return c.own_mem.experts_ram + c.own_mem.ple_table + q4::kSizingCacheBlocks * c.own_mem.checkpoint_block + (uint64_t) std::min(c.own.max_cells, 8192) * q4::kSizingKvBytesFp16 + c.own_mem.handoff_host;
 }
 
 // --ram-reserve-mib: the RAM left to the system comes off what the experts and the caches may take; the RAM refusal comes before the card's
@@ -120,8 +121,12 @@ void edges(const off::Pack& pack, const Costs& c) {
     const uint64_t host = ram_need(c) + (uint64_t) kRamMib * kMiB;
     const q4::Reserves ram{0, false, kRamMib};
     CHECK_MSG(q4::start_sizing(pack, card_of(kBig), host, c.own, {}, E, ram).ok, "RAM with exactly what the experts and the caches need");
+    // one byte less: the context the user did not set is lowered, not refused
     const q4::Sizing short_ram = q4::start_sizing(pack, card_of(kBig), host - 1, c.own, {}, E, ram);
-    CHECK_MSG(!short_ram.ok && short_ram.err.find("--ram-reserve-mib") != std::string::npos, "one byte less RAM is a refusal naming the flag");
+    CHECK_MSG(short_ram.ok && short_ram.opt.max_cells < c.own.max_cells, "one byte less RAM lowers the context: %s", short_ram.ok ? short_ram.line.c_str() : short_ram.err.c_str());
+    // a context the user gave stands: one byte less RAM is a refusal naming the flag
+    const q4::Sizing asked = q4::start_sizing(pack, card_of(kBig), host - 1, c.own, {.max_context = true}, E, ram);
+    CHECK_MSG(!asked.ok && asked.err.find("--ram-reserve-mib") != std::string::npos, "%s", asked.ok ? "taken" : asked.err.c_str());
 }
 
 // several requests at once (--max-running) on a card that carries three: never fewer in silence, the refusal says how many fit; where not even one does, it does not blame their number

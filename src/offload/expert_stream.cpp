@@ -91,8 +91,9 @@ Outcome ExpertStream::seed() {
 
 Outcome ExpertStream::mark_gap() {
     gap_.reset();
-    ++gap_no_;
-    return dev_.record(dev_.queue(), gap_);
+    const Outcome o = dev_.record(dev_.queue(), gap_);
+    if (o.ok) ++gap_no_;   // a gap that could not be recorded covers no read
+    return o;
 }
 
 Outcome ExpertStream::carry(const Moves& moves) {

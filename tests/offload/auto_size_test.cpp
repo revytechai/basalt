@@ -7,6 +7,7 @@
 //   * a device with no free figure keeps what was asked; the budget from the driver's figure and from a bare heap size.
 //   * the rows of a verify window the program chooses when the user gives no --spec: the user's, and the start's own where the device and the memory allow it.
 #include "basalt/models/qwen4a3b/auto_size.hpp"
+#include "basalt/models/qwen4a3b/offload_profile.hpp"
 #include "basalt/models/qwen4a3b/op_options.hpp"
 #include "basalt/offload/layer_ring.hpp"
 
@@ -46,7 +47,13 @@ constexpr uint64_t kSlotBytes = 1'770'000;                 // one expert's blob 
 constexpr uint64_t kEmbed = 580 * kMiB, kHead = 510 * kMiB, kMixer = 100 * kMiB, kScratch = 300 * kMiB;
 constexpr uint64_t kChunkRow = kMiB, kChunkRowHost = 80 * 1024, kChunkRowBuffer = 545 * 1024;   // of a row of the prompt chunk: on the card, in RAM, and in its largest buffer
 constexpr uint64_t kKvPerCell = 20 * 1024, kStateFixed = 300 * kMiB;
+constexpr uint64_t kCheckpointBlock = 66'200'000;   // one checkpoint of the running state (DW: 66.2 MB)
 constexpr uint64_t kExpertsRam = (uint64_t) kLayers * kExperts * kSlotBytes;
+
+// the RAM the server's caches take at `cells` positions, as the sizing counts it: its checkpoint blocks and the conversation's cells
+uint64_t caches_at(int cells) {
+    return q4::kSizingCacheBlocks * kCheckpointBlock + (uint64_t) std::min(cells, 8192) * q4::kSizingKvBytesFp16;
+}
 
 uint64_t layer_bytes(int l) { return (60 + (l % 3)) * kMiB; }
 
@@ -75,7 +82,7 @@ bool probe(const q4::VulkanOptions& o, q4::MemoryReport& m, std::string& why) {
     r.handoff_host = (uint64_t) o.prefill_chunk * kChunkRowHost;
     r.chunk_buffer = (uint64_t) o.prefill_chunk * kChunkRowBuffer;
     r.experts_ram = kExpertsRam;
-    r.checkpoint_block = 66'200'000;   // one checkpoint of the running state (DW: 66.2 MB)
+    r.checkpoint_block = kCheckpointBlock;   // one checkpoint of the running state (DW: 66.2 MB)
     m = r;
     return true;
 }
@@ -102,7 +109,7 @@ q4::Sizing size_for(const backend::Capabilities& c, uint64_t host_free, bool exp
     if (experts_given) asked.expert_card_slots = slots;
     if (context_given) asked.max_cells = cells;
     const q4::SizingBudget b = q4::sizing_budget(c, host_free, q4::sizing_reserve_bytes());
-    return q4::choose_sizing(probe, b, asked, kExperts, experts_given, context_given);
+    return q4::choose_sizing(probe, b, asked, kExperts, experts_given, context_given, offload::kQwen4A3b);
 }
 
 // no more expert fits: the plan with one more expert a layer is over the budget (or every expert is on the card)
@@ -165,7 +172,31 @@ static void test_small_cards() {
     const q4::Sizing s = size_for(card(2 * kGiB + 512 * kMiB), host);
     CHECK_MSG(s.ok, "%s", s.err.c_str());
     std::printf(" 2.5 GB card: %s\n", s.ok ? s.line.c_str() : s.err.c_str());
-    CHECK(s.ok && s.opt.expert_card_slots == 0 && s.mem.resident_layers < kLayers && s.opt.max_cells < 8192 && s.opt.max_cells >= q4::kSizingMinCells);
+    CHECK(s.ok && s.opt.expert_card_slots == 0 && s.mem.resident_layers < kLayers && s.opt.max_cells < 8192 && s.opt.max_cells >= offload::min_context_cells(offload::kQwen4A3b));
+}
+
+// the fewest positions the model runs with: the smallest multiple of four not below the indexer's width. The sizing's floor is that, so a plan it takes always runs, and a card that holds
+// fewer cells than that is refused with the real minimum and not with a number the model cannot run.
+static void test_min_context() {
+    const int least = offload::min_context_cells(offload::kQwen4A3b);
+    CHECK_MSG(least == 2052, "the fewest positions of this model: %d", least);
+    // the smallest budget the sizing takes: below it the card cannot hold the smallest plan
+    uint64_t lo = 0, hi = 64ull << 30;
+    while (lo < hi) {
+        const uint64_t mid = lo + (hi - lo) / 2;
+        if (size_for(card(mid), host).ok) hi = mid;
+        else lo = mid + 1;
+    }
+    const q4::Sizing ok = size_for(card(lo), host);
+    CHECK_MSG(ok.ok, "a card of %llu bytes: %s", (unsigned long long) lo, ok.err.c_str());
+    CHECK_MSG(ok.ok && ok.opt.max_cells >= least, "a plan that fits runs with %d positions, the model needs %d", ok.opt.max_cells, least);
+    const q4::Sizing low = size_for(card(lo - 1), host);
+    CHECK_MSG(!low.ok && low.smallest_plan, "one byte less than the smallest plan needs: %s", low.ok ? "taken" : low.err.c_str());
+    // a card with room for the fewest positions but not for a thousand more: the plan it could hold is not one the model runs, so it is refused with the real minimum
+    const uint64_t fewer = lo - (uint64_t) (least - 1024) * kKvPerCell;
+    const q4::Sizing s = size_for(card(fewer), host);
+    CHECK_MSG(!s.ok && s.smallest_plan, "a card that holds 1024 cells: %s", s.ok ? "taken" : s.err.c_str());
+    CHECK_MSG(s.err.find(std::to_string(least) + " positions") != std::string::npos, "the refusal does not name the real minimum: %s", s.err.c_str());
 }
 
 // no room for the smallest plan: refused with the numbers
@@ -187,12 +218,68 @@ static void test_ram_short() {
     CHECK_MSG(!s.smallest_plan, "a RAM refusal is not the card's: a smaller reserve would not help");
 }
 
-// the server's caches (about 1 GB at 8192 positions) are counted in RAM: RAM that holds the experts and the 2 GiB margin (--ram-reserve-mib's default) but not the caches is refused, naming them
+// the server's caches (about 1 GB at 8192 positions) are counted in RAM: RAM that holds the experts and the 2 GiB margin (--ram-reserve-mib's default) but not the caches of the whole context lowers the context
+// instead of refusing, and a context the user gave is refused with the caches named
 static void test_server_caches() {
-    const q4::Sizing tight = size_for(card(24 * kGiB), kExpertsRam + 2 * kGiB + 100 * kMiB);
-    CHECK(!tight.ok && tight.err.find("caches") != std::string::npos);
+    const uint64_t slack = 900 * kMiB;   // the caches of the fewest positions fit, the caches of the whole context do not
+    const q4::Sizing tight = size_for(card(24 * kGiB), kExpertsRam + 2 * kGiB + slack);
+    CHECK_MSG(tight.ok, "RAM that holds the experts and a short context: %s", tight.err.c_str());
+    CHECK(tight.ok && tight.opt.max_cells < 8192 && tight.opt.max_cells >= offload::min_context_cells(offload::kQwen4A3b));
     const q4::Sizing roomy = size_for(card(24 * kGiB), kExpertsRam + 3 * kGiB);
     CHECK_MSG(roomy.ok, "%s", roomy.err.c_str());
+    // the same RAM with a context the user gave: it stands, and the refusal names the caches
+    const q4::Sizing asked = size_for(card(24 * kGiB), kExpertsRam + 2 * kGiB + slack, false, 0, true, 8192);
+    CHECK_MSG(!asked.ok && asked.err.find("RAM cannot hold the experts") != std::string::npos, "%s", asked.ok ? "taken" : asked.err.c_str());
+}
+
+// the RAM the plan needs counts the context the plan ends with: a RAM that holds the experts and the caches of the fewest positions but not of the whole context lowers the context instead of refusing
+static void test_ram_lowers_the_context() {
+    const int least = offload::min_context_cells(offload::kQwen4A3b);
+    const uint64_t ram = kExpertsRam + 2 * kGiB + 900 * kMiB;   // the experts, the margin and room for the caches of a short context
+    const q4::Sizing s = size_for(card(24 * kGiB), ram);
+    CHECK_MSG(s.ok, "%s", s.err.c_str());
+    if (!s.ok) return;
+    CHECK_MSG(s.opt.max_cells >= least && s.opt.max_cells < 8192, "the context is %d of the 8192 asked", s.opt.max_cells);
+    std::printf("a RAM that holds the experts and a short context: %s\n", s.line.c_str());
+    // the same RAM with the whole context asked: it stands, and the refusal says what is short
+    const q4::Sizing asked = size_for(card(24 * kGiB), ram, false, 0, true, 8192);
+    CHECK_MSG(!asked.ok && asked.err.find("RAM cannot hold the experts") != std::string::npos, "%s", asked.ok ? "taken" : asked.err.c_str());
+}
+
+// the hand-off's buffers are in RAM: a RAM that holds the experts and the caches but not the buffers of the chunk the plan ends with is refused
+static void test_handoff_in_ram() {
+    const int least = offload::min_context_cells(offload::kQwen4A3b);
+    const uint64_t handoff = (uint64_t) asked_options().prefill_chunk * kChunkRowHost;   // the buffers of the chunk the plan ends with
+    const q4::Sizing short_by = size_for(card(24 * kGiB), kExpertsRam + 2 * kGiB + caches_at(least) + handoff - 1);
+    CHECK_MSG(!short_by.ok && short_by.err.find("RAM cannot hold the experts") != std::string::npos && short_by.err.find("the hand-off's buffers") != std::string::npos, "one byte less than the hand-off's buffers: %s", short_by.ok ? "taken" : short_by.err.c_str());
+    const q4::Sizing enough = size_for(card(24 * kGiB), kExpertsRam + 2 * kGiB + caches_at(least) + handoff);
+    CHECK_MSG(enough.ok, "the hand-off's buffers and no more: %s", enough.err.c_str());
+}
+
+// a unified device: the card's plan and the hand-off's host buffers come out of one pool, so the pool holds both or the plan is refused
+static void test_unified_one_pool() {
+    const int least = offload::min_context_cells(offload::kQwen4A3b);
+    const uint64_t handoff = (uint64_t) asked_options().prefill_chunk * kChunkRowHost;   // the buffers of the chunk the plan ends with
+    // the floor the sizing falls back to: the context at its fewest, the layers through the least ring, no expert on the card
+    q4::VulkanOptions floor_o = asked_options();
+    floor_o.max_cells = least;
+    floor_o.expert_card_slots = 0;
+    floor_o.prefill_chunk = std::min(asked_options().prefill_chunk, q4::kSizingMinChunk);
+    q4::MemoryReport m;
+    std::string why;
+    CHECK(probe(floor_o, m, why));
+    uint64_t widest = 0;
+    for (uint64_t s : m.layer_sizes) widest = std::max(widest, s);
+    floor_o.layer_budget_bytes = (uint64_t) floor_o.ring_slots * widest;
+    CHECK(probe(floor_o, m, why));
+    // the pool holds the card's plan, but not the hand-off's host buffers beside it
+    const uint64_t ram = kExpertsRam + 2 * kGiB + caches_at(least) + m.device_total();
+    const q4::Sizing no_room = size_for(card(24 * kGiB, true), ram);
+    CHECK_MSG(!no_room.ok, "a unified device whose pool holds the card's plan and not the hand-off's buffers: %s", no_room.ok ? "taken" : no_room.err.c_str());
+    CHECK_MSG(no_room.err.find(": 0.0 MiB short") == std::string::npos, "the refusal does not say what is short: %s", no_room.err.c_str());
+    const q4::Sizing room = size_for(card(24 * kGiB, true), ram + handoff);
+    CHECK_MSG(room.ok, "a unified device whose pool holds both: %s", room.err.c_str());
+    if (room.ok) CHECK(room.mem.device_total() + room.mem.handoff_host <= ram + handoff - kExpertsRam - caches_at(least));
 }
 
 // the user's --expert-cache stands when it fits, and is refused naming what would fit when it does not
@@ -235,6 +322,22 @@ static void test_no_free_figure() {
     CHECK(s.ok && s.opt.expert_card_slots == kExperts && s.line.find("kept") != std::string::npos);
 }
 
+// the device reports no memory: the smallest prompt chunk, and the report is the one of the options returned
+static void test_report_of_the_options() {
+    backend::Capabilities none;   // neither a free figure nor a heap size
+    q4::VulkanOptions asked = asked_options();
+    asked.prefill_chunk = 512;
+    const q4::Sizing s = q4::choose_sizing(probe, q4::sizing_budget(none, host, q4::sizing_reserve_bytes()), asked, kExperts, false, false, offload::kQwen4A3b);
+    CHECK_MSG(s.ok, "%s", s.err.c_str());
+    if (!s.ok) return;
+    CHECK_MSG(s.opt.prefill_chunk == q4::kSizingMinChunk, "the options returned hold %d rows a chunk", s.opt.prefill_chunk);
+    q4::MemoryReport m;
+    std::string why;
+    CHECK(probe(s.opt, m, why));
+    CHECK_MSG(m.scratch == s.mem.scratch && m.handoff_host == s.mem.handoff_host && m.chunk_buffer == s.mem.chunk_buffer,
+              "the report is not the one of the options returned: the report holds %llu of hand-off bytes, the report of the options %llu", (unsigned long long) s.mem.handoff_host, (unsigned long long) m.handoff_host);
+}
+
 // the budget: the driver's figure less the reserve; a bare heap less the reserve and a tenth of the heap
 static void test_budget() {
     const q4::SizingBudget with = q4::sizing_budget(card(16 * kGiB), host, q4::sizing_reserve_bytes());
@@ -255,7 +358,7 @@ static void test_budget() {
 static q4::Sizing chunk_for(const backend::Capabilities& c, uint64_t host_free, int chunk) {
     q4::VulkanOptions asked = asked_options();
     asked.prefill_chunk = chunk;
-    return q4::choose_sizing(probe, q4::sizing_budget(c, host_free, q4::sizing_reserve_bytes()), asked, kExperts, false, false);
+    return q4::choose_sizing(probe, q4::sizing_budget(c, host_free, q4::sizing_reserve_bytes()), asked, kExperts, false, false, offload::kQwen4A3b);
 }
 
 static void test_chunk() {
@@ -381,12 +484,17 @@ int main() {
     test_unified_room();
     test_unified_shared();
     test_small_cards();
+    test_min_context();
     test_no_room();
     test_ram_short();
     test_server_caches();
+    test_ram_lowers_the_context();
+    test_handoff_in_ram();
+    test_unified_one_pool();
     test_expert_cache_setting();
     test_kv_format();
     test_no_free_figure();
+    test_report_of_the_options();
     test_budget();
     test_spec_rows();
     if (g_fail == 0) std::printf("auto_size_test: ok\n");

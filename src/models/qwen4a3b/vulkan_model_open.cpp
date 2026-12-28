@@ -4,6 +4,7 @@
 
 #include "basalt/backend/rope_table.hpp"
 #include "basalt/core/model_file.hpp"
+#include "basalt/models/qwen4a3b/offload_profile.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,8 @@ namespace basalt::models::qwen4a3b {
 
 Span Arena::fresh_f32(size_t n, float fill) { return f32_upload(std::vector<float>(n, fill)); }
 
+// Each helper keeps the first failure it meets: a buffer that could not be made or filled leaves the arena's failure, and the reason is kept for the open to refuse with. A buffer that
+// was made and could not be filled stays in the arena's own, so it is given back with the rest.
 Span Arena::f32_upload(const std::vector<float>& v) {
     Buffer b;
     Outcome o = dev->alloc(v.size() * 4, false, b);
@@ -22,7 +25,10 @@ Span Arena::f32_upload(const std::vector<float>& v) {
     Span s;
     s.buf = b;
     s.count = v.size();
-    if (!o.ok) s.buf = Buffer{};
+    if (!o.ok) {
+        note(o);
+        if (b.id == 0) s.buf = Buffer{};   // nothing was made: the span is empty
+    }
     owned.push_back(s);
     return s;
 }
@@ -36,6 +42,10 @@ Span Arena::i32_fresh(size_t n) {
     s.buf = b;
     s.count = n;
     s.dtype = Dtype::I32;
+    if (!o.ok) {
+        note(o);
+        if (b.id == 0) s.buf = Buffer{};
+    }
     owned.push_back(s);
     return s;
 }
@@ -49,6 +59,10 @@ Span Arena::bytes_fresh(uint64_t bytes, Dtype t, uint64_t count) {
     s.buf = b;
     s.count = count;
     s.dtype = t;
+    if (!o.ok) {
+        note(o);
+        if (b.id == 0) s.buf = Buffer{};
+    }
     owned.push_back(s);
     return s;
 }
@@ -57,9 +71,16 @@ void Arena::release() {
     if (dev != nullptr)
         for (Span& s : owned) dev->free(s.buf);
     owned.clear();
+    why.clear();   // the next open starts without this one's failure
 }
 
 Core::~Core() {
+    if (dev == nullptr) return;
+    give_back();
+}
+
+// the model's buffers: given back in the order they were made (the drafter reads the model's buffers, the hand-off the experts')
+void Core::give_back() {
     if (dev == nullptr) return;
     drafter.reset();   // it reads the model's buffers
     if (batched) (void) dev->set_batching(false);   // the device is left as it was found
@@ -77,6 +98,15 @@ Core::~Core() {
     shared.release();
     for (Buffer* b : {&glob.embed, &glob.head, &glob.mixer})
         if (b->id) dev->free(*b);
+}
+
+// the first failure of the model's own buffers: the reason the plan cannot run (empty: none)
+std::string Core::alloc_failure() const {
+    if (!shared.why.empty()) return shared.why;
+    if (!seq.mem.why.empty()) return seq.mem.why;
+    for (const std::unique_ptr<Seq>& s : more)
+        if (!s->mem.why.empty()) return s->mem.why;
+    return {};
 }
 
 bool Core::load_global(int group, Buffer& out, std::string& err) {
@@ -100,10 +130,12 @@ bool check_start(Core& m, backend::Device& device, const std::string& path, std:
     const std::string why = refusal(m.pack);
     if (!why.empty()) { err = why; return false; }
     m.g.reset(new Geo(m.profile));
-    const Geo& G = *m.g;
     const VulkanOptions& options = m.opt;
     if (options.prefill_chunk < 1 || options.prefill_chunk > kMaxPrefillChunk) { err = "prefill_chunk " + std::to_string(options.prefill_chunk) + " must be 1 to " + std::to_string(kMaxPrefillChunk) + " (the hand-off's plan holds " + std::to_string(offload::kHandoffMaxPairs) + " pairs)"; return false; }
-    if (options.max_cells < G.WIDTH || options.max_cells % 4 != 0) { err = "max_cells " + std::to_string(options.max_cells) + " must be a multiple of 4 and at least " + std::to_string(G.WIDTH); return false; }
+    if (const int least = offload::min_context_cells(m.profile); options.max_cells < least || options.max_cells % 4 != 0) {
+        err = "max_cells " + std::to_string(options.max_cells) + " must be a multiple of 4 and at least " + std::to_string(least);
+        return false;
+    }
     if (!plan_memory(m.pack, options, m.mem, err)) return false;
     const backend::Workload w = workload_of(m.pack, options);
     const backend::OpsSummary have = backend::summarize_ops(device.ops());
@@ -327,7 +359,7 @@ void Core::alloc_seq(Seq& s) {
         QsaState& q = s.qsa[(size_t) l];
         alloc_pools(*this, a, q, kvp);
         q.page_table = a.i32_fresh(s.pages.size());
-        (void) dev->upload(q.page_table.buf, 0, s.pages.data(), s.pages.size() * 4, dev->queue());
+        a.note(dev->upload(q.page_table.buf, 0, s.pages.data(), s.pages.size() * 4, dev->queue()));
         q.tail = a.fresh_f32((size_t) (G.IBLK - 1) * G.IDX);
         q.dead = a.fresh_f32((size_t) G.IDX);
         q.pooled = a.fresh_f32((size_t) (opt.max_cells / G.IBLK + 2) * G.IDX);
@@ -419,9 +451,9 @@ bool Core::select_kernels(std::string& err) {
 
 // ---------------------------------------------------------------------------------------------------------------------------------- open
 
-bool VulkanModel::open(backend::Device& device, const offload::PackProfile& profile, const std::string& path, const VulkanOptions& options_in, std::string& err) {
-    Core& m = *impl_;
-    if (m.opened) { err = "already open"; return false; }
+// the model's open: the pack is read and checked, the weights, the experts and the n-gram rows are placed, the scratch and the first conversation's state are allocated, the rewind log is
+// opened and the drafter read. Every buffer it makes is given back when it fails.
+static bool open_model(Core& m, backend::Device& device, const offload::PackProfile& profile, const std::string& path, const VulkanOptions& options_in, std::string& err) {
     m.dev = &device;
     m.shared.dev = &device;
     m.opt = options_in;
@@ -433,17 +465,35 @@ bool VulkanModel::open(backend::Device& device, const offload::PackProfile& prof
     if (!m.place_weights(Groups(*m.g), err) || !m.place_experts(err) || !m.place_ple(err)) return false;
     m.alloc_seq(m.seq);
     m.alloc_scratch();
+    if (const std::string why = m.alloc_failure(); !why.empty()) {
+        err = "the model's own buffers: " + why;   // a buffer that could not be made or filled leaves the model unusable
+        return false;
+    }
     kernels::RopeScaling scaling;
     if (!resolve_rope(path, m.profile, m.opt, scaling, err)) return false;
     std::printf("%s\n", rope_text(scaling, "from the model file's rope keys").c_str());
     m.ropet = m.shared.f32_upload(backend::build_rope_table(scaling, m.g->NROT, m.opt.max_cells + 8));
     if (!m.open_rewind(m.seq, path, scaling, err) || !m.zero_state(m.seq, err) || !m.open_more(path, scaling, err)) return false;
+    if (const std::string why = m.alloc_failure(); !why.empty()) {
+        err = "the model's own buffers: " + why;
+        return false;
+    }
     // the step's commands are submitted in batches, not one by one (a device that does not batch says so, and the step runs as it always did)
     if (m.opt.batch_commands) m.batched = device.set_batching(true).ok;
     m.opt.batch_commands = m.batched;   // what the device does, not what was asked: the start line says it
     m.batching_now = m.batched;
     if (!m.open_drafter(err)) return false;
     m.opened = true;
+    return true;
+}
+
+bool VulkanModel::open(backend::Device& device, const offload::PackProfile& profile, const std::string& path, const VulkanOptions& options_in, std::string& err) {
+    Core& m = *impl_;
+    if (m.opened) { err = "already open"; return false; }
+    if (!open_model(m, device, profile, path, options_in, err)) {
+        m.give_back();   // every buffer made until then is given back: a refused open leaves nothing on the device
+        return false;
+    }
     return true;
 }
 

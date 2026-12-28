@@ -211,6 +211,10 @@ bool WindowStep::check(std::string& err) const {
         return false;
     }
     if (m.opt.hc_act_e4m3) { err = "step_batch: the hc_act_e4m3 diagnostic is single-token"; return false; }
+    if (a.trace != nullptr && a.trace->want_ops) {
+        err = "step_batch: want_ops, the ops' outputs, are not traced in a batched step (one row a step traces them)";
+        return false;
+    }
     for (int i = 0; i < T; ++i)
         if (a.tokens[i] < 0 || a.tokens[i] >= G.V) { err = "token " + std::to_string(a.tokens[i]) + " is outside the vocabulary of " + std::to_string(G.V); return false; }
     if (s.pos + T > m.opt.max_cells) { err = "positions " + std::to_string(s.pos) + " to " + std::to_string(s.pos + T - 1) + " are past the " + std::to_string(m.opt.max_cells) + " cells of the cache"; return false; }
@@ -229,7 +233,15 @@ bool WindowStep::host_rows(std::string& err) {
         steps_v[(size_t) i * 4] = p; steps_v[(size_t) i * 4 + 1] = p + 1; steps_v[(size_t) i * 4 + 2] = (p + 1) / G.IBLK; steps_v[(size_t) i * 4 + 3] = std::min(p + 1, G.WIDTH);
     }
     if (!m.ple.embed(a.tokens, prev.data(), T, m.pack.ple_consts, emb16.data(), err)) return false;
-    if (a.trace != nullptr) { *a.trace = StepTrace{}; a.trace->ple_rows = emb16; }
+    if (a.trace != nullptr) {   // the caller's trace options are kept (the one-token step keeps them too)
+        const bool want_ops = a.trace->want_ops, hidden = a.trace->want_experts_hidden;
+        const std::string only = a.trace->only_op;
+        *a.trace = StepTrace{};
+        a.trace->want_ops = want_ops;
+        a.trace->want_experts_hidden = hidden;
+        a.trace->only_op = only;
+        a.trace->ple_rows = emb16;
+    }
     const Outcome o = upload_inputs(emb16, pos_v, steps_v);
     if (!o.ok) { err = "the embedding: " + o.why; return false; }
     return true;
