@@ -8,7 +8,7 @@
 // arithmetic and the scale widened by a 16-bit shift. One workgroup a row, a fixed tree over the invocations' f32 sums.
 // MICROBENCH VARIANTS (the default build is the plain shader; see tree64.glsl): ROWS_PER_WG=R (R rows a workgroup, each row's sums the 64-invocation workgroup's, bit for bit), TREE_SHUFFLE
 // (the tree's low levels through subgroup shuffles, same sums), NB_WIDE (NOT bit-identical: an invocation takes 16 contiguous codes a step from one 128-bit load).
-// TOK_PER_WG=T (KernelChoices::dense_tokens): one workgroup takes a row for T tokens, each code word loaded and decoded once, T accumulators, every token's sum the one-token form's bit for bit.
+// TOK_PER_WG=T (KernelChoices::dense_tokens): one workgroup takes two rows for T tokens, every sum the one-token form's bit for bit: dense_two_rows.glsl.
 layout(std430, binding = 0) readonly buffer Codes { uint codes[]; };
 layout(std430, binding = 1) readonly buffer Scales { uint scales[]; };
 #ifdef TOK_PER_WG
@@ -22,35 +22,16 @@ layout(push_constant) uniform Push { uint k, rows, codes_byte_offset, scales_off
 #include "e4m3.glsl"
 
 #ifdef TOK_PER_WG
-void main() {
-    const uint blocks = (pc.tokens + TOK_PER_WG - 1u) / TOK_PER_WG;
-    const uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    if (gid >= pc.rows * blocks) return;   // uniform over the workgroup
-    const uint row = gid / blocks, t0 = (gid - row * blocks) * TOK_PER_WG, nt = min(uint(TOK_PER_WG), pc.tokens - t0);
-    const uint words = pc.k / 4u, base = (pc.codes_byte_offset >> 2u) + row * words;
-    precise float acc[TOK_PER_WG];
-    for (uint t = 0u; t < TOK_PER_WG; ++t) acc[t] = 0.0;
-    const uint xo = pc.x_offset >> 2u, xs = pc.x_stride >> 2u;
-    for (uint i = LANE; i < words; i += kLocal) {
-        const uint word = codes[base + i];
-        const vec4 v = vec4(e4m3_value(word & 0xFFu), e4m3_value((word >> 8u) & 0xFFu), e4m3_value((word >> 16u) & 0xFFu), e4m3_value((word >> 24u) & 0xFFu));
-        for (uint t = 0u; t < TOK_PER_WG; ++t) {
-            if (t >= nt) continue;
-            const vec4 xv = x4[xo + (t0 + t) * xs + i];
-            acc[t] += v.x * xv.x;   // the four products of the word, added one after the other as the plain form does
-            acc[t] += v.y * xv.y;
-            acc[t] += v.z * xv.z;
-            acc[t] += v.w * xv.w;
-        }
-    }
-    tree_sum_tok(acc);
-    if (LANE == 0u) {
-        const uint e = pc.scales_offset + row;
-        const float scale = uintBitsToFloat(((scales[e >> 1u] >> ((e & 1u) * 16u)) & 0xFFFFu) << 16u);
-        for (uint t = 0u; t < TOK_PER_WG; ++t)
-            if (t < nt) y[pc.y_offset + (t0 + t) * pc.y_stride + row] = acc[t] * scale;
-    }
+vec4 word_values(uint word) {
+    return vec4(e4m3_value(word & 0xFFu), e4m3_value((word >> 8u) & 0xFFu), e4m3_value((word >> 16u) & 0xFFu), e4m3_value((word >> 24u) & 0xFFu));
 }
+float row_scale(uint row) {
+    const uint e = pc.scales_offset + row;
+    return uintBitsToFloat(((scales[e >> 1u] >> ((e & 1u) * 16u)) & 0xFFFFu) << 16u);
+}
+#define ROW_WORDS codes
+#define ROWS_AT pc.codes_byte_offset
+#include "dense_two_rows.glsl"
 #else
 void main() {
 #ifdef ROWS_PER_WG

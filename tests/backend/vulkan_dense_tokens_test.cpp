@@ -112,8 +112,11 @@ Result run_with(VulkanDevice& dev, const KernelChoices& c, const Plane& p, const
     return r;
 }
 
+/// The matrix rows a workgroup of the 16-tokens form takes: the int8 and the E4M3 one two (dense_two_rows.glsl).
+int rows_a_group(const Plane& p) { return p.kind == MatvecKind::Bf16 ? 1 : 2; }
+
 /// The grids of the plain form (rows x tokens workgroups) and the 16-tokens form (rows x ceil(tokens / 16)); `extra` workgroups of other dispatches are in both counts.
-void check_grids(const char* name, int rows, int tokens, uint64_t plain, uint64_t dense, uint64_t extra, bool variant = true) {
+void check_grids(const char* name, int rows, int tokens, uint64_t plain, uint64_t dense, uint64_t extra, bool variant = true, int rows_a_group = 1) {
     const int blocks = variant ? (tokens + kTokens - 1) / kTokens : tokens;
     if (g_windowed) {
         CHECK_MSG(dense <= plain && (tokens == 1 || !variant || dense < plain), "%s windowed rows=%d T=%d: %llu workgroups of the 16-tokens form against %llu of the plain form", name, rows, tokens,
@@ -122,8 +125,9 @@ void check_grids(const char* name, int rows, int tokens, uint64_t plain, uint64_
     }
     CHECK_MSG(plain == extra + grid_of((uint64_t) rows * tokens), "%s rows=%d T=%d: the plain form made %llu workgroups, rows x tokens is %llu", name, rows, tokens, (unsigned long long) plain,
               (unsigned long long) (extra + grid_of((uint64_t) rows * tokens)));
-    CHECK_MSG(dense == extra + grid_of((uint64_t) rows * blocks), "%s rows=%d T=%d: the 16-tokens form made %llu workgroups, rows x ceil(T/16) is %llu", name, rows, tokens, (unsigned long long) dense,
-              (unsigned long long) (extra + grid_of((uint64_t) rows * blocks)));
+    const uint64_t groups = (uint64_t) (variant ? (rows + rows_a_group - 1) / rows_a_group : rows) * blocks;
+    CHECK_MSG(dense == extra + grid_of(groups), "%s rows=%d T=%d: the 16-tokens form made %llu workgroups, its rows a workgroup and ceil(T/16) give %llu", name, rows, tokens, (unsigned long long) dense,
+              (unsigned long long) (extra + grid_of(groups)));
 }
 
 /// The plain form against the 16-tokens form on one plane and one token count: the bits, and the size of the grid.
@@ -133,7 +137,7 @@ void check_one(VulkanDevice& dev, const Plane& p, int tokens, const char* name, 
     dense.dense_tokens = true;
     const Result a = run_with(dev, plain, p, x, tokens, pad), b = run_with(dev, dense, p, x, tokens, pad);
     const bool vec4_form = p.kind == MatvecKind::Bf16 || pad % 4 == 0;   // an activation not on a vec4 keeps the plain i8 and E4M3 forms: the same bits, the plain grid
-    check_grids(name, p.rows, tokens, a.groups, vec4_form ? b.groups : a.groups, 0, vec4_form);
+    check_grids(name, p.rows, tokens, a.groups, vec4_form ? b.groups : a.groups, 0, vec4_form && tokens > 1, rows_a_group(p));
     CHECK_MSG(same_bits(a.y, b.y), "%s rows=%d K=%d T=%d: the 16-tokens form is not the plain form's bits", name, p.rows, p.K, tokens);
     if (tokens > 1 && !a.y.empty()) CHECK_MSG(!same_bits(std::vector<float>(a.y.begin(), a.y.begin() + p.rows), std::vector<float>(a.y.begin() + p.rows, a.y.begin() + 2 * p.rows)), "%s: two tokens gave one row", name);
 }
@@ -165,7 +169,7 @@ void mode_minrows(VulkanDevice& dev) {
             dense.dense_tokens = true;
             dense.dense_tokens_min_rows = kMin;
             const Result a = run_with(dev, plain, p, x, t, 0), b = run_with(dev, dense, p, x, t, 0);
-            check_grids("min rows", p.rows, t, a.groups, b.groups, 0, t >= kMin);
+            check_grids("min rows", p.rows, t, a.groups, b.groups, 0, t >= kMin, rows_a_group(p));
             CHECK_MSG(same_bits(a.y, b.y), "min rows %d, rows=%d K=%d T=%d: the result is not the plain form's bits", kMin, p.rows, p.K, t);
         }
         std::printf("min rows %d: the plain grid below it, the 16-tokens grid from it, the plain form's bits for T = 2, 16, 63, 64, 65, 128 (kind %d)\n", kMin, (int) pl.first);

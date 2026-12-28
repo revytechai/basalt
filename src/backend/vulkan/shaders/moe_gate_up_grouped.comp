@@ -93,8 +93,14 @@ void main() {
         return;
     }
     float g[16], u[16];
-    row_dot_group(blob + row * pc.row_bytes, abase, pc.n_in, count, g);
-    row_dot_group(blob + pc.up_off + row * pc.row_bytes, abase, pc.n_in, count, u);
+#ifndef FMT_MXFP8
+    if ((abase[0] & 3u) == 0u) row_dot_group_two(blob + row * pc.row_bytes, blob + pc.up_off + row * pc.row_bytes, abase, pc.n_in, count, g, u);
+    else
+#endif
+    {
+        row_dot_group(blob + row * pc.row_bytes, abase, pc.n_in, count, g);
+        row_dot_group(blob + pc.up_off + row * pc.row_bytes, abase, pc.n_in, count, u);
+    }
     for (uint p = 0u; p < count; ++p)
         if (LANE == 0u && g_live) o[pc.out_offset + (first + p) * pc.n_rows + row] = expert_hidden(g[p], u[p], blob);
 }
