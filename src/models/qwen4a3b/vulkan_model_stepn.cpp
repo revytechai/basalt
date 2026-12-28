@@ -230,7 +230,7 @@ bool WindowStep::host_rows(std::string& err) {
         prev[(size_t) i * 2] = p >= 2 ? s.tokens[(size_t) p - 2] : offload::kPleNullToken;
         prev[(size_t) i * 2 + 1] = p >= 1 ? s.tokens[(size_t) p - 1] : offload::kPleNullToken;
         pos_v[(size_t) i] = p;
-        steps_v[(size_t) i * 4] = p; steps_v[(size_t) i * 4 + 1] = p + 1; steps_v[(size_t) i * 4 + 2] = (p + 1) / G.IBLK; steps_v[(size_t) i * 4 + 3] = std::min(p + 1, G.WIDTH);
+        steps_v[(size_t) i * 4] = p; steps_v[(size_t) i * 4 + 1] = p + 1; steps_v[(size_t) i * 4 + 2] = (p + 1) / G.IBLK; steps_v[(size_t) i * 4 + 3] = G.selected(p + 1);
     }
     if (!m.ple.embed(a.tokens, prev.data(), T, m.pack.ple_consts, emb16.data(), err)) return false;
     if (a.trace != nullptr) {   // the caller's trace options are kept (the one-token step keeps them too)

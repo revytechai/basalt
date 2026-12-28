@@ -420,27 +420,17 @@ inline std::vector<double> gdn_half(RefModel& m, int l, const std::vector<double
     return proj_matvec(x.wout, y, N, VD);
 }
 
-// the cells the sparse layer selects, by the engine's rule (qsa_select.hpp:8-14): the blocks with the largest scores, ties to the lowest index, each block
-// counting its cells; the boundary block gives its lowest cells; ascending
+// the cells the sparse layer selects, by the engine's rule: the ITOPK / IBLK complete blocks with the largest scores, ties to the lowest index, and every cell of the unfinished block; ascending
 inline std::vector<int32_t> select_ref(const std::vector<double>& block_score, int n_kv) {
     std::vector<int32_t> ids;
-    const int width = std::min(n_kv, WIDTH);
-    if (n_kv <= width) {
-        for (int c = 0; c < n_kv; ++c) ids.push_back(c);
-        return ids;
-    }
-    const int n_blocks = (n_kv + IBLK - 1) / IBLK;
-    std::vector<int> order((size_t) n_blocks);
+    const int complete = n_kv / IBLK;
+    std::vector<int> order((size_t) complete);
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return block_score[(size_t) a] > block_score[(size_t) b]; });
-    int taken = 0;
-    for (int b : order) {
-        const int cells = std::min(IBLK, n_kv - b * IBLK);
-        const int use = std::min(cells, width - taken);
-        for (int i = 0; i < use; ++i) ids.push_back(b * IBLK + i);
-        taken += use;
-        if (taken >= width) break;
-    }
+    order.resize((size_t) std::min(complete, ITOPK / IBLK));
+    for (int b : order)
+        for (int i = 0; i < IBLK; ++i) ids.push_back(b * IBLK + i);
+    for (int c = complete * IBLK; c < n_kv; ++c) ids.push_back(c);
     std::sort(ids.begin(), ids.end());
     return ids;
 }

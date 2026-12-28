@@ -8,6 +8,7 @@
 //     takes the Seq it runs for. What a pass leaves to read afterwards (its rows' logits, a drafter's rows) is the sequence's too: Core::enter() puts it in the scratch's place.
 #pragma once
 
+#include "basalt/models/qwen4a3b/qsa_shape.hpp"
 #include "basalt/models/qwen4a3b/vulkan_model.hpp"
 
 #include "vulkan_rewind.hpp"
@@ -43,6 +44,7 @@ struct Geo {
     int ple_layer, ple_dim;
     explicit Geo(const offload::PackProfile& p);
     bool qsa(int l) const { return l % interval == interval - 1; }
+    int selected(int n_kv) const { return (int) qsa_selection_width(n_kv, ITOPK, IBLK); }   ///< the cells a query over n_kv cells attends to; WIDTH is the most it can be
 };
 
 /// groups of the bundles: 0 .. L-1 the layers, then the embedding, the head, the final mixer

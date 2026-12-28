@@ -438,7 +438,7 @@ bool DeviceRun::host_inputs(int step) {
     if (!ple.embed(&token, prev, 1, pack.ple_consts, emb16.data(), err)) { fail(err); return false; }
     tr.ple_emb.push_back(emb16);
     const int32_t one_pos = pos;
-    steps_v[0] = pos; steps_v[1] = pos + 1; steps_v[2] = (pos + 1) / IBLK; steps_v[3] = std::min(pos + 1, WIDTH);
+    steps_v[0] = pos; steps_v[1] = pos + 1; steps_v[2] = (pos + 1) / IBLK; steps_v[3] = std::min((pos + 1) / IBLK * IBLK, ITOPK) + (pos + 1) % IBLK;
     width = steps_v[3];
     o = dev.upload(ple_emb.buf, 0, emb16.data(), (size_t) N * 4, q);
     if (o.ok) o = dev.upload(tok_id.buf, 0, &token, 4, q);

@@ -25,7 +25,7 @@ Geo::Geo(const offload::PackProfile& p)
     : N((int) p.n_embd), HC((int) p.hc_streams), D((int) (p.hc_streams * p.n_embd)), LR((int) p.hc_rank), L((int) p.n_layers), interval((int) p.qsa_interval),
       S((int) p.gdn_head_dim), HK((int) p.gdn_k_heads), HV((int) p.gdn_v_heads), C((int) p.gdn_conv_channels()), VD((int) p.gdn_value_dim()),
       NH((int) p.heads), NKV((int) p.n_head_kv), HD((int) p.head_dim), NROT((int) p.n_rot), INH((int) p.idx_heads), IDX((int) p.idx_head_dim), IBLK((int) p.idx_block),
-      ITOPK((int) p.idx_top_k), WIDTH((int) (p.idx_top_k + p.idx_block - 1)), PAGE((int) p.idx_block),
+      ITOPK((int) p.idx_top_k), WIDTH((int) qsa_selection_capacity(p.idx_top_k, p.idx_block)), PAGE((int) p.idx_block),
       E((int) p.n_expert), TOP((int) p.n_expert_used), FF((int) p.ff), V((int) p.vocab), ple_layer((int) p.ple_layer), ple_dim((int) p.ple_dim) {}
 
 RewindShape rewind_shape(const Geo& g, const VulkanOptions& opt) {
