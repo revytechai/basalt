@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// sum = x + y (precise: one rounding), out = sum * inversesqrt(mean(sum^2) + eps) * w, per row, one workgroup a row. The residual add
+// fused with the norm that follows it. sum may be x.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) readonly buffer Y { float y[]; };
+layout(std430, binding = 2) readonly buffer W { float w[]; };
+layout(std430, binding = 3) buffer Sum { float s[]; };
+layout(std430, binding = 4) buffer O { float o[]; };
+layout(push_constant) uniform Push { uint n, rows, x_offset, y_offset, w_offset, s_offset, o_offset; float eps; } pc;
+#include "reduce.glsl"
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) return;   // uniform over the workgroup
+    const uint base = row * pc.n;
+    float ss = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kReduceLocal) {
+        precise float v = x[pc.x_offset + base + i] + y[pc.y_offset + base + i];
+        s[pc.s_offset + base + i] = v;
+        ss += v * v;
+    }
+    const float scale = inversesqrt(reduce_add(ss) / float(pc.n) + pc.eps);
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kReduceLocal)
+        o[pc.o_offset + base + i] = s[pc.s_offset + base + i] * scale * w[pc.w_offset + i];
+}

@@ -5,7 +5,9 @@
 #include "basalt/platform/memory.hpp"
 #include "models/qwen4exp/adapter.hpp"
 #include "models/qwen4exp/cli/options.hpp"
+#ifndef BASALT_NO_CUDA   // the engine; without it the adapter describes the pack, and another backend starts the model
 #include "models/qwen4exp/load/engine_local.hpp"
+#endif
 #include "models/qwen4exp/meta.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
@@ -25,7 +27,7 @@
 namespace basalt::models::qwen4exp {
 namespace {
 
-constexpr const char* kPrefix = "qwen4exp.";
+[[maybe_unused]] constexpr const char* kPrefix = "qwen4exp.";   // upstream's, no user left
 
 class Adapter final : public model::ModelAdapter {
 public:
@@ -35,6 +37,7 @@ public:
 
     model::ModelDesc describe(const GgufFile& g) const override { return describe_meta(g); }
 
+#ifndef BASALT_NO_CUDA
     std::optional<int> run(program::CommonOptions& o, std::vector<program::GpuCard>& cards) const override {
         if (o.gpus.mode == program::GpuMode::Tensor && o.batch > 1 && o.gpus.cards.size() == 2 &&
             !o.gpus.cards[0].tensor_keep) {
@@ -70,10 +73,13 @@ public:
         }
         return run_engine(static_cast<Options&>(o), cards);
     }
+#endif
 
     model::KvFormats kv_formats() const override { return qwen4exp::kv_formats(); }
 
+#ifndef BASALT_NO_CUDA
     void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& out) const override { qwen4exp::plan_memory(ask, out); }
+#endif
 
     int max_slots() const override { return kernels::kMaxBatchSlots; }   // a round of more slots runs several batch windows
     // The slots are state slots while the K/V backs from the elastic KV (the expert cache's tail gives way to cells as a
@@ -96,6 +102,11 @@ public:
         const std::string& drafter = static_cast<const Options&>(o).drafter;
         return o.gpu_mode.find_first_not_of(" \t") == std::string::npos && drafter != "mtp" && drafter != "dmtp";
     }
+    int64_t prompt_checkpoint_rows(const program::CommonOptions& o) const override { return static_cast<const Options&>(o).prompt_cache_every; }
+    int64_t prompt_chunk_rows(const program::CommonOptions& o) const override {
+        const Options& q = static_cast<const Options&>(o);
+        return !q.prefill_given ? 0 : q.prefill_auto ? model::kPromptChunkAuto : q.prefill_chunk;
+    }
     // the prompt path's Gemm handles (prefill/gemm.cu) and the image encoder's set their workspace after their stream
     bool blas_own_workspaces() const override { return true; }
 #ifdef BASALT_QWEN4EXP_HAS_KERNEL_STACK
@@ -104,7 +115,11 @@ public:
 
     // peer: the main card, kDmMaxX peers with their own rings and one more; split: one stage per card (SplitDrive);
     // tensor: two cards, each with half of every layer (experts split along their ff rows)
+#ifndef BASALT_NO_CUDA
     program::GpuModes gpu_modes() const override { return {kernels::kDmMaxX + 2, engine_local::SplitDrive::kMax, 2, true}; }
+#else
+    program::GpuModes gpu_modes() const override { return {}; }   // the modes are the engine's
+#endif
 
     // pinned tiers; without --resident-experts a pack larger than free RAM is refused
     const char* quality_flags() const override { return "--spec 5 --adapt-swaps 0 --peer-adapt-swaps 0 --resident-experts"; }
@@ -132,6 +147,9 @@ public:
                     int& code) const override {
         return qwen4exp::apply_flag(row, value, args, static_cast<Options&>(o), code);
     }
+#ifdef BASALT_NO_CUDA
+    int planned_spec(const program::CommonOptions&) const override { return 0; }   // the drafters are the engine's
+#else
     // The verifier includes the extra rows for prompt lookup. A pack's drafter defaults to 8.
     int planned_spec(const program::CommonOptions& o) const override {
         if (o.spec_given) return o.spec >= 2 ? cli::lookup_window(o).value_or(o.spec) : 0;
@@ -142,6 +160,7 @@ public:
         core::model_sources(file, srcs);
         return !srcs.dflash2.empty() || (!srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty()) ? 8 : 0;
     }
+#endif
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         return qwen4exp::finish_flags(static_cast<Options&>(o));
     }

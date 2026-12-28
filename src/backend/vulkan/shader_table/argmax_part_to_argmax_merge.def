@@ -1,0 +1,2 @@
+BASALT_SHADER(ArgmaxPart, argmax_part, 2, 3, false)
+BASALT_SHADER(ArgmaxMerge, argmax_merge, 2, 2, false)

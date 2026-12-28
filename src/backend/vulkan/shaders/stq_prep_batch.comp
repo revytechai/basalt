@@ -1,0 +1,74 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// stq_prep.comp across the pairs of a layer: for each pair, one block of 128 values of its row, q = H (suh * x) quantised to signed 15 bits and d = amax / 16384, the arithmetic of
+// stq_prep.comp to the bit (a (block, pair) is its own workgroup, so it never depended on the other rows). The pair's input signs `suh` are read from ITS expert's blob in the bank
+// (stq_batch.glsl); the dispatch of bank `pc.bank` does the pairs in that bank.
+//   mode 0: the gate's and the up's prep of the row `src` of x (groups table): workgroup row y = which * C + p, which = 0 the gate, 1 the up; the results go to [which][p].
+//   mode 1: the down's prep of the hidden row p of x (laid out [pair][F]); y = p.
+layout(std430, binding = 0) readonly buffer Blobs { uint blob_words[]; };
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) readonly buffer Types { int types[]; };
+layout(std430, binding = 3) readonly buffer Table { int table[]; };
+layout(std430, binding = 4) readonly buffer Groups { int groups[]; };
+layout(std430, binding = 5) readonly buffer X { float x[]; };
+layout(std430, binding = 6) buffer Qi { int qi[]; };
+layout(std430, binding = 7) buffer D { float dscale[]; };
+layout(push_constant) uniform Push {
+    uint H, F, C, blob_base, bank, bank_bytes, n_banks, ids_offset, types_offset, groups_offset, n_groups;
+    uint mode, n_in, act_rows, x_offset, qi_offset, d_offset, v_offset, out_offset, out_rows;
+    float had_scale;
+} pc;
+#include "tree64.glsl"
+#include "exact_div.glsl"
+#include "stq_batch.glsl"
+
+const uint kBlock = 128u;
+const float kMinAmax = 7.8886090522101181e-31;         // 2^-100 = 0x0D800000, a literal: old glslang refuses a call here
+const float kCodeMax = 16384.0;                        // |q| <= 2^14
+shared float g_h[kBlock];
+
+void main() {
+    const uint block = gl_WorkGroupID.x, lid = gl_LocalInvocationID.x, y = gl_WorkGroupID.y;   // uniform over the workgroup
+    const uint which = pc.mode == 0u ? y / pc.C : 0u, p = pc.mode == 0u ? y % pc.C : y;
+    uint blob, type;
+    if (!stq_locate(p, blob, type)) return;
+    const uint vb = 3u * stq_matrix_bytes(type);   // the vectors start after the three trellises
+    uint xbase, sbase, qbase, dbase;
+    const uint blocks = pc.n_in / kBlock;
+    if (pc.mode == 0u) {
+        const uint src = uint(groups[pc.groups_offset + 2u * pc.n_groups + 2u * p]);
+        if (src >= pc.act_rows) return;
+        xbase = pc.x_offset + src * pc.n_in + block * kBlock;
+        sbase = ((blob + vb + which * 2u * (pc.H + pc.F)) >> 1u) + block * kBlock;   // suh_g, then suh_u 2 (H + F) bytes on
+        qbase = pc.qi_offset + (which * pc.C + p) * pc.n_in + block * kBlock;
+        dbase = pc.d_offset + (which * pc.C + p) * blocks + block;
+    } else {
+        xbase = pc.x_offset + p * pc.n_in + block * kBlock;
+        sbase = ((blob + vb + 4u * (pc.H + pc.F)) >> 1u) + block * kBlock;   // suh_d
+        qbase = pc.qi_offset + p * pc.n_in + block * kBlock;
+        dbase = pc.d_offset + p * blocks + block;
+    }
+    for (uint i = lid; i < kBlock; i += kLocal) {
+        precise float v = x[xbase + i] * stq_f16_at(sbase + i);
+        g_h[i] = v;
+    }
+    barrier();
+    for (uint len = 1u; len < kBlock; len <<= 1u) {
+        const uint j = (lid / len) * 2u * len + (lid % len);
+        precise float a = g_h[j] + g_h[j + len];
+        precise float c = g_h[j] - g_h[j + len];
+        g_h[j] = a;
+        g_h[j + len] = c;
+        barrier();
+    }
+    precise float v0 = g_h[lid] * pc.had_scale;
+    precise float v1 = g_h[lid + kLocal] * pc.had_scale;
+    const float amax = tree_max(max(abs(v0), abs(v1)));
+    const bool live = amax >= kMinAmax;
+    precise float inv = live ? div_rne(kCodeMax, amax) : 0.0;
+    precise float s0 = v0 * inv;
+    precise float s1 = v1 * inv;
+    qi[qbase + lid] = int(roundEven(s0));
+    qi[qbase + lid + kLocal] = int(roundEven(s1));
+    if (lid == 0u) dscale[dbase] = live ? div_rne(amax, kCodeMax) : 0.0;
+}

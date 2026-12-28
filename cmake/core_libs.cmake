@@ -15,25 +15,8 @@ endif()
 # ---- platform (host OS boundary) ------------------------------------
 # Defined in cmake/platform.cmake, included above with `warnings`.
 
-# ---- trace (profiler ranges) ------------------------------------------
-# The one file with the NVTX headers, which compile the whole library into every file that includes them.
-add_library(trace STATIC src/core/trace.cpp)
-target_include_directories(trace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(trace PUBLIC warnings ${CMAKE_DL_LIBS})
-if(BASALT_NVTX AND BASALT_NVTX_INCLUDE_DIR)
-  target_compile_definitions(trace PRIVATE BASALT_NVTX=1)
-  target_include_directories(trace SYSTEM PRIVATE ${BASALT_NVTX_INCLUDE_DIR})
-  if(WIN32)   # the NVTX headers include <windows.h>
-    target_compile_definitions(trace PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  endif()
-endif()
-
-# ---- core_host (the parts of core that need no GPU runtime) -----------
-add_library(core_host STATIC src/core/conversation_buffer.cpp src/core/conversation_cache.cpp src/core/conversation_memory.cpp
-                             src/core/conversation_pool.cpp src/core/conversation_prefault.cpp src/core/diag.cpp
-                             src/core/kv_floor.cpp src/core/load_progress.cpp src/core/protocol.cpp src/core/tier_policy.cpp)
-target_include_directories(core_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(core_host PUBLIC platform warnings)
+# ---- trace, core_host -------------------------------------------------
+# Defined in cmake/host_parts.cmake, for the build without CUDA too.
 
 # ---- core (GPU runtime) ---------------------------------------------
 add_library(core STATIC src/core/device.cu src/core/pinned.cu src/core/region_copy.cu src/core/card_link_probe.cu src/core/ram_load.cpp src/core/shared_ram.cpp src/core/ram_table.cpp src/core/vmm.cpp src/core/kv_reservoir.cpp src/core/elastic_array.cpp src/core/pooled_kv.cpp src/core/file_reads.cpp src/core/graph.cpp src/core/weights.cpp src/core/loader.cpp
@@ -264,7 +247,7 @@ endif()
 # library is the honest shape of the dependency graph: core knows about devices and weights, kernels know
 # about arithmetic, and this one knows the ORDER the arithmetic happens in.
 # ---- tiers: the storage and transfer tier shared by the models (VRAM slots, RAM and file source, peer card) ----
-add_library(tiers STATIC src/core/expert_source.cpp src/core/expert_source_complement.cpp src/core/expert_source_homes.cpp src/core/arena_expert_source.cpp src/core/expert_cache.cpp src/core/peer_experts.cpp src/core/peer_experts_run.cpp src/core/conversation_store.cpp src/core/conversation_store_format.cpp src/core/conversation_store_load.cpp src/core/conversation_store_write.cpp)
+add_library(tiers STATIC src/core/expert_source.cpp src/core/expert_source_complement.cpp src/core/expert_source_homes.cpp src/core/arena_expert_source.cpp src/core/expert_cache.cpp src/core/profile_save_path.cpp src/core/peer_experts.cpp src/core/peer_experts_run.cpp src/core/conversation_store.cpp src/core/conversation_store_format.cpp src/core/conversation_store_load.cpp src/core/conversation_store_write.cpp)
 target_include_directories(tiers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(tiers PUBLIC core kernels kernels_cpu ${_gpu_runtime_target})
 # the routed-expert tier: slots, per-layer LRU, RAM tier with CPU compute, file reads, second cards

@@ -114,6 +114,66 @@ Finding check_video(const std::string& version, const std::string& path, const s
             true, "video"};
 }
 
+namespace {
+
+const std::string kCuda = "cuda";
+const std::string kBackendFinding = "backend";
+
+bool cuda_problem(const Finding& f) { return f.problem && (f.id == "driver" || f.id == "gpu" || f.id == "cublas"); }
+
+bool forced(const std::string& want) { return !want.empty() && want != "auto"; }
+
+}  // namespace
+
+std::string backend_asked(const std::vector<std::string>& args) {
+    const std::string flag = "--backend";
+    std::string want;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == flag && i + 1 < args.size()) want = args[++i];
+        else if (args[i].rfind(flag + "=", 0) == 0) want = args[i].substr(flag.size() + 1);
+    }
+    return want;
+}
+
+std::string device_asked(const std::vector<std::string>& args) {
+    const std::string flag = "--device";
+    std::string chosen;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == flag && i + 1 < args.size()) chosen = args[++i];
+        else if (args[i].rfind(flag + "=", 0) == 0) chosen = args[i].substr(flag.size() + 1);
+    }
+    return chosen;
+}
+
+bool needs_other_backends(const std::vector<Finding>& findings, const std::string& want) {
+    if (want == kCuda) return false;
+    bool judged = false, problem = false;
+    for (const Finding& f : findings) {
+        judged = judged || f.id == kBackendFinding;   // a build without CUDA asks its backends itself
+        problem = problem || cuda_problem(f);
+    }
+    return !judged && (forced(want) || problem);
+}
+
+Finding running_backend(const BackendState& b, const std::string& note) {
+    return {false, "backend " + b.name + ": " + b.device + note + (b.cpu ? "; this is the CPU, not a graphics card: very slow" : ""), b.cpu, kBackendFinding};
+}
+
+void judge_backends(std::vector<Finding>& findings, const std::string& want, const std::vector<BackendState>& others) {
+    if (!needs_other_backends(findings, want)) return;
+    const BackendState* runs = nullptr;
+    for (const BackendState& b : others)
+        if (b.usable && (runs == nullptr || (runs->cpu && !b.cpu))) runs = &b;
+    if (runs != nullptr || forced(want))
+        for (Finding& f : findings)
+            if (cuda_problem(f)) f = {false, "CUDA cannot be used: " + f.text, true, f.id};
+    if (runs != nullptr) {
+        findings.push_back(running_backend(*runs, forced(want) ? "" : "; the model runs on it, since CUDA cannot be used"));
+        return;
+    }
+    for (const BackendState& b : others) findings.push_back({true, "backend " + b.name + ": " + b.why, false, kBackendFinding});
+}
+
 std::string machine_json(const MachineReport& r) {
     std::string out = "{\"driver\":";
     if (!r.queried) out += "null";

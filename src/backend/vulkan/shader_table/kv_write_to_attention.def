@@ -1,0 +1,2 @@
+BASALT_SHADER(KvWrite, kv_write, 3, 6, false)
+BASALT_SHADER(Attention, attention, 5, 11, false)

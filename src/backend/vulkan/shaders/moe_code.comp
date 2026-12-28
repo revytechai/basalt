@@ -1,0 +1,51 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The activations of the coded experts: f32 rows -> their Q8_0 codes as fp16 and their block scales as f32, in the order of the routing plan, so that the rows of a group lie one after the other, as a
+// matrix load needs them. It takes the place of quantize_q8_0_values.comp before gate and up, and again before down: the same scale and the same codes (q8_quant.glsl), only not multiplied out, so
+// code x scale is that shader's output bit for bit. A row that is already rounded gives the same codes and scale again (its largest value is 127 x d exactly): the host's rounded rows go through it too.
+//   by_plan 1 (gate and up): the row at sorted place p is x row groups[src + 2 p] of the plan; a row at or past act_rows gets the scale NaN, so its pair's outputs are NaN, as the grouped shaders'
+//   by_plan 0 (down): place p is x row p, the hidden rows in the plan's order
+// A block that holds an infinity or a NaN gets the scale NaN: whatever is computed from it is NaN.
+// codes: [place][n] two to a word; scales: [place][n / 32]. Both start at the start of their buffers (the op's own scratch).
+// As quantize_q8_0_lanes.comp a workgroup of 256 takes 8 blocks, a lane a value; the grid may be folded into y.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) writeonly buffer Codes { uint codes[]; };
+layout(std430, binding = 2) writeonly buffer Scales { float scales[]; };
+layout(std430, binding = 3) readonly buffer Groups { int groups[]; };
+layout(push_constant) uniform Push { uint blocks, x_offset, n, rule, by_plan, src, act_rows; } pc;
+#include "q8_quant.glsl"
+
+shared float s_v[256];   // the magnitudes and their tree, then the codes
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x, lane = tid & 31u, first = tid & ~31u;
+    const uint blk = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 8u + (tid >> 5u), per_row = pc.n / 32u;
+    const bool live = blk < pc.blocks;
+    float v = 0.0;
+    bool bad_row = false;
+    if (live) {
+        const uint place = blk / per_row, row = pc.by_plan != 0u ? uint(groups[pc.src + 2u * place]) : place;
+        bad_row = pc.by_plan != 0u && row >= pc.act_rows;
+        if (!bad_row) v = x[pc.x_offset + row * pc.n + (blk % per_row) * 32u + lane];
+    }
+    const bool finite = (floatBitsToUint(v) & 0x7F800000u) != 0x7F800000u;   // by the bits: a driver may assume that isnan never holds, and max() may drop a NaN
+    s_v[tid] = finite ? abs(v) : uintBitsToFloat(0x7F800000u);
+    barrier();
+    for (uint s = 16u; s > 0u; s >>= 1u) {
+        if (lane < s) s_v[tid] = max(s_v[tid], s_v[tid + s]);
+        barrier();
+    }
+    const float amax = s_v[first];
+    const bool bad = bad_row || floatBitsToUint(amax) == 0x7F800000u;   // a block with an infinity or a NaN in it: NaN, never a finite result made from it
+    barrier();
+    precise float d = div_rne(amax, 127.0);
+    float id;
+    if (pc.rule == 1u) id = amax != 0.0 ? div_rne(127.0, amax) : 0.0;
+    else id = d != 0.0 ? div_rne(1.0, d) : 0.0;
+    s_v[tid] = bad ? 0.0 : float(clamp(q8_code(v, id), -127, 127));   // no finite block needs the clamp: its largest value codes to 127
+    barrier();
+    if (!live) return;
+    if ((lane & 1u) == 0u) codes[blk * 16u + lane / 2u] = packHalf2x16(vec2(s_v[tid], s_v[tid + 1u]));
+    if (lane == 0u) scales[blk] = bad ? uintBitsToFloat(0x7FC00000u) : f16_bits_to_f32(f32_to_f16_bits(d));
+}

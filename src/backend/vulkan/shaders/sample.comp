@@ -1,0 +1,362 @@
+#version 450
+// The sampler chain for one row of logits per workgroup, in the engine's order: penalties, top_k, top_a, tfs, typical, top_p, min_p, the
+// temperature stage (dynamic temperature, smoothing), xtc, the pick. It does what src/backend/sampler_reference.cpp does, float
+// operation for float operation, so a seed names the same token on both, as far as the driver's exp and log agree with the host's. Single precision throughout: the sums are in list order.
+//  1. penalties: each token seen in the last `window` of the history: the repeat penalty (a logit above 0 divided, below 0 multiplied),
+//     then count * frequency + presence subtracted. Temperature <= 0 is greedy: the largest, the lowest index among equals.
+//  2. top_k 1..64 (the narrow path): k rounds of a workgroup argmax over the row, ties to the lowest index, each winner struck out; the list
+//     is then handled by one invocation (top_a, tfs, typical, top_p, min_p, temperature, xtc, pick) on shared arrays of 64.
+//     top_k 0 or above 64 (the wide path): a stable LSD radix sort of the row's keys (value descending, index ascending), 4 bits a pass,
+//     then top_p, min_p, temperature and the pick by one invocation over the sorted list, recomputing each exp (no array of the row).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Logits { float logits[]; };
+layout(std430, binding = 1) readonly buffer History { int history[]; };
+layout(std430, binding = 2) buffer Out { int result[]; };
+layout(std430, binding = 3) buffer Work { uint work[]; };
+layout(push_constant) uniform Push {
+    uint n_vocab, rows, window, history_offset, logits_offset, out_offset, work_stride, top_k, min_keep, wide;
+    float repeat_penalty, freq_penalty, present_penalty, top_p, min_p, temperature;
+    uint seed_lo, seed_hi, counter_lo, counter_hi;
+    float top_a, tfs_z, typical_p, xtc_prob, xtc_thresh, dyna_low, dyna_high, dyna_exp, smooth_factor, smooth_curve;
+} pc;
+
+const uint kNone = 0xFFFFFFFFu;
+const uint kMaxList = 64u;
+const uint kStruckOut = 0xFFFFFFFFu;   // a NaN's bits: no logit that counts has them
+const float kFarScore = 1e30;   // the typical stage's score of a token whose probability is 0 in f32: behind every other
+const uint kNoNumberKey = 0xFFFFFFFFu;   // sort_key of a NaN
+const uint kPurposePick = 0u, kPurposeXtc = 3u;
+shared float g_val[256];
+shared uint g_idx[256];
+shared float g_x[kMaxList];     // the list: logits, best first
+shared uint g_id[kMaxList];     // and their token ids
+shared float g_s[kMaxList];     // scratch: the list's probabilities
+shared uint g_hist[256 * 16];   // radix: each invocation's counts of the 16 digits, then their offsets
+shared uint g_digit_total[16];
+shared uint g_digit_base[16];
+
+bool better(float va, uint ia, float vb, uint ib) { return ib == kNone || (ia != kNone && (va > vb || (va == vb && ia < ib))); }
+
+void tree_best() {
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        const uint tid = gl_LocalInvocationID.x;
+        if (tid < s && better(g_val[tid + s], g_idx[tid + s], g_val[tid], g_idx[tid])) { g_val[tid] = g_val[tid + s]; g_idx[tid] = g_idx[tid + s]; }
+        barrier();
+    }
+}
+
+float philox_uniform(uvec2 seed, uvec2 counter, uint purpose) {
+    uint c0 = counter.x, c1 = counter.y, c2 = seed.x, c3 = seed.y;
+    for (uint i = 0u; i < 10u; ++i) {
+        uint hi0, lo0, hi1, lo1;
+        umulExtended(0x9E3779B9u, c0, hi0, lo0);
+        umulExtended(0xBB67AE85u, c2, hi1, lo1);
+        const uint n0 = hi1 ^ c1 ^ i, n1 = lo1, n2 = hi0 ^ c3 ^ purpose, n3 = lo0;
+        c0 = n0; c1 = n1; c2 = n2; c3 = n3;
+    }
+    return float(c0 >> 8u) * (1.0 / 16777216.0);
+}
+
+uvec2 draw_counter(uint row) {   // counter + row, as a 64-bit add
+    uint carry;
+    const uint lo = uaddCarry(pc.counter_lo, row, carry);
+    return uvec2(lo, pc.counter_hi + carry);
+}
+
+// ---- the narrow list, on shared arrays, one invocation ----
+
+void list_softmax(uint n) {
+    float sum = 0.0;
+    for (uint i = 0u; i < n; ++i) { g_s[i] = exp(g_x[i] - g_x[0]); sum += g_s[i]; }
+    for (uint i = 0u; i < n; ++i) g_s[i] = g_s[i] / sum;
+}
+
+// a probability's share of an entropy; one that is 0 in f32 has none (0 * log(0) is not a number)
+float entropy_term(float s) { return s > 0.0 ? -s * log(s) : 0.0; }
+
+uint narrow_tail(uint k, uint row) {
+    uint n_keep = k;
+    if (pc.top_a > 0.0 && n_keep > 1u) {
+        list_softmax(n_keep);
+        const float thresh = pc.top_a * g_s[0] * g_s[0];
+        for (uint i = pc.min_keep; i < n_keep; ++i)
+            if (g_s[i] < thresh) { n_keep = max(i, 1u); break; }   // one token at least, with min_keep 0 too
+    }
+    if (pc.tfs_z > 0.0 && pc.tfs_z < 1.0 && n_keep > 2u) {
+        list_softmax(n_keep);
+        float dsum = 0.0;
+        for (uint i = 0u; i + 2u < n_keep; ++i) dsum += abs((g_s[i] - g_s[i + 1u]) - (g_s[i + 1u] - g_s[i + 2u]));
+        if (dsum > 1e-6) {
+            float cum = 0.0;
+            for (uint i = 0u; i + 2u < n_keep; ++i) {
+                cum += abs((g_s[i] - g_s[i + 1u]) - (g_s[i + 1u] - g_s[i + 2u])) / dsum;
+                if (cum > pc.tfs_z && i >= pc.min_keep) { n_keep = max(i, 1u); break; }
+            }
+        }
+    }
+    if (pc.typical_p > 0.0 && pc.typical_p < 1.0 && n_keep > 1u) {
+        list_softmax(n_keep);
+        float entropy = 0.0;
+        for (uint i = 0u; i < n_keep; ++i) entropy += entropy_term(g_s[i]);
+        float score[kMaxList];
+        uint order[kMaxList];
+        for (uint i = 0u; i < n_keep; ++i) { score[i] = g_s[i] > 0.0 ? abs(-log(g_s[i]) - entropy) : kFarScore; order[i] = i; }
+        for (uint i = 1u; i < n_keep; ++i) {   // insertion sort by score, ascending, stable
+            const float sc = score[i];
+            const uint d = order[i];
+            int j = int(i) - 1;
+            while (j >= 0 && score[j] > sc) { score[j + 1] = score[j]; order[j + 1] = order[j]; --j; }
+            score[j + 1] = sc;
+            order[j + 1] = d;
+        }
+        float cum = 0.0;
+        uint last = n_keep;
+        for (uint i = 0u; i < n_keep; ++i) {
+            cum += g_s[order[i]];
+            if (cum > pc.typical_p && (pc.min_keep == 0u || i + 1u >= pc.min_keep)) { last = i + 1u; break; }
+        }
+        bool kept[kMaxList];
+        for (uint i = 0u; i < n_keep; ++i) kept[i] = false;
+        for (uint i = 0u; i < last; ++i) kept[order[i]] = true;
+        uint j = 0u;   // the kept tokens, in their list order, to the front
+        for (uint i = 0u; i < n_keep; ++i)
+            if (kept[i]) { g_x[j] = g_x[i]; g_id[j] = g_id[i]; ++j; }
+        n_keep = j;
+    }
+    if (pc.top_p < 1.0) {
+        list_softmax(n_keep);
+        uint cut = k;
+        float cum = 0.0;
+        for (uint i = 0u; i < n_keep; ++i) {
+            cum += g_s[i];
+            if (cum >= pc.top_p) { cut = i + 1u; break; }
+        }
+        if (cut < pc.min_keep) cut = pc.min_keep < k ? pc.min_keep : k;
+        n_keep = min(cut, n_keep);
+    }
+    if (pc.min_p > 0.0) {
+        const float thresh = g_x[0] + log(min(pc.min_p, 1.0));
+        for (uint i = 0u; i < n_keep; ++i)
+            if (g_x[i] < thresh) { n_keep = i; break; }
+        if (n_keep == 0u) n_keep = 1u;
+    }
+    if (n_keep > 1u) {   // the temperature stage
+        float scale = pc.temperature > 0.0 ? 1.0 / pc.temperature : 0.0;
+        if (pc.dyna_low != pc.dyna_high) {
+            list_softmax(n_keep);
+            float entropy = 0.0;
+            for (uint i = 0u; i < n_keep; ++i) entropy += entropy_term(g_s[i]);
+            const float normalized = entropy / log(float(n_keep));
+            const float dyn = pc.dyna_low + (pc.dyna_high - pc.dyna_low) * pow(normalized, pc.dyna_exp);
+            scale = 1.0 / max(dyn, 1e-6);
+        }
+        if (scale != 1.0)
+            for (uint i = 0u; i < n_keep; ++i) g_x[i] *= scale;
+        if (pc.smooth_factor > 0.0) {
+            const float h = g_x[0];
+            const float kq = (3.0 - pc.smooth_curve) * 0.5, sq = (pc.smooth_curve - 1.0) * 0.5;
+            for (uint i = 0u; i < n_keep; ++i) {
+                const float d = g_x[i] - h;
+                g_x[i] = -(kq * pc.smooth_factor * d * d) + (sq * pc.smooth_factor * d * d * d) + h;
+            }
+        }
+    }
+    if (pc.xtc_prob > 0.0 && pc.xtc_thresh <= 0.5 && n_keep >= 2u) {
+        const float u = philox_uniform(uvec2(pc.seed_lo, pc.seed_hi), draw_counter(row), kPurposeXtc);
+        if (u <= pc.xtc_prob) {
+            list_softmax(n_keep);
+            uint pos_last = 0u;
+            for (uint i = 0u; i < n_keep; ++i) {
+                if (g_s[i] >= pc.xtc_thresh) pos_last = i;
+                else break;
+            }
+            if (n_keep - pos_last >= pc.min_keep && pos_last > 0u) {
+                for (uint i = 0u; i < n_keep - pos_last; ++i) { g_x[i] = g_x[i + pos_last]; g_id[i] = g_id[i + pos_last]; }
+                n_keep -= pos_last;
+            }
+        }
+    }
+    float mx = g_x[0];
+    for (uint i = 1u; i < n_keep; ++i) mx = max(mx, g_x[i]);
+    float sum = 0.0;
+    for (uint i = 0u; i < n_keep; ++i) { g_s[i] = exp(g_x[i] - mx); sum += g_s[i]; }
+    const float u = philox_uniform(uvec2(pc.seed_lo, pc.seed_hi), draw_counter(row), kPurposePick);
+    float cum = 0.0;
+    for (uint i = 0u; i < n_keep; ++i) {
+        cum += g_s[i] / sum;
+        if (u < cum) return g_id[i];
+    }
+    return g_id[n_keep - 1u];
+}
+
+// ---- the wide path: the sort, then the stages over the sorted list ----
+
+uint sort_key(float v) {   // an unsigned key that ascends as the value descends; equal values equal keys; NaN last
+    if (isnan(v)) return kNoNumberKey;
+    uint f = floatBitsToUint(v);
+    if (v == 0.0) f = 0u;   // -0 and +0 are equal
+    const uint t = (f >> 31u) != 0u ? ~f : (f | 0x80000000u);
+    return ~t;
+}
+float key_value(uint key) {
+    const uint t = ~key;
+    return uintBitsToFloat((t >> 31u) != 0u ? (t & 0x7FFFFFFFu) : ~t);
+}
+
+// the four arrays of a row: keys and ids, twice (A, then B), each n_vocab long; eight passes of 4 bits, so the sorted row ends in A
+void radix_sort(uint at, uint n) {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint chunk = (n + 255u) / 256u;
+    const uint begin = min(tid * chunk, n), end = min(begin + chunk, n);
+    for (uint pass = 0u; pass < 8u; ++pass) {
+        const uint src = (pass & 1u) == 0u ? at : at + 2u * n, dst = (pass & 1u) == 0u ? at + 2u * n : at;
+        const uint shift = 4u * pass;
+        for (uint d = 0u; d < 16u; ++d) g_hist[tid * 16u + d] = 0u;
+        for (uint i = begin; i < end; ++i) g_hist[tid * 16u + ((work[src + i] >> shift) & 15u)] += 1u;
+        barrier();
+        if (tid < 16u) {   // the offsets of each invocation within its digit, in invocation order: the stable part
+            uint running = 0u;
+            for (uint t = 0u; t < 256u; ++t) {
+                const uint c = g_hist[t * 16u + tid];
+                g_hist[t * 16u + tid] = running;
+                running += c;
+            }
+            g_digit_total[tid] = running;
+        }
+        barrier();
+        if (tid == 0u) {
+            uint acc = 0u;
+            for (uint d = 0u; d < 16u; ++d) { g_digit_base[d] = acc; acc += g_digit_total[d]; }
+        }
+        barrier();
+        uint pos[16];
+        for (uint d = 0u; d < 16u; ++d) pos[d] = g_digit_base[d] + g_hist[tid * 16u + d];
+        for (uint i = begin; i < end; ++i) {
+            const uint key = work[src + i];
+            const uint d = (key >> shift) & 15u;
+            work[dst + pos[d]] = key;
+            work[dst + n + pos[d]] = work[src + n + i];
+            pos[d] += 1u;
+        }
+        barrier();
+    }
+}
+
+uint wide_tail(uint at, uint n, uint row) {
+    uint k = pc.top_k >= 1u ? min(pc.top_k, n) : n;
+    while (k > 0u && work[at + k - 1u] == kNoNumberKey) --k;   // the row's NaNs are sorted to its end and are never drawn
+    if (k == 0u) return 0u;
+    const float x0 = key_value(work[at]);
+    // the list's softmax at temperature 1: its sum, in list order
+    float total = 0.0;
+    for (uint i = 0u; i < k; ++i) total += exp(key_value(work[at + i]) - x0);
+    uint n_keep = k;
+    if (pc.top_p < 1.0) {
+        uint cut = k;
+        float cum = 0.0;
+        for (uint i = 0u; i < n_keep; ++i) {
+            cum += exp(key_value(work[at + i]) - x0) / total;
+            if (cum >= pc.top_p) { cut = i + 1u; break; }
+        }
+        if (cut < pc.min_keep) cut = pc.min_keep < k ? pc.min_keep : k;
+        n_keep = min(cut, n_keep);
+    }
+    if (pc.min_p > 0.0) {
+        const float thresh = x0 + log(min(pc.min_p, 1.0));
+        for (uint i = 0u; i < n_keep; ++i)
+            if (key_value(work[at + i]) < thresh) { n_keep = i; break; }
+        if (n_keep == 0u) n_keep = 1u;
+    }
+    float scale = 1.0;
+    if (n_keep > 1u) {
+        scale = pc.temperature > 0.0 ? 1.0 / pc.temperature : 0.0;
+        if (scale == 1.0) scale = 1.0;
+    }
+    const bool scaled = n_keep > 1u && scale != 1.0;
+    float mx = key_value(work[at]);
+    if (scaled) mx = mx * scale;
+    for (uint i = 1u; i < n_keep; ++i) {
+        float v = key_value(work[at + i]);
+        if (scaled) v *= scale;
+        mx = max(mx, v);
+    }
+    float sum = 0.0;
+    for (uint i = 0u; i < n_keep; ++i) {
+        float v = key_value(work[at + i]);
+        if (scaled) v *= scale;
+        sum += exp(v - mx);
+    }
+    const float u = philox_uniform(uvec2(pc.seed_lo, pc.seed_hi), draw_counter(row), kPurposePick);
+    float cum = 0.0;
+    for (uint i = 0u; i < n_keep; ++i) {
+        float v = key_value(work[at + i]);
+        if (scaled) v *= scale;
+        cum += exp(v - mx) / sum;
+        if (u < cum) return work[at + n + i];
+    }
+    return work[at + n + n_keep - 1u];
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) return;   // uniform over the workgroup
+    const uint tid = gl_LocalInvocationID.x;
+    const uint in_at = pc.logits_offset + row * pc.n_vocab, work_at = row * pc.work_stride;
+    const bool wide = pc.wide != 0u;
+    // 1. penalties into the working copy (the keys of the sort on the wide path), and the greedy candidate on the way
+    float best = 0.0;
+    uint best_i = kNone;
+    for (uint v = tid; v < pc.n_vocab; v += 256u) {
+        float l = logits[in_at + v];
+        if (pc.window > 0u) {
+            uint count = 0u;
+            for (uint j = 0u; j < pc.window; ++j) count += history[pc.history_offset + j] == int(v) ? 1u : 0u;
+            if (count > 0u) {
+                if (pc.repeat_penalty != 1.0) l = l > 0.0 ? l / pc.repeat_penalty : l * pc.repeat_penalty;
+                precise float pen = float(count) * pc.freq_penalty;
+                pen = pen + pc.present_penalty;
+                l -= pen;
+            }
+        }
+        if (wide) { work[work_at + v] = sort_key(l); work[work_at + pc.n_vocab + v] = v; }
+        else work[work_at + v] = floatBitsToUint(l);
+        if (!isnan(l) && (best_i == kNone || l > best)) { best = l; best_i = v; }
+    }
+    if (pc.temperature <= 0.0) {   // greedy
+        g_val[tid] = best; g_idx[tid] = best_i;
+        tree_best();
+        if (tid == 0u) result[pc.out_offset + row] = int(g_idx[0] == kNone ? 0u : g_idx[0]);
+        return;
+    }
+    barrier();   // the working copy is complete
+    if (wide) {
+        radix_sort(work_at, pc.n_vocab);
+        if (tid == 0u) result[pc.out_offset + row] = int(wide_tail(work_at, pc.n_vocab, row));
+        return;
+    }
+    // 2. top_k rounds
+    const uint k = min(pc.top_k, pc.n_vocab);
+    uint found = 0u;   // a row with fewer numbers than k gives a shorter list (invocation 0 counts)
+    for (uint r = 0u; r < k; ++r) {
+        float lv = 0.0;
+        uint li = kNone;
+        for (uint v = tid; v < pc.n_vocab; v += 256u) {
+            const uint bits = work[work_at + v];
+            const float l = uintBitsToFloat(bits);
+            if (bits != kStruckOut && !isnan(l) && (li == kNone || l > lv)) { lv = l; li = v; }
+        }
+        g_val[tid] = lv; g_idx[tid] = li;
+        tree_best();
+        if (tid == 0u) {
+            g_x[r] = g_val[0];
+            g_id[r] = g_idx[0];
+            if (g_idx[0] != kNone) {
+                work[work_at + g_idx[0]] = kStruckOut;
+                found = r + 1u;
+            }
+        }
+        barrier();
+    }
+    if (tid == 0u) result[pc.out_offset + row] = int(found == 0u ? 0u : narrow_tail(found, row));   // a row without a number: token 0, as the engine's sampler
+}

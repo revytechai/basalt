@@ -3,8 +3,54 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "context.hpp"
+#include "diag_tier.hpp"
 
 namespace basalt::models::qwen4exp::generate {
+
+namespace {
+
+// The adapters, then the common expert-tier flags, translated to this model's expert cache (diag_tier.hpp): a refusal by name, or N slots a layer and the adaptive swaps off. Not 0: the
+// start ends with that code.
+int adapters_and_tier(Context& context, basalt::core::ModelGeometry& g, int64_t top_k, basalt::adapter::Bank& adapters, DiagTierPlan& plan) {
+    auto& o = *context.o;
+    const bool tensor = context.tp != nullptr && context.tp->active;
+    if (const int code = read_adapters(o, *context.split_same, tensor, *context.multi_gpu, g, adapters)) return code;
+    if (g.adapters != nullptr) context.adapters = &adapters;
+    DiagTierAsk ask;
+    ask.vram = o.diag_tier_vram;
+    ask.ram = o.diag_tier_ram;
+    ask.frozen = o.diag_tier_frozen;
+    ask.expert_cache = o.expert_cache;
+    ask.n_layers = g.n_layers;
+    ask.n_expert = g.n_expert;
+    ask.top_k = (int) top_k;
+    ask.have_profile = !o.expert_profile.empty();
+    ask.cards = (*context.multi_gpu || o.peer_device >= 1 || tensor) ? 2 : 1;
+    plan = plan_diag_tier(ask);
+    if (!plan.refused.empty()) {
+        basalt::log::error("basalt generate", "%s", plan.refused.c_str());
+        return 2;
+    }
+    if (plan.freeze) {
+        o.adapt_every = 0;
+        o.adapt_swaps = 0;
+        o.peer_adapt_swaps = 0;
+        basalt::log::info("basalt generate", "--diag-tier-frozen: no adaptive swaps, the experts on the card are the load's");
+    }
+    if (plan.cap) o.expert_cache = plan.expert_cache;
+    return 0;
+}
+
+// the profile cut to the plan's experts a layer, where it has a number of them
+void cap_to_tier(const DiagTierPlan& plan, const basalt::core::ModelGeometry& g, std::vector<std::pair<int32_t, int32_t>>& profile) {
+    if (!plan.cap) return;
+    cap_profile_per_layer(profile, g.n_layers, g.n_expert, plan.per_layer);
+    basalt::log::info("basalt generate", "--diag-tier-vram %d: the %d hottest experts of each of the %lld layers "
+                         "on the card (--expert-cache %d)", plan.per_layer, plan.per_layer,
+                      (long long) g.n_layers, plan.expert_cache);
+}
+
+}  // namespace
 
 int model(Context& context) {
     auto& o = *context.o;
@@ -50,8 +96,8 @@ int model(Context& context) {
         basalt::kernels::rope_scaling_set(rope_cfg);
     }
     basalt::adapter::Bank adapters;
-    if (const int code = read_adapters(o, *context.split_same, context.tp != nullptr && context.tp->active, *context.multi_gpu, g, adapters)) return code;
-    if (g.adapters != nullptr) context.adapters = &adapters;
+    DiagTierPlan tier_plan;
+    if (const int code = adapters_and_tier(context, g, K, adapters, tier_plan)) return code;
     basalt::core::LoadPlan reads;
     std::vector<std::function<bool(std::string&)>> after;
     basalt::core::Loader loader;
@@ -116,6 +162,7 @@ int model(Context& context) {
                                                            g.n_expert, profile, pslots, err)) {
             return fatal_start_error(err);
         }
+        cap_to_tier(tier_plan, g, profile);
         // An explicit number truncates the ranked list ("what would 2,000 slots give" without rebuilding the file).
         // `--expert-cache 0` means auto: the profile ranks every pair.
         if (o.expert_cache == 0) o.expert_cache = -1;

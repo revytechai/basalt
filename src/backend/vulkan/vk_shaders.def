@@ -1,0 +1,37 @@
+// src/backend/vulkan/vk_shaders.def - the shader modules this backend embeds, one line each. It is the list of ShaderId too: vk_device.hpp builds the enum from it, in this order, and
+// vk_shaders.cpp the table of modules (an id has a module by construction, and two lists cannot disagree).
+//   BASALT_SHADER(id, module, storage buffers, push-constant words, has a workgroup reduction)
+//   BASALT_SHADER_PAIR(...): the same, and `module`_shared, the one built without subgroup operations (reducing shaders)
+//   BASALT_SHADER_ALIAS(id, other): the module of `other`
+//   BASALT_SHADER_INT_DOT(id, module, storage buffers, push-constant words, has a workgroup reduction, other): a PAIR when the build has a glslc that knows GL_EXT_integer_dot_product, else an ALIAS of `other`
+// A module's SPIR-V is kSpv_<module> (the build's embed step), and its header is included in vk_shaders.cpp.
+// A shader no default path runs says so with BASALT_OPT_IN(id) on the line after it (VulkanDevice::opt_in_shader reads it). The lines are in runs, one file each under shader_table/, included in this order (the order of ShaderId).
+#include "shader_table/scale_to_rope.def"
+#include "shader_table/kv_write_to_attention.def"
+#include "shader_table/matvec_q8_to_matvec_q8_dot.def"
+#include "shader_table/embed_f16_to_sample.def"
+#include "shader_table/moe_route_to_quantize_q8_values.def"
+#include "shader_table/matvec_i8_rows_to_iq4nl_rows.def"
+#include "shader_table/moe_gate_up_banked_nvfp4_to_moe_down_address_mxfp8.def"
+#include "shader_table/hc_mix_to_ple_conv.def"
+#include "shader_table/gdn_conv_silu_l2_to_qsa_block_topk.def"
+#include "shader_table/stq_prep_to_stq_swiglu.def"
+#include "shader_table/moe_gate_up_grouped_nvfp4_to_moe_down_grouped_mxfp8.def"
+#include "shader_table/stq_prep_batch_to_stq_finish_batch.def"
+#include "shader_table/moe_plan.def"
+#include "shader_table/dyn_conv2_to_copy_rows.def"
+#include "shader_table/scale_silu.def"
+#include "shader_table/shared_write.def"
+#include "shader_table/moe_plan_big.def"
+#include "shader_table/argmax_part_to_argmax_merge.def"
+#include "shader_table/moe_route_rank_to_quantize_q8_values_lanes.def"
+#include "shader_table/bench_stream_read.def"
+#include "shader_table/bench_gate_up_arith_to_bench_down_rows8_shuf.def"
+#include "shader_table/bench_bf16_rows4_shuf_to_bench_fp8_wide.def"
+#include "shader_table/bench_stq_swiglu_fold.def"
+#include "shader_table/dense_tok_i8_to_dense_tok_head.def"
+#include "shader_table/moe_plan_blocks.def"
+#include "shader_table/ple_rows.def"
+#include "shader_table/moe_experts_mma.def"
+#include "shader_table/moe_experts_one.def"
+#include "shader_table/dense_matrix.def"

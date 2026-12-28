@@ -1,0 +1,74 @@
+#version 450
+// Causal grouped-query attention for one (row, head) per workgroup, over f16 K and V caches [position][n_kv * head_dim].
+// Row r attends to the positions 0..positions[r]. The keys go through in tiles of 16: 16 lanes share each key's dot product
+// (partial sums through shared memory, no subgroup operation), and the softmax is online in f32: a running maximum and sum, the
+// accumulator rescaled when the maximum grows. Shared memory: 256 + 256 + 16 floats, whatever head_dim (64, 128 or 256).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Q { float q[]; };
+layout(std430, binding = 1) readonly buffer K { uint kc[]; };
+layout(std430, binding = 2) readonly buffer V { uint vc[]; };
+layout(std430, binding = 3) readonly buffer Pos { int pos[]; };
+layout(std430, binding = 4) buffer O { float o[]; };
+layout(push_constant) uniform Push {
+    uint rows, n_head, n_kv, head_dim, q_offset, k_offset, v_offset, pos_offset, o_offset, cache_rows;
+    float scale;
+} pc;
+
+const uint kLanes = 16u;        // lanes that share one key's dot product
+const uint kTileKeys = 16u;     // keys per tile: 256 invocations / kLanes
+const float kNegInf = -1.0e30;
+shared float g_q[256];
+shared float g_part[256];
+shared float g_score[kTileKeys];
+
+float half_of(bool from_k, uint e) {
+    const vec2 pair = unpackHalf2x16(from_k ? kc[e >> 1u] : vc[e >> 1u]);
+    return (e & 1u) == 0u ? pair.x : pair.y;
+}
+
+void main() {
+    const uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (wg >= pc.rows * pc.n_head) return;   // uniform over the workgroup
+    const uint row = wg / pc.n_head, head = wg % pc.n_head;
+    const uint kv_head = head / (pc.n_head / pc.n_kv);
+    const uint tid = gl_LocalInvocationID.x;
+    const uint lane = tid % kLanes, tile_key = tid / kLanes;
+    const int last = pos[pc.pos_offset + row];
+    const uint kv_stride = pc.n_kv * pc.head_dim;
+    const uint out_at = pc.o_offset + (row * pc.n_head + head) * pc.head_dim;
+    if (tid < pc.head_dim) g_q[tid] = q[pc.q_offset + (row * pc.n_head + head) * pc.head_dim + tid] * pc.scale;
+    barrier();
+    float acc = 0.0, run_max = kNegInf, run_sum = 0.0;
+    for (int tile = 0; tile <= last; tile += int(kTileKeys)) {   // `last` is the same for every invocation
+        const int key = tile + int(tile_key);
+        float partial = 0.0;
+        if (key <= last && uint(key) < pc.cache_rows)
+            for (uint d = lane; d < pc.head_dim; d += kLanes)
+                partial += g_q[d] * half_of(true, pc.k_offset + uint(key) * kv_stride + kv_head * pc.head_dim + d);
+        g_part[tid] = partial;
+        barrier();
+        if (lane == 0u) {
+            float s = 0.0;
+            for (uint l = 0u; l < kLanes; ++l) s += g_part[tile_key * kLanes + l];
+            g_score[tile_key] = (key <= last && uint(key) < pc.cache_rows) ? s : kNegInf;
+        }
+        barrier();
+        float tile_max = kNegInf;
+        for (uint j = 0u; j < kTileKeys; ++j) tile_max = max(tile_max, g_score[j]);
+        const float new_max = max(run_max, tile_max);
+        const float rescale = exp(run_max - new_max);
+        float tile_sum = 0.0, tile_acc = 0.0;
+        for (uint j = 0u; j < kTileKeys; ++j) {
+            const int kj = tile + int(j);
+            if (kj > last || uint(kj) >= pc.cache_rows) continue;
+            const float p = exp(g_score[j] - new_max);
+            tile_sum += p;
+            if (tid < pc.head_dim) tile_acc += p * half_of(false, pc.v_offset + uint(kj) * kv_stride + kv_head * pc.head_dim + tid);
+        }
+        acc = acc * rescale + tile_acc;
+        run_sum = run_sum * rescale + tile_sum;
+        run_max = new_max;
+        barrier();   // the next tile overwrites g_part and g_score
+    }
+    if (tid < pc.head_dim) o[out_at + tid] = run_sum > 0.0 ? acc / run_sum : 0.0;
+}

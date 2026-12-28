@@ -113,6 +113,10 @@ std::string install_root_for(const std::string& exe, const std::string& source_r
 /// it is an absolute path) or else /tmp on Linux. Never empty; where the OS cannot name one it says ".".
 std::string temp_dir();
 
+/// The user's directory for files a program can make again, as the system names it: %LOCALAPPDATA% on Windows, ~/Library/Caches on macOS, elsewhere $XDG_CACHE_HOME
+/// (when it is an absolute path) or else ~/.cache. Empty where the environment names none. Nothing is created.
+std::string user_cache_dir();
+
 /// Reads up to `n` bytes at the absolute offset `off` into `dst`, without moving any file position. Returns the
 /// bytes read (0 at the end of the file), or -1 on failure - Linux sets errno as pread(2) does, Windows reports it
 /// by the return value alone.

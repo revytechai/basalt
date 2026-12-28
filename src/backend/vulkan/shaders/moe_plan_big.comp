@@ -1,0 +1,74 @@
+#version 450
+// The routing plan of a layer for up to 2048 pairs (a prompt chunk of up to 256 rows of 8 choices): the same plan as moe_plan.comp, integer for integer (the host's definition is offload/pair_plan.hpp:
+// the pairs sorted STABLY by expert, cut into jobs of at most group_max consecutive pairs of one expert), built by a counting sort instead of one invocation a pair. One workgroup of 256
+// invocations, each step behind a barrier:
+//   1. the experts' pair counts (a shared histogram, integer adds: exact in any order);
+//   2. the first sorted place of each expert and the first job of each expert (prefix sums over the experts, one invocation);
+//   3. a pair's sorted place is its expert's first place plus the number of earlier pairs of the same expert (a count over the pairs before it: no invocation depends on another's result): the
+//      expert, the pair's row and the pair's index at that place, and its type;
+//   4. an expert's jobs: its j-th job starts at the expert's first place + j * group_max and holds group_max pairs or what is left of the run; the rooms past the jobs are zero.
+// Every integer of the plan (the layout is moe_plan.comp's, 6 P + 1 integers) is written by exactly one invocation, and none is read back from the plan. The ids are the router's, so they are in
+// 0 .. n_expert - 1; the values outside have a bin of their own behind the last expert's, so their jobs hold no pair of a real expert and the kernels write NaN for them, as for moe_plan.comp's. Shared memory: 14 KiB (under the 16 KiB every device has).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 1) readonly buffer Types { int types[]; };
+layout(std430, binding = 2) buffer Plan { int plan[]; };
+layout(std430, binding = 3) buffer Faults { int faults[]; };   // MoePlanArgs::faults; the plan itself where there are none to report to
+layout(push_constant) uniform Push { uint pairs, k, group_max, ids_offset, types_offset, plan_offset, has_types, n_expert, faults_offset, has_faults; } pc;
+
+const uint kMaxExperts = 512u, kMaxPairs = 2048u;
+shared int s_count[kMaxExperts + 1u];     // pairs of each expert
+shared int s_first[kMaxExperts + 1u];     // the first sorted place of each expert
+shared int s_job0[kMaxExperts + 1u];      // the first job of each expert
+shared int s_ex[kMaxPairs];          // the expert of pair p
+shared int s_njobs;
+
+uint bin(int e) { return min(uint(e), pc.n_expert); }   // n_expert: every value outside, the negative ones too
+int jobs_of(int count) { return (count + int(pc.group_max) - 1) / int(pc.group_max); }
+
+void main() {
+    const uint t = gl_LocalInvocationID.x, P = pc.pairs, E = min(pc.n_expert, kMaxExperts) + 1u, o = pc.plan_offset;
+    for (uint e = t; e < E; e += 256u) s_count[e] = 0;
+    barrier();
+    for (uint p = t; p < P; p += 256u) {
+        const int e = ids[pc.ids_offset + p];
+        s_ex[p] = e;
+        atomicAdd(s_count[bin(e)], 1);
+        if (pc.has_faults != 0u && uint(e) >= pc.n_expert) atomicAdd(faults[pc.faults_offset + 2u], 1);   // its results are NaN: the host has to be told
+    }
+    barrier();
+    if (t == 0u) {
+        int place = 0, job = 0;
+        for (uint e = 0u; e < E; ++e) {
+            s_first[e] = place;
+            s_job0[e] = job;
+            place += s_count[e];
+            job += jobs_of(s_count[e]);
+        }
+        s_njobs = job;
+    }
+    barrier();
+    for (uint p = t; p < P; p += 256u) {   // the place of pair p: its expert's first place + the earlier pairs of the expert
+        const int e = s_ex[p];
+        int before = 0;
+        for (uint q = 0u; q < p; ++q) before += bin(s_ex[q]) == bin(e) ? 1 : 0;
+        const uint place = uint(s_first[bin(e)] + before);
+        plan[o + place] = e;
+        plan[o + 3u * P + 2u * place] = int(p) / int(pc.k);
+        plan[o + 3u * P + 2u * place + 1u] = int(p);
+        plan[o + 5u * P + place] = (pc.has_types != 0u && e >= 0 && uint(e) < pc.n_expert) ? types[pc.types_offset + uint(e)] : 0;
+    }
+    for (uint e = t; e < E; e += 256u) {   // the jobs of expert e
+        const int count = s_count[e];
+        for (int j = 0; j < jobs_of(count); ++j) {
+            const uint room = uint(s_job0[e] + j);
+            plan[o + P + 2u * room] = s_first[e] + j * int(pc.group_max);
+            plan[o + P + 2u * room + 1u] = min(int(pc.group_max), count - j * int(pc.group_max));
+        }
+    }
+    for (uint j = uint(s_njobs) + t; j < P; j += 256u) {   // the rooms past the jobs
+        plan[o + P + 2u * j] = 0;
+        plan[o + P + 2u * j + 1u] = 0;
+    }
+    if (t == 0u) plan[o + 6u * P] = s_njobs;
+}

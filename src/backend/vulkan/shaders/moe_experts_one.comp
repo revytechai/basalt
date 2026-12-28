@@ -1,0 +1,182 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// moe_experts_one.comp - the NVFP4 experts of ONE TOKEN: a row's whole weight read in one round trip.
+//
+// The present kernel (moe_experts_mma.comp) walks the n_in values in steps of 128: a load, a barrier, a product and a barrier each, so 16 round trips to memory one after the other, and with one
+// token 15 of every 16 columns are empty. This one reads the row's weight whole: an invocation owns a block of 64 values of a row (9 words of the blob: a scale word and 8 code words), loads its 64
+// activation codes and its two activation scales once, keeps them in local variables, and then goes over the rows of its workgroup: the 9 words of FOUR rows are loaded together, then the four sums
+// are made.
+//
+// THE SUM OF A ROW is in f32 and in a fixed order. Inside an invocation the sixteen products of a sub-block are added in the order of the values (their sum is exact in f32, so the order does not matter
+// for the bits), the two sub-blocks of an activation block are added and multiplied by that block's scale, and the blocks of the row are added through a fixed tree in shared memory (the tree of
+// tree64.glsl): the bits depend on the shape alone, not on the device's subgroup size.
+//
+// ONE TOKEN: the activation of a pair is its own row of the codes, so a group of several pairs reads the weights once a pair. This form is for one token, where every group holds one pair.
+//
+// DOWN 0: gate and up in one dispatch with the SwiGLU; DOWN 1: down. The bindings and the push block are those of moe_experts_mma.comp (moe_experts_common.glsl), and the codes and the scales are those of
+// moe_code.comp. No cooperative matrix: nothing here needs one.
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer Blobs { uint blob_words[]; };
+layout(std430, binding = 2) readonly buffer Codes { uint codes[]; };
+layout(std430, binding = 6) readonly buffer Scales { float scales[]; };
+#include "moe_experts_nvfp4.glsl"
+
+// the most pairs of a group the kernel takes: the op refuses a group wider than the device's coded kernel takes (VulkanDevice::coded_group_max), which is at most this
+const uint kGroupPairs = 128u;
+#include "moe_experts_common.glsl"
+
+shared vec4 s_tree[128];   // the trees of a team's four sums, one beside the other: a slot a lane
+
+// the workgroup's shape: 128 lanes, teams of `blocks` lanes (the lanes that share a row), four rows a team at a time
+const uint kLanes = 128u;
+const uint kTeams = 16u;   // the teams that work at once: the rows of the workgroup, four a team
+#if DOWN
+const uint kRows = 64u;    // the down rows of a workgroup
+const uint kPerTeam = 4u;  // the rows a team takes at a time
+#else
+const uint kRows = 32u;    // the gate rows (and the up rows) of a workgroup
+const uint kPerTeam = 2u;  // the gate rows (and the up rows) a team takes at a time
+#endif
+
+// the byte of a word, and the two values of an activation word (unpacked once, when it is loaded: a code is a whole number, exact in fp16)
+#define BYTE0(w) ((w) & 0xFFu)
+#define BYTE1(w) (((w) >> 8u) & 0xFFu)
+#define BYTE2(w) (((w) >> 16u) & 0xFFu)
+#define BYTE3(w) (((w) >> 24u) & 0xFFu)
+#define HALF0(w) (w).x
+#define HALF1(w) (w).y
+
+// one product: the code's value (twice the E2M1) times the activation's code, two whole numbers
+#define PROD(nib, act) (fp4_twice(nib) * (act))
+
+// the sixteen products of a sub-block, each in a name of its own: the two weight words' bytes and the eight activation words' halves, in the order of the values. Byte j
+// of a sub-block (0 to 3 in its first word, 4 to 7 in its second) holds the value j in its low nibble and the value j + 8 in its high one.
+#define PRODUCTS(N, W0, W1, A0, A1, A2, A3, A4, A5, A6, A7)                                                                                           \
+    precise float N##v0 = PROD(BYTE0(W0) & 15u, HALF0(A0));                                                                                           \
+    precise float N##v1 = PROD(BYTE1(W0) & 15u, HALF1(A0));                                                                                           \
+    precise float N##v2 = PROD(BYTE2(W0) & 15u, HALF0(A1));                                                                                           \
+    precise float N##v3 = PROD(BYTE3(W0) & 15u, HALF1(A1));                                                                                           \
+    precise float N##v4 = PROD(BYTE0(W1) & 15u, HALF0(A2));                                                                                           \
+    precise float N##v5 = PROD(BYTE1(W1) & 15u, HALF1(A2));                                                                                           \
+    precise float N##v6 = PROD(BYTE2(W1) & 15u, HALF0(A3));                                                                                           \
+    precise float N##v7 = PROD(BYTE3(W1) & 15u, HALF1(A3));                                                                                           \
+    precise float N##v8 = PROD(BYTE0(W0) >> 4u, HALF0(A4));                                                                                           \
+    precise float N##v9 = PROD(BYTE1(W0) >> 4u, HALF1(A4));                                                                                           \
+    precise float N##v10 = PROD(BYTE2(W0) >> 4u, HALF0(A5));                                                                                          \
+    precise float N##v11 = PROD(BYTE3(W0) >> 4u, HALF1(A5));                                                                                          \
+    precise float N##v12 = PROD(BYTE0(W1) >> 4u, HALF0(A6));                                                                                          \
+    precise float N##v13 = PROD(BYTE1(W1) >> 4u, HALF1(A6));                                                                                          \
+    precise float N##v14 = PROD(BYTE2(W1) >> 4u, HALF0(A7));                                                                                          \
+    precise float N##v15 = PROD(BYTE3(W1) >> 4u, HALF1(A7));
+// the sum of a sub-block's sixteen products, a whole number of at most 16 x 24 x 127: exact in f32, so the order of the additions does not change the bits; the block's scale comes after it
+#define SUM16(N) ((N##v0 + N##v1) + (N##v2 + N##v3) + (N##v4 + N##v5) + (N##v6 + N##v7) + (N##v8 + N##v9) + (N##v10 + N##v11) + (N##v12 + N##v13) + (N##v14 + N##v15))
+
+// the sum of an activation block's thirty-two values, times that block's scale: two sub-blocks, each under its own weight scale, each with its own eight activation words
+#define ACT32(N, W0, W1, W2, W3, S0, S1, D, A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15)                                                            \
+    PRODUCTS(N##a, W0, W1, A0, A1, A2, A3, A4, A5, A6, A7)                                                                                          \
+    PRODUCTS(N##b, W2, W3, A8, A9, A10, A11, A12, A13, A14, A15)                                                                                     \
+    precise float N = (SUM16(N##a) * (S0) + SUM16(N##b) * (S1)) * (D);
+
+// the row's own sum: the lane's block of the row, the two activation blocks of the block of 64 values
+#define ROW_SUM(N, P, D0, D1)                                                                                                                         \
+    ACT32(N##a, P##w1, P##w2, P##w3, P##w4, ue4m3_scale(P##w0), ue4m3_scale(P##w0 >> 8u), D0, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15)              \
+    ACT32(N##b, P##w5, P##w6, P##w7, P##w8, ue4m3_scale(P##w0 >> 16u), ue4m3_scale(P##w0 >> 24u), D1, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31) \
+    precise float N = N##a + N##b;
+
+// the nine words of a row's block: the scale word and the eight code words
+#define LOAD_BLOCK(P, base)                                                                                                                           \
+    uint P##w0 = blob_words[(base) + 0u], P##w1 = blob_words[(base) + 1u], P##w2 = blob_words[(base) + 2u], P##w3 = blob_words[(base) + 3u],                       \
+        P##w4 = blob_words[(base) + 4u], P##w5 = blob_words[(base) + 5u], P##w6 = blob_words[(base) + 6u], P##w7 = blob_words[(base) + 7u],                       \
+        P##w8 = blob_words[(base) + 8u];
+
+// the thirty-two words of the activation codes of a pair's block of 64 values: two codes a word
+#define LOAD_CODES(base)                                                                                                                              \
+    const vec2 a0 = unpackHalf2x16(codes[(base) + 0u]), a1 = unpackHalf2x16(codes[(base) + 1u]), a2 = unpackHalf2x16(codes[(base) + 2u]), a3 = unpackHalf2x16(codes[(base) + 3u]);                                     \
+    const vec2 a4 = unpackHalf2x16(codes[(base) + 4u]), a5 = unpackHalf2x16(codes[(base) + 5u]), a6 = unpackHalf2x16(codes[(base) + 6u]), a7 = unpackHalf2x16(codes[(base) + 7u]);                                     \
+    const vec2 a8 = unpackHalf2x16(codes[(base) + 8u]), a9 = unpackHalf2x16(codes[(base) + 9u]), a10 = unpackHalf2x16(codes[(base) + 10u]), a11 = unpackHalf2x16(codes[(base) + 11u]);                                 \
+    const vec2 a12 = unpackHalf2x16(codes[(base) + 12u]), a13 = unpackHalf2x16(codes[(base) + 13u]), a14 = unpackHalf2x16(codes[(base) + 14u]), a15 = unpackHalf2x16(codes[(base) + 15u]);                             \
+    const vec2 a16 = unpackHalf2x16(codes[(base) + 16u]), a17 = unpackHalf2x16(codes[(base) + 17u]), a18 = unpackHalf2x16(codes[(base) + 18u]), a19 = unpackHalf2x16(codes[(base) + 19u]);                             \
+    const vec2 a20 = unpackHalf2x16(codes[(base) + 20u]), a21 = unpackHalf2x16(codes[(base) + 21u]), a22 = unpackHalf2x16(codes[(base) + 22u]), a23 = unpackHalf2x16(codes[(base) + 23u]);                             \
+    const vec2 a24 = unpackHalf2x16(codes[(base) + 24u]), a25 = unpackHalf2x16(codes[(base) + 25u]), a26 = unpackHalf2x16(codes[(base) + 26u]), a27 = unpackHalf2x16(codes[(base) + 27u]);                             \
+    const vec2 a28 = unpackHalf2x16(codes[(base) + 28u]), a29 = unpackHalf2x16(codes[(base) + 29u]), a30 = unpackHalf2x16(codes[(base) + 30u]), a31 = unpackHalf2x16(codes[(base) + 31u]);
+
+// the sums of four rows' blocks: the team's lanes add their partials in a fixed tree, in shared memory (the bits do not depend on the device's subgroup size)
+vec4 tree_sum(vec4 v, uint blocks, uint blk, uint base) {
+    s_tree[gl_LocalInvocationID.x] = v;
+    barrier();
+    for (uint span = blocks >> 1u; span > 0u; span >>= 1u) {
+        if (blk < span) {
+            precise vec4 t = s_tree[gl_LocalInvocationID.x] + s_tree[gl_LocalInvocationID.x + span];
+            s_tree[gl_LocalInvocationID.x] = t;
+        }
+        barrier();
+    }
+    const vec4 total = s_tree[base];
+    barrier();
+    return total;
+}
+
+void main() {
+    uint first, count, blob;
+    const uint what = read_group(gl_WorkGroupID.y, first, count, blob);
+    if (what == kGroupSkip) return;
+    const uint n0 = gl_WorkGroupID.x * kRows;
+    if (what == kGroupNan) {
+        for (uint i = gl_LocalInvocationID.x; i < kRows * count; i += kLanes) put(first + i / kRows, n0 + i % kRows, uintBitsToFloat(0x7FC00000u));
+        return;
+    }
+    const uint lane = gl_LocalInvocationID.x;
+    const uint blocks = pc.n_in / 64u;   // the blocks of 64 values a row has
+    const uint team = lane / blocks, blk = lane % blocks;   // the team of lanes that share a row, and the block this lane owns
+    const uint teams = min(kTeams, kLanes / blocks);         // the teams that work at once
+    const uint iters = kTeams / teams;                      // the rounds over the workgroup's rows
+    const uint row_words = pc.row_bytes / 4u;
+    const uint tail_at = (blob + pc.tail_off) / 4u;
+    const vec3 tail = uintBitsToFloat(uvec3(blob_words[tail_at], blob_words[tail_at + 1u], blob_words[tail_at + 2u]));
+    for (uint i = 0u; i < count; ++i) {
+        const uint pair = first + i;
+        // the pair's activation: its sixty-four codes and its two block scales, once
+        LOAD_CODES(pair * (pc.n_in / 2u) + blk * 32u)
+        const uint sb = pair * (pc.n_in / 32u) + blk * 2u;
+        const float d0 = scales[sb], d1 = scales[sb + 1u];
+        for (uint it = 0u; it < iters; ++it) {
+            const uint row = n0 + kPerTeam * (team + teams * it);
+            vec4 partial = vec4(0.0);
+            if (team < teams) {
+                // the four rows' blocks: the nine words of each, loaded together
+#if DOWN
+                const uint b0 = (blob + pc.up_off) / 4u + (row + 0u) * row_words + blk * 9u;
+                const uint b1 = (blob + pc.up_off) / 4u + (row + 1u) * row_words + blk * 9u;
+                const uint b2 = (blob + pc.up_off) / 4u + (row + 2u) * row_words + blk * 9u;
+                const uint b3 = (blob + pc.up_off) / 4u + (row + 3u) * row_words + blk * 9u;
+#else
+                const uint b0 = blob / 4u + (row + 0u) * row_words + blk * 9u;                  // the gate rows
+                const uint b1 = blob / 4u + (row + 1u) * row_words + blk * 9u;
+                const uint b2 = (blob + pc.up_off) / 4u + (row + 0u) * row_words + blk * 9u;    // the up rows
+                const uint b3 = (blob + pc.up_off) / 4u + (row + 1u) * row_words + blk * 9u;
+#endif
+                LOAD_BLOCK(r0, b0)
+                LOAD_BLOCK(r1, b1)
+                LOAD_BLOCK(r2, b2)
+                LOAD_BLOCK(r3, b3)
+                ROW_SUM(s0, r0, d0, d1)
+                ROW_SUM(s1, r1, d0, d1)
+                ROW_SUM(s2, r2, d0, d1)
+                ROW_SUM(s3, r3, d0, d1)
+                partial = vec4(s0, s1, s2, s3);
+            }
+            const vec4 sums = tree_sum(partial, blocks, blk, team * blocks);
+            if (blk == 0u && team < teams) {
+#if DOWN
+                emit(pair, row + 0u, sums.x, 0.0, tail);
+                emit(pair, row + 1u, sums.y, 0.0, tail);
+                emit(pair, row + 2u, sums.z, 0.0, tail);
+                emit(pair, row + 3u, sums.w, 0.0, tail);
+#else
+                emit(pair, row + 0u, sums.x, sums.z, tail);
+                emit(pair, row + 1u, sums.y, sums.w, tail);
+#endif
+            }
+        }
+    }
+}

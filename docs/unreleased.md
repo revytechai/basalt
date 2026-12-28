@@ -33,8 +33,8 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
 - **`TMPDIR`.** The temporary folder is `$TMPDIR` when it names an absolute path, with trailing slashes dropped, and `/tmp`
   when it is unset, empty or relative. A `TMPDIR` that names a folder that does not exist or cannot be written is no longer
   replaced by a fallback: the program uses it as given and the first write there reports the error.
-- **FreeBSD host build.** `-DBASALT_CUDA=OFF` builds the part that needs no GPU toolkit on FreeBSD: the platform layer, the
-  `.basalt` reader, `basalt-dequant` and the speculation parts, with their tests (`ctest -L cpu`). On FreeBSD the memory
+- **A build without CUDA, FreeBSD included.** `-DBASALT_CUDA=OFF` makes a `basalt` that needs no NVIDIA library and runs
+  Qwen4-35B-A3B on Vulkan. [Building without CUDA](building.md#without-cuda). On FreeBSD the memory
   that may be pinned counts free pages only, not inactive ones, so it is lower than the memory reported as available.
 - **A skipped test.** A test that exits with status 77 is reported as skipped, not failed: there is no device, no pack or no
   fixture on this machine. ctest lists it under "Skipped"; a test that fails for another reason is still a failure.
@@ -83,6 +83,16 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
   (`-DBASALT_MODELS=all`) no longer contains it, and its error names the option; `"-DBASALT_MODELS=all;qwen35moe"` builds it too. The model is deprecated,
   and its successor is Qwen4-35B-A3B. Qwen3.6-27B and Qwen3.8-27B are not concerned.
 
+## Backends other than CUDA
+
+- **Vulkan.** Qwen4-35B-A3B runs on a Vulkan driver, without CUDA: `--backend vulkan`, or by itself where CUDA cannot be used. It is
+  slower than CUDA, prompts most of all, and has no images and no second card. Tried on an NVIDIA GB10 and on Mesa's CPU driver.
+  [What works](backends/vulkan.md).
+- **New flags.** `--backend`, `--device`, `--backend-allow-unpaired` and `--list-backends`. On a machine where CUDA works nothing
+  changes without them. [Backends](backends.md).
+- **Drafting without `--spec`.** The server drafts on Vulkan by itself, up to 4 rows a window, when the device is a GPU and the pack's
+  DFlash 2 drafter fits beside the model. `--spec 0` turns it off.
+
 ## Expert worker
 
 - **What a worker reads is checked.** A worker (`expert-worker`) refuses a launch with a layer, an expert or an entry kind it does not
@@ -105,6 +115,8 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
 
 ## Expert cache
 
+- **`--diag-tier-vram` and `--diag-tier-frozen` on Qwen4-35B-A3B and Flash-Next.** They act on these models now: the N hottest
+  experts of every layer on the card, and no swaps after the load. `--diag-tier-ram` is refused there.
 - **Model-neutral expert cache.** The block cache and warm-restart snapshot moved from `src/models/ergo/` to the shared
   `src/moe/` (namespace `basalt::moe`), with tests for Qwen-style and DeepSeek-style layouts. The pack key is now
   `moe.cache_block_bytes`; the loader still reads `ergo.cache_block_bytes` and refuses a pack whose two keys disagree. The

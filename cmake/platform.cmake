@@ -181,3 +181,11 @@ function(basalt_version_resource target)
   # the icon is read by the resource compiler only, so an edit to it has to rebuild the .res
   set_property(SOURCE "${_rc}" APPEND PROPERTY OBJECT_DEPENDS "${BASALT_RC_ICON}")
 endfunction()
+
+if(BUILD_TESTING)
+  # in both builds: the fault it looks for shows with libc++ alone
+  add_executable(ram_guard_exit_test tests/platform/ram_guard_exit_test.cpp)
+  target_link_libraries(ram_guard_exit_test PRIVATE platform warnings)
+  basalt_cpu_test(NAME ram_guard_exit_test COMMAND ram_guard_exit_test)
+  set_tests_properties(ram_guard_exit_test PROPERTIES TIMEOUT 30)
+endif()

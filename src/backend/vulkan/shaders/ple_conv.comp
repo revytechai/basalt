@@ -1,0 +1,50 @@
+#version 450
+// The convolution half of the per-layer n-gram block, one invocation per channel ch of the residual stack:
+//   sum = ((h0 * w0 + h3 * w1) + h6 * w2) + normalized * w3     h_r = history row r of the channel (hist[ch * 9 + r], oldest first)
+//   conv = silu(sum);  result = hidden + (gated + conv)
+// and, with `advance`, the history moves one row on (row r takes r + 1, the last row takes `normalized`) after the taps are read.
+// -DROWS: a window of rows in order, each on its own hidden row: row t reads the history row t - 1 left. The weights
+// are F16 [channel][4], two to a word. result may be hidden: each invocation reads and writes its own element.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) buffer Scratch { float s[]; };
+layout(std430, binding = 1) buffer Hist { float hist[]; };
+layout(std430, binding = 2) readonly buffer Weights { uint w[]; };
+layout(std430, binding = 3) readonly buffer Hidden { float hidden[]; };
+layout(std430, binding = 4) buffer Result { float result[]; };
+layout(push_constant) uniform Push { uint d, gated_offset, normalized_offset, conv_offset, hist_offset, w_offset, hidden_offset, result_offset, advance;
+#ifdef ROWS
+    uint rows;
+#endif
+} pc;
+
+float tap_weight(uint index) {
+    const uint e = pc.w_offset + index;
+    return unpackHalf2x16(w[e >> 1u])[e & 1u];
+}
+
+void main() {
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint ch = gl_GlobalInvocationID.x; ch < pc.d; ch += stride) {
+        const uint h = pc.hist_offset + ch * 9u;
+#ifdef ROWS
+        for (uint t = 0u; t < pc.rows; ++t) {
+            const uint at = t * pc.d + ch;
+#else
+        {
+            const uint at = ch;
+#endif
+            const float normalized = s[pc.normalized_offset + at];
+            precise float sum = hist[h] * tap_weight(ch * 4u);
+            sum += hist[h + 3u] * tap_weight(ch * 4u + 1u);
+            sum += hist[h + 6u] * tap_weight(ch * 4u + 2u);
+            sum += normalized * tap_weight(ch * 4u + 3u);
+            const float act = sum / (1.0 + exp(-sum));
+            s[pc.conv_offset + at] = act;
+            result[pc.result_offset + at] = hidden[pc.hidden_offset + at] + (s[pc.gated_offset + at] + act);
+            if (pc.advance != 0u) {
+                for (uint r = 0u; r < 8u; ++r) hist[h + r] = hist[h + r + 1u];
+                hist[h + 8u] = normalized;
+            }
+        }
+    }
+}

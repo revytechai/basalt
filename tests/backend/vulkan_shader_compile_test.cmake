@@ -1,0 +1,92 @@
+# tests/backend/vulkan_shader_compile_test.cmake - every shader of the Vulkan backend compiles with each compiler the build has.
+#
+#   cmake -DMANIFEST=<name|source|options lines> -DSHADERS=<dir> -DGLSLC=<glslc> [-DGLSLANG=<glslangValidator>] -DWORK=<dir>
+#         -P vulkan_shader_compile_test.cmake
+#
+# WORK is the caller's directory: it is never removed. The script works in a directory of its own below it (tests/cmake/own_work_dir.cmake), and only that directory is removed and made, so
+# a path wrong by one character does not take a project with it. What is in WORK beside the script's own directory stays where it is.
+#
+# glslc is what the build uses. glslangValidator is another front end: a GB10 host found `const float k = uintBitsToFloat(...)` at global
+# scope refused by shaderc 2023.8 and by glslang 16.0 ("global const initializers must be constant") while the glslc of the other host
+# folded it. Every line of the manifest (the options of cmake/vulkan_backend.cmake) is compiled with both, and stq_prep's SPIR-V must
+# hold 2^-100 as the word 0x0D800000. Without glslangValidator only glslc is run, and the test says so.
+cmake_minimum_required(VERSION 3.24)
+foreach(_var MANIFEST SHADERS GLSLC WORK)
+  if(NOT DEFINED ${_var} OR "${${_var}}" STREQUAL "")
+    message(FATAL_ERROR "vulkan_shader_compile_test: -D${_var}= is required")
+  endif()
+endforeach()
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/own_work_dir.cmake")
+own_work_dir("${WORK}" "vulkan_shader_compile_test" _work)
+file(STRINGS "${MANIFEST}" _lines)
+set(_tools glslc)
+if(GLSLANG AND EXISTS "${GLSLANG}")
+  list(APPEND _tools glslang)
+else()
+  message(STATUS "vulkan_shader_compile_test: no glslangValidator: only glslc is run")
+endif()
+set(_failed 0)
+set(_count 0)
+foreach(_line IN LISTS _lines)
+  string(REPLACE "|" ";" _f "${_line}")
+  list(GET _f 0 _name)
+  list(GET _f 1 _source)
+  list(LENGTH _f _n)
+  set(_opts "")
+  if(_n GREATER 2)
+    list(GET _f 2 _text)
+    separate_arguments(_opts UNIX_COMMAND "${_text}")
+  endif()
+  math(EXPR _count "${_count} + 1")
+  # the target environment and the optimisation level the shader asks for (the last one wins, as in glslc); the level is glslc's own option
+  set(_env vulkan1.1)
+  set(_level -O)
+  set(_defs "")
+  foreach(_o IN LISTS _opts)
+    if(_o MATCHES "^--target-env=(.*)$")
+      set(_env "${CMAKE_MATCH_1}")
+    elseif(_o MATCHES "^-O[0s]?$")
+      set(_level "${_o}")
+    else()
+      list(APPEND _defs "${_o}")
+    endif()
+  endforeach()
+  foreach(_tool IN LISTS _tools)
+    set(_spv "${_work}/${_name}.${_tool}.spv")
+    if(_tool STREQUAL "glslc")
+      execute_process(COMMAND "${GLSLC}" -fshader-stage=compute --target-env=${_env} ${_level} -I "${SHADERS}" ${_defs}
+                      -o "${_spv}" "${SHADERS}/${_source}" RESULT_VARIABLE _rc ERROR_VARIABLE _err OUTPUT_VARIABLE _out)
+    else()
+      # glslc turns #include on by itself; this front end wants the extension, which goes after the #version line
+      file(READ "${SHADERS}/${_source}" _text)
+      # (cut at the first newline: a REGEX REPLACE with ^ matches again after each replacement, so it would add the line after every line)
+      string(FIND "${_text}" "\n" _nl)
+      math(EXPR _nl "${_nl} + 1")
+      string(SUBSTRING "${_text}" 0 ${_nl} _first)
+      string(SUBSTRING "${_text}" ${_nl} -1 _rest)
+      set(_text "${_first}#extension GL_GOOGLE_include_directive : enable\n${_rest}")
+      set(_copy "${_work}/${_name}.comp")
+      file(WRITE "${_copy}" "${_text}")
+      execute_process(COMMAND "${GLSLANG}" -V -S comp --target-env ${_env} -I${SHADERS} ${_defs}
+                      -o "${_spv}" "${_copy}" RESULT_VARIABLE _rc ERROR_VARIABLE _err OUTPUT_VARIABLE _out)
+    endif()
+    if(NOT _rc EQUAL 0)
+      message(SEND_ERROR "vulkan_shader_compile_test: ${_tool} refuses ${_name} (${_source} ${_text}): ${_err}${_out}")
+      math(EXPR _failed "${_failed} + 1")
+    elseif(_name STREQUAL "stq_prep")
+      # 2^-100 is the float 0x0D800000: its little-endian bytes are in the SPIR-V
+      file(READ "${_spv}" _hex HEX)
+      if(NOT _hex MATCHES "0000800d")
+        message(SEND_ERROR "vulkan_shader_compile_test: ${_tool}: the SPIR-V of stq_prep holds no 0x0D800000 (2^-100)")
+        math(EXPR _failed "${_failed} + 1")
+      endif()
+    endif()
+  endforeach()
+endforeach()
+if(_count LESS 50)
+  message(FATAL_ERROR "vulkan_shader_compile_test: only ${_count} shader(s) in ${MANIFEST}: the manifest is not the build's")
+endif()
+if(_failed GREATER 0)
+  message(FATAL_ERROR "vulkan_shader_compile_test: ${_failed} failure(s) in ${_count} shader(s)")
+endif()
+message(STATUS "vulkan_shader_compile_test: ${_count} shader(s) compile with: ${_tools}")

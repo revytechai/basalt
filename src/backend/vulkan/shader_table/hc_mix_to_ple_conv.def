@@ -1,0 +1,4 @@
+BASALT_SHADER(HcMix, hc_mix, 2, 6, false)
+BASALT_SHADER(HcWrite, hc_write, 4, 7, false)
+BASALT_SHADER(PleGate, ple_gate, 5, 13, false)
+BASALT_SHADER(PleConv, ple_conv, 5, 9, false)

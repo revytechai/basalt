@@ -4,6 +4,7 @@
 #include "gdn_fold.hpp"
 #include "basalt/models/qwen4exp/shape.hpp"
 #include "expert_plan.hpp"
+#include "zero_doorbell.hpp"
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
@@ -601,7 +602,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                 }
             }
             ar_forced_ = diagnostics().zero_doorbell;
-            all_resident_ = all_ok || ar_forced_;
+            // the routing trace is written by the host pool, which the zero-doorbell graph never rings
+            all_resident_ = basalt::models::qwen4exp::generate::zero_doorbell_graph(all_ok, ar_forced_,
+                                                                                    diagnostics().routing_dump);
             worker_ends_zero_doorbell(all_resident_);
         }
     }

@@ -1,0 +1,15 @@
+#version 450
+// dst[r * dst_stride + i] = src[r * src_stride + i] for r < rows, i < n: a strided copy of rows in one dispatch. The values are moved, not computed, and moved as 32-bit WORDS (not as floats,
+// whose NaN payloads and denormals a device may canonicalize or flush), so every bit pattern arrives unchanged.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) buffer Dst { uint dst[]; };
+layout(std430, binding = 1) readonly buffer Src { uint src[]; };
+layout(push_constant) uniform Push { uint rows, n, dst_stride, src_stride, dst_offset, src_offset; } pc;
+
+void main() {
+    const uint total = pc.rows * pc.n, stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint i = gl_GlobalInvocationID.x; i < total; i += stride) {
+        const uint r = i / pc.n, c = i - r * pc.n;
+        dst[pc.dst_offset + r * pc.dst_stride + c] = src[pc.src_offset + r * pc.src_stride + c];
+    }
+}

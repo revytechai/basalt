@@ -50,6 +50,24 @@ void check_temp_dir() {
     else unsetenv("TMPDIR");
 #endif
 }
+// user_cache_dir(): an absolute $XDG_CACHE_HOME, else ~/.cache, else nothing. Not checked on Windows and macOS, which name one directory of their own.
+void check_user_cache_dir() {
+#if !defined(_WIN32) && !defined(__APPLE__)
+    const auto text = [](const char* name) { const char* v = std::getenv(name); return v != nullptr ? std::string(v) : std::string(); };
+    const std::string xdg = text("XDG_CACHE_HOME"), home = text("HOME");
+    const auto with = [](const char* x, const char* h) {
+        setenv("XDG_CACHE_HOME", x, 1);
+        setenv("HOME", h, 1);
+        return basalt::platform::user_cache_dir();
+    };
+    check(with("/var/caches", "/home/a") == "/var/caches", "user_cache_dir: an absolute XDG_CACHE_HOME is used");
+    check(with("caches", "/home/a") == "/home/a/.cache", "user_cache_dir: a relative XDG_CACHE_HOME gives ~/.cache");
+    check(with("", "/home/a") == "/home/a/.cache", "user_cache_dir: an empty XDG_CACHE_HOME gives ~/.cache");
+    check(with("", "").empty(), "user_cache_dir: no home, no directory");
+    setenv("XDG_CACHE_HOME", xdg.c_str(), 1);   // (an empty one counts as unset)
+    setenv("HOME", home.c_str(), 1);
+#endif
+}
 // FreeBSD: kinfo_proc gives the thread count and no disk-wait state is read; available memory comes from sysctl.
 // Nothing to check elsewhere.
 void check_freebsd_readings(const basalt::platform::ThreadWaits& w) {
@@ -245,6 +263,7 @@ int main() {
     check(w.waiting <= w.threads, "threads_in_disk_wait counts waiting within all");
     check_freebsd_readings(w);
     check_temp_dir();
+    check_user_cache_dir();
     if (!mi.empty()) check(w.threads >= 1, "and lists this process's threads");
 
     check(keep_full_speed(), "keep_full_speed is accepted");

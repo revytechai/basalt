@@ -14,7 +14,7 @@
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/conversation_cache.hpp"
 
-#include <cuda_runtime.h>
+#include "basalt/core/gpu_handles.hpp"
 
 #include <string>
 #include <vector>

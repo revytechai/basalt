@@ -123,27 +123,6 @@ std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, 
     return ranked;
 }
 
-bool check_profile_save_path(const std::string& path, const std::string& model, std::string& err) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (!fs::exists(model, ec)) {
-        err = "--expert-profile-save cannot verify model file " + model;
-        return false;
-    }
-    for (const auto& output : {path, path + ".tmp"}) {
-        if (!fs::exists(output, ec) && !ec) continue;
-        if (!ec && fs::equivalent(output, model, ec)) {
-            err = "--expert-profile-save must not overwrite the model";
-            return false;
-        }
-        if (ec) {
-            err = "--expert-profile-save cannot verify " + output + ": " + ec.message();
-            return false;
-        }
-    }
-    return true;
-}
-
 bool write_expert_profile(const std::string& path, const std::string& model, int64_t n_layers, int64_t n_expert,
                           const std::vector<std::pair<int32_t, int32_t>>& ranked, std::string& err) {
     if (n_layers <= 0 || n_expert <= 0 || n_layers > 65535 || n_expert > 65535) {

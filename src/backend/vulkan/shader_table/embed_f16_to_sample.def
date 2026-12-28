@@ -1,0 +1,6 @@
+BASALT_SHADER(EmbedF16, embed_f16, 3, 9, false)
+BASALT_SHADER(EmbedQ8, embed_q8_0, 3, 9, false)
+BASALT_SHADER_PAIR(AddRmsNorm, add_rms_norm, 5, 8, true)
+BASALT_SHADER(Swiglu, swiglu, 3, 4, false)
+BASALT_SHADER(Argmax, argmax, 2, 3, false)
+BASALT_SHADER(Sample, sample, 4, 30, false)

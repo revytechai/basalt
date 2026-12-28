@@ -1,0 +1,100 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#ifdef TREE_SHUFFLE
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle_relative : enable
+#endif
+// moe_gate_up.comp's BANKED form over pairs grouped by expert: h[pair][row] = swiglu(gate_row . x[pair], up_row . x[pair]) for the pairs of a group (a run of consecutive pairs of one
+// expert, `groups` the first pair and the count of each, at most 16), one workgroup per (row, group): the gate and the up weights of the row are decoded once for the group's pairs
+// (fp4_group.glsl), and each pair's sums are row_dot's, so its bits are what the per-pair form gives it. The activation is [pairs][n_in]. An id outside the blobs, a bank outside the
+// banks or a blob not wholly inside its bank writes NaN for the group's pairs, as the per-pair form does for each.
+// VARIANTS (the default build is the plain shader; the engine selects these through KernelChoices, the bench through set_shader_substitute): FP4_ARITH (the FP4 value by arithmetic, not a constant
+// array), COUNT1 (a group of one pair runs row_dot, without the group's 16-wide arrays), ROWS_PER_WG=R (R rows of the group a workgroup, each its own 64-lane tree; a row past n_rows is a lane
+// that takes part in the barriers and writes nothing), STAGE_ACT (a group of one pair reads its activation row from shared memory, loaded once a workgroup), TREE_SHUFFLE (the tree's low levels through
+// subgroup shuffles; needs subgroup size 32). Every variant's output is the plain shader's, bit for bit, for groups of any size.
+layout(std430, binding = 0) readonly buffer Blobs { uint blob_words[]; };
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) readonly buffer Act { float act[]; };
+layout(std430, binding = 3) buffer Out { float o[]; };
+layout(std430, binding = 4) readonly buffer Table { int table[]; };
+layout(std430, binding = 5) readonly buffer Groups { int groups[]; };
+layout(push_constant) uniform Push {
+    uint blob_base, blob_bytes, n_blobs, ids_offset, act_offset, out_offset, n_in, n_rows, act_div, row_bytes, up_off, tail_off;
+    float limit;
+    uint bank, bank_bytes, n_banks, groups_offset, n_groups, act_rows, out_rows;
+} pc;
+#include "fp4_decode.glsl"
+#include "fp4_group.glsl"
+
+bool g_live = true;   // false for a lane of a ROWS_PER_WG workgroup whose row is past n_rows: it computes (on the last row, so every read is in range) and writes nothing
+
+void nan_rows(uint first, uint count, uint row) {
+    if (LANE == 0u && g_live)
+        for (uint p = 0u; p < count; ++p) o[pc.out_offset + (first + p) * pc.n_rows + row] = uintBitsToFloat(0x7FC00000u);
+}
+
+void main() {
+#ifdef ROWS_PER_WG
+    const uint row_raw = gl_WorkGroupID.x * ROWS_PER_WG + SLICE, grp = gl_WorkGroupID.y;
+    g_live = row_raw < pc.n_rows;
+    const uint row = g_live ? row_raw : pc.n_rows - 1u;
+#else
+    const uint row = gl_WorkGroupID.x, grp = gl_WorkGroupID.y;   // uniform over the workgroup
+#endif
+    const uint first = uint(groups[pc.groups_offset + 2u * grp]), count = min(uint(groups[pc.groups_offset + 2u * grp + 1u]), kGroupRows);
+    if (count == 0u) return;   // a room of the groups table the device-built plan did not use (MoePlanArgs), nothing to do
+    const uint e = uint(ids[pc.ids_offset + first]);
+    if (e >= pc.n_blobs) {
+        nan_rows(first, count, row);
+        return;
+    }
+    const uint bank_of = uint(table[2u * e]);
+    if (bank_of >= pc.n_banks) {   // no such bank: bank 0's dispatch writes the NaN, once
+        if (pc.bank == 0u) nan_rows(first, count, row);
+        return;
+    }
+    if (bank_of != pc.bank) return;   // another bank's dispatch does this group
+    const uint off = uint(table[2u * e + 1u]);
+    if (off > pc.bank_bytes || pc.bank_bytes - off < pc.blob_bytes) {   // the blob must lie wholly inside its bank
+        nan_rows(first, count, row);
+        return;
+    }
+    const uint blob = pc.blob_base + off;
+#ifdef COUNT1
+    if (count == 1u) {   // a group of one pair is the per-pair form (row_dot, whose sums the group's are by construction), without the group's 16-wide arrays and dynamic loops
+        const uint src0 = uint(groups[pc.groups_offset + 2u * pc.n_groups + 2u * first]);
+        if (src0 >= pc.act_rows) {
+            nan_rows(first, count, row);
+            return;
+        }
+        const uint ab0 = pc.act_offset + src0 * pc.n_in;
+#ifdef STAGE_ACT
+        // the activation row into shared memory once a workgroup (all the rows' lanes load it), then every row's dot reads it from there: the same products in the same order
+        g_act_base = ab0;
+        for (uint i = gl_LocalInvocationID.x; i < pc.n_in; i += gl_WorkGroupSize.x) s_act[i] = act[ab0 + i];
+        barrier();
+#endif
+        const float g1 = row_dot(blob + row * pc.row_bytes, ab0, pc.n_in);
+        const float u1 = row_dot(blob + pc.up_off + row * pc.row_bytes, ab0, pc.n_in);
+        if (LANE == 0u && g_live) o[pc.out_offset + first * pc.n_rows + row] = expert_hidden(g1, u1, blob);
+        return;
+    }
+#endif
+    // each pair reads its activation row where the table says (src, the rounded row of the routed row), so the rows need no gathering; a row past the activation is a NaN group
+    uint abase[16];
+    bool bad = false;
+    for (uint p = 0u; p < count; ++p) {
+        const uint src = uint(groups[pc.groups_offset + 2u * pc.n_groups + 2u * (first + p)]);
+        bad = bad || src >= pc.act_rows;
+        abase[p] = pc.act_offset + src * pc.n_in;
+    }
+    if (bad) {
+        nan_rows(first, count, row);
+        return;
+    }
+    float g[16], u[16];
+    row_dot_group(blob + row * pc.row_bytes, abase, pc.n_in, count, g);
+    row_dot_group(blob + pc.up_off + row * pc.row_bytes, abase, pc.n_in, count, u);
+    for (uint p = 0u; p < count; ++p)
+        if (LANE == 0u && g_live) o[pc.out_offset + (first + p) * pc.n_rows + row] = expert_hidden(g[p], u[p], blob);
+}

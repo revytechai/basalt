@@ -460,6 +460,17 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None, te
     return out
 
 
+def forward_backend(a, a_cli, file_words: list[str], cli_words: list[str]) -> None:
+    """The compute backend and its device are the engine's flags too (data/flags.toml: scope entry, forward): the engine
+    chooses with them, so a server told --backend vulkan that started it without would run on CUDA where there is one.
+    Each goes where it came from, so the command line still wins over the file."""
+    for dest, flag in (("backend", "--backend"), ("device", "--device")):
+        if getattr(a, dest) is not None:
+            (cli_words if getattr(a_cli, dest) is not None else file_words).extend([flag, str(getattr(a, dest))])
+    if a.backend_allow_unpaired:
+        (cli_words if a_cli.backend_allow_unpaired else file_words).append("--backend-allow-unpaired")
+
+
 def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), model_argv=(), words=()):
     """(args, argv, file_words, cli_words): parsed options, their source words and the engine words from each.
     The engine reads its flags in order and a later one wins, so file words then command-line words keep
@@ -495,6 +506,7 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
         (cli_words if a_cli.max_running else file_words).extend(["--max-running", str(a.max_running)])
     if a.kv_pool != "on":   # a floor of KV held from start (full: every slot's whole context)
         (cli_words if a_cli.kv_pool != "on" else file_words).extend(["--kv-pool", a.kv_pool])
+    forward_backend(a, a_cli, file_words, cli_words)
     return a, file_argv + cli, file_words, cli_words
 
 
@@ -516,12 +528,17 @@ COUNT_LIMITS = {"i32": (1 << 31) - 1, "mib": ((1 << 63) - 1) // (1024 * 1024)}
 
 
 def check_engine_values(group: list[str], where: str) -> None:
-    """ValueError for an engine flag whose whole-number word the engine would refuse, worded as the engine words it;
-    `group` is one [flag, value, ...] from engine_groups. A value below an int flag's minimum is accepted: the engine
-    raises it to that minimum."""
+    """ValueError for an engine flag whose word the engine would refuse, worded as the engine words it: a whole number
+    out of range, or a Choice other than one of its choices (the table's `error` text); `group` is one
+    [flag, value, ...] from engine_groups. A value below an int flag's minimum is accepted: the engine raises it to
+    that minimum."""
     entry = ENGINE_FLAGS.get(group[0][2:]) if group and group[0].startswith("--") else None
     facts = flag_table.facts(entry) if entry else {}
     kind = facts.get("type")
+    if kind == "choice" and len(group) == 2:
+        if group[1] not in facts["choices"]:    # the table's own words for another value
+            raise ValueError(f"{where}: " + facts["error"].replace("{value}", group[1]))
+        return
     if kind not in ("int", "i64", "count") or len(group) != 2:
         return
     flag, text = group
@@ -686,7 +703,7 @@ def more_samplers_on(req: dict) -> list[str]:
     return on
 
 
-def checked_sampling(req: dict) -> None:
+def checked_sampling(req: dict) -> None:  # NOSONAR -- upstream's function, not changed here
     """A request's sampling fields against SAMPLING_KEYS (the model file's rules): ValueError naming the first one out
     of range, so the request gets a 400 before streaming; a field left out or null takes the defaults.  A value is
     never changed: what passes reaches the engine as sent."""
@@ -878,6 +895,29 @@ CONVERTERS = {"int": int, "float": float, "lower": str.lower, "running-count": r
 ACTIONS = {"switch": "store_true", "append": "append", "on-off": argparse.BooleanOptionalAction}
 
 
+def engine_choice(key: str):
+    """argparse type: one of the choices of the engine flag `key`, else the flag's own `error` text of the table."""
+    flag = flag_table.facts(ENGINE_FLAGS[key])
+
+    def convert(text: str) -> str:
+        if text not in flag["choices"]:
+            said = flag["error"].replace("{value}", text)
+            raise argparse.ArgumentTypeError(said.removeprefix(f"--{key}: "))   # argparse names the option itself
+        return text
+    return convert
+
+
+def option_type(key: str, flag: dict):
+    """The argparse type of one option, None when it takes the word as it is."""
+    if flag.get("action") == "on-off":         # a switch reads no word, and Python 3.14 takes no type for it
+        return None
+    if "type" in flag:
+        return sampling_option(key.replace("-", "_")) if flag["type"] == "sampling" else CONVERTERS[flag["type"]]
+    if "choices" not in flag and key in ENGINE_FLAGS and flag_table.facts(ENGINE_FLAGS[key]).get("type") == "choice":
+        return engine_choice(key)               # a Choice of the engine, read here: the table's words for another value
+    return None
+
+
 def parser_arguments(key: str, entry: dict) -> dict:
     """The add_argument keywords of one option of the flag table's [server] section."""
     flag = flag_table.facts(entry)
@@ -889,8 +929,8 @@ def parser_arguments(key: str, entry: dict) -> dict:
         kw["action"] = ACTIONS[action]
     if "const" in flag:
         kw["const"] = flag["const"]
-    if "type" in flag:
-        kw["type"] = sampling_option(key.replace("-", "_")) if flag["type"] == "sampling" else CONVERTERS[flag["type"]]
+    if (convert := option_type(key, flag)) is not None:
+        kw["type"] = convert
     if "value" in flag:
         kw["metavar"] = flag["value"]
     if "choices" in flag:

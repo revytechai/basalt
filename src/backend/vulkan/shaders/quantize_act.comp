@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// x (f32, a multiple of 32) -> Q8_0 blocks for the integer-dot matvec: per 32 values d = amax / 127 (f32), q = round-half-even(x / d).
+// scales[b] is d; qs holds the 32 int8 of a block as 8 words, byte j in bits 8 * (j % 4) of word j / 4.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) buffer Scales { float scales[]; };
+layout(std430, binding = 2) buffer Qs { uint qs[]; };
+layout(push_constant) uniform Push { uint blocks, x_offset; } pc;
+#include "exact_div.glsl"
+
+void main() {
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint b = gl_GlobalInvocationID.x; b < pc.blocks; b += stride) {
+        float amax = 0.0;
+        for (uint j = 0u; j < 32u; ++j) amax = max(amax, abs(x[pc.x_offset + b * 32u + j]));
+        const float d = div_rne(amax, 127.0);
+        const float id = d != 0.0 ? div_rne(1.0, d) : 0.0;
+        scales[b] = d;
+        for (uint g = 0u; g < 8u; ++g) {
+            uint word = 0u;
+            for (uint j = 0u; j < 4u; ++j) {
+                const int q = int(roundEven(x[pc.x_offset + b * 32u + g * 4u + j] * id));
+                word |= (uint(q) & 0xFFu) << (8u * j);
+            }
+            qs[b * 8u + g] = word;
+        }
+    }
+}

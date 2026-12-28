@@ -1,0 +1,16 @@
+// KernelChoices::dense_matrix: the coding pass of the dense products, and the products themselves on fp16 cooperative matrices, a module a shape
+BASALT_SHADER(DenseCode, dense_code, 3, 4, false)
+BASALT_OPT_IN(DenseCode)
+BASALT_SHADER(DenseMatrixI8x8, dense_matrix_i8_8, 5, 7, false)
+BASALT_OPT_IN(DenseMatrixI8x8)
+BASALT_SHADER(DenseMatrixI8x16, dense_matrix_i8_16, 5, 7, false)
+BASALT_OPT_IN(DenseMatrixI8x16)
+BASALT_SHADER(DenseMatrixFp8x8, dense_matrix_fp8_8, 5, 7, false)
+BASALT_OPT_IN(DenseMatrixFp8x8)
+BASALT_SHADER(DenseMatrixFp8x16, dense_matrix_fp8_16, 5, 7, false)
+BASALT_OPT_IN(DenseMatrixFp8x16)
+// The BF16 products: the weights are read as BF16 values and the row's scale is made in the workgroup, so there is no scales buffer and one binding less than the int8 and the FP8 builds
+BASALT_SHADER(DenseMatrixBf16x8, dense_matrix_bf16_8, 4, 7, false)
+BASALT_OPT_IN(DenseMatrixBf16x8)
+BASALT_SHADER(DenseMatrixBf16x16, dense_matrix_bf16_16, 4, 7, false)
+BASALT_OPT_IN(DenseMatrixBf16x16)

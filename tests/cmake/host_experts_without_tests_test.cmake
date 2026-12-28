@@ -1,0 +1,63 @@
+# tests/cmake/host_experts_without_tests_test.cmake - a build with BUILD_TESTING=OFF still has the host CPU experts.
+#
+# Run as: cmake -DSOURCE=<repo> -DWORK=<scratch build dir> -DGENERATOR=<generator> -DCXX=<c++> -DCC=<cc> -P host_experts_without_tests_test.cmake
+# The library of the host's experts (kernels_cpu_host, offload_host) and the Vulkan Qwen4 model over it (model_qwen4a3b_vk) were made only
+# when BUILD_TESTING was ON, so an ordinary build of the program lacked them and silently left Vulkan Qwen4 out. This configures the
+# source again with BUILD_TESTING=OFF and no CUDA, and reads what it makes: the three targets must be there and, where the program
+# `basalt` is built (cmake/program_host.cmake), its link must name model_qwen4a3b_vk. Exit 77 (skip) on an architecture that has no CPU
+# expert kernels for a CUDA-free build.
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+set(_args -S "${SOURCE}" -B "${WORK}" "--graphviz=${WORK}/targets.dot" -DBASALT_CUDA=OFF -DBASALT_VULKAN=OFF -DBUILD_TESTING=OFF -DBASALT_PYTHON_ENV=OFF)
+if(GENERATOR)
+  list(APPEND _args -G "${GENERATOR}")
+endif()
+if(CXX)
+  list(APPEND _args "-DCMAKE_CXX_COMPILER=${CXX}")
+endif()
+if(CC)
+  list(APPEND _args "-DCMAKE_C_COMPILER=${CC}")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+if(NOT _rc EQUAL 0)
+  message(FATAL_ERROR "host_experts_without_tests_test: configure with BUILD_TESTING=OFF failed (${_rc}): ${_err}")
+endif()
+# the targets and their links, as the configure wrote them (CMake's own graph: the same for every generator)
+file(READ "${WORK}/targets.dot" _dot)
+if(NOT _dot MATCHES "\"platform\"")
+  message(FATAL_ERROR "host_experts_without_tests_test: the target graph has no platform: the check reads nothing")
+endif()
+file(GLOB _sysfiles "${WORK}/CMakeFiles/*/CMakeSystem.cmake")
+file(STRINGS ${_sysfiles} _proc REGEX "^set\\(CMAKE_SYSTEM_PROCESSOR ")
+if(NOT _proc MATCHES "\"(arm64|aarch64|ARM64|amd64|AMD64|x86_64)\"")
+  message(STATUS "host_experts_without_tests_test: no CPU expert kernels for this architecture")
+  return()
+endif()
+set(_missing "")
+foreach(_t kernels_cpu_host offload_host model_qwen4a3b_vk)
+  if(NOT _dot MATCHES "label = \"${_t}\"")
+    list(APPEND _missing ${_t})
+  endif()
+endforeach()
+if(_missing)
+  message(FATAL_ERROR "host_experts_without_tests_test: a BUILD_TESTING=OFF build lacks: ${_missing}")
+endif()
+# the program, where this build has it: its link reaches the model over the host experts
+if(_dot MATCHES "label = \"basalt\"")
+  if(NOT _dot MATCHES "\"node[0-9]+\" -> \"node[0-9]+\"")
+    message(FATAL_ERROR "host_experts_without_tests_test: the target graph has no edges")
+  endif()
+  # the graph names nodes by number: map the names, then ask for the edge models -> model_qwen4a3b_vk
+  string(REPLACE "[" "(" _dot_names "${_dot}")   # an open [ in an element keeps CMake from splitting the list there
+  string(REGEX MATCHALL "\"node[0-9]+\" \\( label = \"[^\"]+\"" _nodes "${_dot_names}")
+  foreach(_n IN LISTS _nodes)
+    string(REGEX REPLACE "\"(node[0-9]+)\" \\( label = \"([^\"]+)\"" "\\1;\\2" _pair "${_n}")
+    list(GET _pair 0 _id)
+    list(GET _pair 1 _name)
+    set(_id_of_${_name} ${_id})
+  endforeach()
+  if(NOT DEFINED _id_of_models OR NOT DEFINED _id_of_model_qwen4a3b_vk OR NOT _dot MATCHES "\"${_id_of_models}\" -> \"${_id_of_model_qwen4a3b_vk}\"")
+    message(FATAL_ERROR "host_experts_without_tests_test: the program's model library does not link model_qwen4a3b_vk")
+  endif()
+endif()
+message(STATUS "host_experts_without_tests_test: the BUILD_TESTING=OFF build has kernels_cpu_host, offload_host and model_qwen4a3b_vk")

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -35,7 +36,7 @@ PROBLEMS = 3                                # the exit code that says the proble
 
 def serves_basalt(host: str, port: int) -> bool:
     """Whether what listens on host:port is a Basalt server: its /health says `"service": "basalt"` (also while it starts, 503)."""
-    target = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    target = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)  # nosec B104 -- an address read from a setting, nothing is bound here
     url = f"http://[{target}]:{port}/health" if ":" in target else f"http://{target}:{port}/health"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -78,10 +79,45 @@ def externally_managed() -> bool:
     return bool(stdlib) and os.path.isfile(os.path.join(stdlib, "EXTERNALLY-MANAGED"))
 
 
-def package_problem(wanted: dict[str, str], installed, managed: bool = False) -> str | None:
+def pkg_answer(*args: str) -> str | None:
+    """What FreeBSD's pkg says on its first line, None when it fails, says nothing or is not there. It is never let install itself."""
+    try:
+        r = subprocess.run(["pkg", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           text=True, timeout=20, env={**os.environ, "ASSUME_ALWAYS_YES": "no"})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return (r.stdout.splitlines() or [None])[0] if r.returncode == 0 else None
+
+
+def freebsd_packaged() -> bool:
+    """True for the Python of a FreeBSD package, outside a virtual environment: externally managed in fact, but its package has
+    no EXTERNALLY-MANAGED marker, so pkg is asked whether it owns the standard library."""
+    return sys.platform.startswith("freebsd") and sys.prefix == sys.base_prefix and pkg_answer("which", "-q", os.__file__) is not None
+
+
+def pkg_fix(missing: list[str]) -> str:
+    """How to add modules to FreeBSD's Python: only packages its catalogue has are named, as it spells them."""
+    prefix = "py%d%d-" % tuple(sys.version_info[:2])
+    found = {m: pkg_answer("rquery", "-U", "-i", "%n", prefix + m) for m in missing}
+    parts = []
+    if any(found.values()):
+        parts.append("run `pkg install " + " ".join(p for p in found.values() if p) + "`")
+    unknown = [m for m, p in found.items() if not p]
+    if unknown:
+        parts.append(f"pkg lists no package for {', '.join(unknown)} with this Python: run `pkg update` and try again, or name "
+                     "another Python with --python")
+    return "; ".join(parts)
+
+
+def other_versions(wanted: dict[str, str], installed) -> list[str]:
+    return [f"{name} {have} (uv.lock: {version})" for name, version in sorted(wanted.items())
+            if (have := installed(name)) is not None and version and have != version]
+
+
+def package_problem(wanted: dict[str, str], installed, managed: bool = False, managed_fix=None) -> str | None:
     """One line for every locked package that is missing or at another version, or None. `installed(name)` is the
     version installed, None when the package is not. For an externally managed interpreter (`managed`) only a missing
-    package is a problem, and the fix is the system's package manager."""
+    package is a problem, and the fix is the system's package manager; `managed_fix(missing)` words it."""
     missing, other = [], []
     for name, version in sorted(wanted.items()):
         have = installed(name)
@@ -98,6 +134,8 @@ def package_problem(wanted: dict[str, str], installed, managed: bool = False) ->
         parts.append("has " + ", ".join(other))
     fix = ("install them with the system's package manager (the interpreter is externally managed), or name another "
            "with --python" if managed else sync_fix())
+    if managed and managed_fix is not None:
+        fix = managed_fix(missing)
     return f"the Python environment of {sys.executable} {' and '.join(parts)}: {fix}"
 
 
@@ -109,7 +147,8 @@ def installed_version(name: str) -> str | None:
         return None
 
 
-def environment_problems() -> list[str]:
+def environment_problems(freebsd: bool = False) -> list[str]:
+    """The interpreter's and its packages' problems, one line each; `freebsd` is freebsd_packaged()."""
     if sys.version_info[:2] < MIN_PYTHON:
         found = ".".join(str(v) for v in sys.version_info[:3])
         need = ".".join(str(v) for v in MIN_PYTHON)
@@ -119,7 +158,7 @@ def environment_problems() -> list[str]:
         wanted = locked_versions((ROOT / "uv.lock").read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         return [f"{ROOT / 'uv.lock'} cannot be read ({e}): download Basalt again"]
-    line = package_problem(wanted, installed_version, managed=externally_managed())
+    line = package_problem(wanted, installed_version, managed=freebsd or externally_managed(), managed_fix=pkg_fix if freebsd else None)
     return [line] if line else []
 
 
@@ -204,13 +243,17 @@ def python_checks(argv: list[str], models_dir: str | None) -> tuple[list[dict], 
     def add(id_: str, ok: bool, text: str, warn: bool = False) -> None:
         checks.append({"id": id_, "status": "fail" if not ok else "warn" if warn else "ok", "message": text})
 
-    problems = environment_problems()
+    freebsd = freebsd_packaged()
+    problems = environment_problems(freebsd)
     for line in problems:
         add("python", False, line)
     disk = None
     if not problems:
-        packages = "the packages uv.lock names" if externally_managed() else "the packages uv.lock pins"
-        add("python", True, f"Python {sys.version.split()[0]} ({sys.executable}) with {packages}")
+        other = other_versions(locked_versions((ROOT / "uv.lock").read_text(encoding="utf-8")), installed_version) if freebsd else []
+        packages = "the packages uv.lock names" if freebsd or externally_managed() else "the packages uv.lock pins"
+        if other:
+            packages = "FreeBSD's packages, which are not the versions Basalt is tested with: " + ", ".join(other)
+        add("python", True, f"Python {sys.version.split()[0]} ({sys.executable}) with {packages}", warn=bool(other))
         try:
             for id_, ok, text in settings_checks(argv):
                 add(id_, ok, text)
@@ -262,7 +305,7 @@ def main(argv: list[str]) -> int:
     for c in checks:
         if c["status"] == "fail":
             print(f"{tag}: error: {c['message']}", file=sys.stderr)
-        elif not quiet:
+        elif not quiet or (c["id"], c["status"]) == ("python", "warn"):     # before `basalt serve` starts, too
             print(f"{tag}: {'warning: ' if c['status'] == 'warn' else ''}{c['message']}", file=sys.stderr)
     return PROBLEMS if any(c["status"] == "fail" for c in checks) else 0
 

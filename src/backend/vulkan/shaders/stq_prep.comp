@@ -1,0 +1,49 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// STQ-Trellis activation prep: for one token's block of 128 values, q = H (suh * x) quantised to signed 15 bits, d = amax / 16384, as the
+// CPU's stq_prep does it. One workgroup a (block, token); the 128-point transform is seven butterfly stages in shared memory with a barrier
+// between them (the CPU's order, so the floats are the CPU's), the largest magnitude is an exact max over a fixed tree, and nothing reads a
+// subgroup size. A block whose amax is below 2^-100 is all zeros.
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) readonly buffer Suh { uint suh[]; };   // f16 halves, two a word
+layout(std430, binding = 2) buffer Qi { int qi[]; };
+layout(std430, binding = 3) buffer D { float dscale[]; };
+layout(push_constant) uniform Push { uint n_in, x_offset, suh_offset, qi_offset, d_offset; float had_scale; } pc;
+#include "tree64.glsl"
+#include "exact_div.glsl"
+
+const uint kBlock = 128u;
+const float kMinAmax = 7.8886090522101181e-31;         // 2^-100 = 0x0D800000, a literal: old glslang refuses a call here
+const float kCodeMax = 16384.0;                        // |q| <= 2^14
+shared float g_h[kBlock];
+
+float f16_at(uint idx) { return unpackHalf2x16(suh[idx >> 1u])[idx & 1u]; }
+
+void main() {
+    const uint block = gl_WorkGroupID.x, token = gl_WorkGroupID.y, lid = gl_LocalInvocationID.x;
+    const uint xbase = pc.x_offset + token * pc.n_in + block * kBlock, sbase = pc.suh_offset + block * kBlock;
+    for (uint i = lid; i < kBlock; i += kLocal) {
+        precise float p = x[xbase + i] * f16_at(sbase + i);
+        g_h[i] = p;
+    }
+    barrier();
+    for (uint len = 1u; len < kBlock; len <<= 1u) {
+        const uint j = (lid / len) * 2u * len + (lid % len);
+        precise float a = g_h[j] + g_h[j + len];
+        precise float c = g_h[j] - g_h[j + len];
+        g_h[j] = a;
+        g_h[j + len] = c;
+        barrier();
+    }
+    precise float v0 = g_h[lid] * pc.had_scale;
+    precise float v1 = g_h[lid + kLocal] * pc.had_scale;
+    const float amax = tree_max(max(abs(v0), abs(v1)));
+    const bool live = amax >= kMinAmax;
+    precise float inv = live ? div_rne(kCodeMax, amax) : 0.0;   // exact: a driver's division may be a few ulp off, and a code beside a tie then moves
+    const uint qbase = pc.qi_offset + token * pc.n_in + block * kBlock;
+    precise float s0 = v0 * inv;
+    precise float s1 = v1 * inv;
+    qi[qbase + lid] = int(roundEven(s0));
+    qi[qbase + lid + kLocal] = int(roundEven(s1));
+    if (lid == 0u) dscale[pc.d_offset + token * (pc.n_in / kBlock) + block] = live ? div_rne(amax, kCodeMax) : 0.0;
+}

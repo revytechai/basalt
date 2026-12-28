@@ -1,0 +1,118 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// stq_rows.comp across the experts of a layer: one invocation a weight row of a JOB (the consecutive pairs of one expert, `groups` the first pair and the count), the row decoded once and
+// dotted with each of the job's tokens' q15 codes, exactly the arithmetic of stq_rows.comp (the same integer decode, the same lane sums, the same fma into the f32 accumulator), so a
+// token's row is the bits stq_rows gives it alone. The job's expert, rate and blob come from the tables (stq_batch.glsl) and the rate's constants from the table below; the dispatch of
+// bank `pc.bank` does the jobs whose blob is in that bank.
+//   mode 0: the gate's and the up's rows, workgroup row y = which * n_groups + job, which = 0 the gate, 1 the up; the matrix is the blob's [which] one, n_in = H, n_out = F.
+//   mode 1: the down's rows, y = job; n_in = F, n_out = H.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Blobs { uint blob_words[]; };
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) readonly buffer Types { int types[]; };
+layout(std430, binding = 3) readonly buffer Table { int table[]; };
+layout(std430, binding = 4) readonly buffer Groups { int groups[]; };
+layout(std430, binding = 5) readonly buffer Qi { int qi[]; };
+layout(std430, binding = 6) readonly buffer D { float dscale[]; };
+layout(std430, binding = 7) buffer Out { float o[]; };
+layout(push_constant) uniform Push {
+    uint H, F, C, blob_base, bank, bank_bytes, n_banks, ids_offset, types_offset, groups_offset, n_groups;
+    uint mode, n_in, act_rows, x_offset, qi_offset, d_offset, v_offset, out_offset, out_rows;
+    float had_scale;
+} pc;
+#include "stq_batch.glsl"
+
+const uint kMaxTokens = 16u;
+const uint kTile = 16u, kBlockTiles = 8u, kBlock = 128u;
+const float kInvBlockScale = 1.0 / 4096.0;
+
+// the PAIR1 codebook's row of each rate n = 24 + 2 i (the CPU kernels' table, vk_ops_stq.cpp's too)
+const uint kMult[21] = uint[21](0x58F41BF3u, 0x58F41BF3u, 0x7AA2BE15u, 0x7B229E11u, 0x3B22BE15u, 0x46C63E17u, 0x46C63E17u, 0x46C63E17u, 0x46C63E17u, 0xF75D60FFu, 0xF75D60FFu,
+                                0xF75D60FFu, 0xF75D60FFu, 0xF75D60FFu, 0xF75D60FFu, 0xF75D60FFu, 0x82439F67u, 0xE2C7FC0Du, 0xE2C7FC0Du, 0xE2C7FC0Du, 0xE2C7FC0Du);
+const uint kRot[21] = uint[21](3u, 3u, 3u, 3u, 3u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u, 19u);
+const uint kMask0[21] = uint[21](0x8ED78C13u, 0x8ED78C13u, 0x8ED78C13u, 0x8ED78C13u, 0x8ED78C13u, 0x8F9A8E6Eu, 0x8F9A8E6Eu, 0x8E6E8F9Au, 0x8F9A8E6Eu, 0x8E6E8F9Au, 0x8E6E8F9Au,
+                                 0x8E6E8F9Au, 0x8E6E8F9Au, 0x8E6E8F9Au, 0x8E6E8F9Au, 0x8E6E8F9Au, 0x8E6E8F9Au, 0x8F408FB0u, 0x8F408FA0u, 0x8F408FA0u, 0x8F408FA0u);
+const uint kMask1[21] = uint[21](0x8EEE8C03u, 0x8EEE8C03u, 0x8ECE8C03u, 0x8ECE8C03u, 0x8ECE8C03u, 0x8E258FFEu, 0x8E258FFEu, 0x8E258FFEu, 0x8E258FFEu, 0x8E258FFEu, 0x8E258FFEu,
+                                 0x8E258FFEu, 0x8E258FFEu, 0x8E258FFEu, 0x8E258FFEu, 0x8E258FFEu, 0x8E258FAEu, 0x8F918F89u, 0x8F118FC9u, 0x8F118FC9u, 0x8F118FC9u);
+
+int half_signed(uint raw, uint mask_abs) {
+    const int x = int(raw & mask_abs);
+    const int u = x + (x > 2048 ? x - 2048 : 0);
+    const int mag = u + (u > 4096 ? u - 4096 : 0);
+    return (raw & 0x8000u) != 0u ? -mag : mag;
+}
+
+// the 16-bit window that ends at bit e of a tail-biting tile of n / 2 words starting at word tile_word of the binding
+uint window16(uint tile_word, uint e, uint n) {
+    const uint nw = n >> 1u, hi = (e - 1u) >> 5u, lo = (hi + nw - 1u) % nw;
+    const uint a = blob_words[tile_word + lo], b = blob_words[tile_word + hi], sh = (hi + 1u) * 32u - e;
+    return (sh == 0u ? b : (b >> sh) | (a << (32u - sh))) & 0xFFFFu;
+}
+
+void main() {
+    const uint y = gl_WorkGroupID.y;   // uniform over the workgroup
+    const uint which = pc.mode == 0u ? y / pc.n_groups : 0u, job = pc.mode == 0u ? y % pc.n_groups : y;
+    const uint first = uint(groups[pc.groups_offset + 2u * job]), nt = min(uint(groups[pc.groups_offset + 2u * job + 1u]), kMaxTokens);
+    if (nt == 0u) return;   // a room of the groups table the device-built plan did not use (MoePlanArgs)
+    uint blob, type;
+    if (!stq_locate(first, blob, type)) return;
+    const uint n_in = pc.mode == 0u ? pc.H : pc.F, n_out = pc.mode == 0u ? pc.F : pc.H;
+    const uint row = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    if (row >= n_out) return;   // no work for the invocation (the workgroup is uniform in everything above)
+    const uint n = stq_rate(type), ri = type - kStqTypeBase, m = stq_matrix_bytes(type);
+    const uint mult = kMult[ri], rot = kRot[ri], mask0 = kMask0[ri], mask1 = kMask1[ri];
+    const uint tr_word_offset = (blob + (pc.mode == 0u ? which * m : 2u * m)) >> 2u;
+    const uint blocks = n_in / kBlock;
+    uint qbase, dbase, obase;
+    if (pc.mode == 0u) {
+        qbase = pc.qi_offset + (which * pc.C + first) * pc.H;
+        dbase = pc.d_offset + (which * pc.C + first) * blocks;
+        obase = pc.out_offset + (which * pc.C + first) * pc.F;
+    } else {
+        qbase = pc.qi_offset + first * pc.F;
+        dbase = pc.d_offset + first * blocks;
+        obase = pc.out_offset + first * pc.H;
+    }
+    const uint band = row >> 4u, o_in = row & 15u, c = o_in >> 3u, ob = o_in & 7u;
+    const uint it = n_in / kTile;
+    const uint m0lo = mask0 & 0x0FFFu, m0hi = (mask0 >> 16u) & 0x0FFFu, m1lo = mask1 & 0x0FFFu, m1hi = (mask1 >> 16u) & 0x0FFFu;
+    precise float acc[kMaxTokens];
+    for (uint t = 0u; t < kMaxTokens; ++t) acc[t] = 0.0;
+    for (uint b = 0u; b < blocks; ++b) {
+        precise float blk[kMaxTokens][4];
+        for (uint t = 0u; t < kMaxTokens; ++t) blk[t] = float[4](0.0, 0.0, 0.0, 0.0);
+        for (uint kh = 0u; kh < 4u; ++kh) {
+            int qacc[kMaxTokens][4];
+            for (uint t = 0u; t < kMaxTokens; ++t) qacc[t] = int[4](0, 0, 0, 0);
+            for (uint k = 2u * kh; k < 2u * kh + 2u; ++k) {
+                const uint kt = kBlockTiles * b + k;
+                const uint tile_word = tr_word_offset + ((band >> 1u) * it + kt) * n + (band & 1u) * (n >> 1u);
+                int w[16];
+                for (uint mm = 0u; mm < 4u; ++mm)
+                    for (uint u = 0u; u < 2u; ++u) {
+                        const uint j = 16u * ob + 4u * mm + 2u * c + u;
+                        const uint cw = window16(tile_word, ((2u * j + 2u) * n) >> 4u, n);
+                        const uint prod = cw * mult;
+                        const uint rotated = (prod << rot) | (prod >> (32u - rot));
+                        w[2u * mm + 8u * u] = half_signed(prod & 0xFFFFu, m0lo) + half_signed(prod >> 16u, m0hi);
+                        w[2u * mm + 8u * u + 1u] = half_signed(rotated & 0xFFFFu, m1lo) + half_signed(rotated >> 16u, m1hi);
+                    }
+                for (uint t = 0u; t < nt; ++t) {
+                    const uint q = qbase + t * n_in + kTile * kt;
+                    qacc[t][0] += w[0] * qi[q] + w[1] * qi[q + 1u] + w[4] * qi[q + 4u] + w[5] * qi[q + 5u];
+                    qacc[t][1] += w[2] * qi[q + 2u] + w[3] * qi[q + 3u] + w[6] * qi[q + 6u] + w[7] * qi[q + 7u];
+                    qacc[t][2] += w[8] * qi[q + 8u] + w[9] * qi[q + 9u] + w[12] * qi[q + 12u] + w[13] * qi[q + 13u];
+                    qacc[t][3] += w[10] * qi[q + 10u] + w[11] * qi[q + 11u] + w[14] * qi[q + 14u] + w[15] * qi[q + 15u];
+                }
+            }
+            for (uint t = 0u; t < nt; ++t)
+                for (uint lane = 0u; lane < 4u; ++lane) blk[t][lane] += float(qacc[t][lane]);
+        }
+        for (uint t = 0u; t < nt; ++t) {
+            precise float d = dscale[dbase + t * blocks + b] * kInvBlockScale;
+            precise float s = (blk[t][0] + blk[t][2]) + (blk[t][1] + blk[t][3]);
+            acc[t] = fma(s, d, acc[t]);
+        }
+    }
+    for (uint t = 0u; t < nt; ++t) o[obase + t * n_out + row] = acc[t];
+}

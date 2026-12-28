@@ -1,0 +1,109 @@
+#version 450
+// The gated delta-net's recurrence and its closing norm, for a window of rows: one workgroup a value head, an invocation a state column j (the
+// columns never meet in the recurrence, so no barrier is needed inside it); the head's state, [S rows][h_v][S cols], is read and written in place.
+// Per row, in order (row t sees what row t - 1 left):
+//   g = exp(gate); kv = S^T k (the state BEFORE the decay); delta = (v - g kv) beta; S <- g S + k delta  (the decay before the rank-1 update);
+//   o = (S^T q) / sqrt(S_dim); y = o * rsqrt(mean(o^2) + eps) * gamma * sigmoid(z).
+// The mean of the squares is over the head's S_dim outputs, summed by a fixed tree, so the result does not depend on the subgroup size.
+// q at channel 0, k at h_k S, v at 2 h_k S of the row of h; value head h meets key head h % h_k.
+//
+// ONE PASS OVER THE STATE: row t's update leaves S_t, and row t + 1's kv is the sum over S_t of the values just written, so the update of row t also sums
+// the next row's kv, with the next row's k. Only row 0 walks the state for a kv of its own. A row therefore reads its column once and writes it once,
+// where it read it twice and wrote it once.
+// THE BITS DO NOT MOVE: the next row's kv is the same chain of fma, in the same order, over the same values (the state row t leaves, and the next row's
+// k), starting at 0, as the walk the row after had of its own: the state a row reads is the one it wrote, bit for bit.
+// The next row's k is in shared memory beside this row's k: g_k holds two slots, in turn (slot t & 1 is row t's k, the other slot is row t + 1's).
+layout(local_size_x = 128) in;
+#ifdef STATE_OUT
+layout(std430, binding = 0) readonly buffer State { float state[]; };
+#else
+layout(std430, binding = 0) buffer State { float state[]; };
+#endif
+layout(std430, binding = 1) readonly buffer H { float h[]; };
+layout(std430, binding = 2) readonly buffer Gate { float gate[]; };
+layout(std430, binding = 3) readonly buffer Beta { float beta[]; };
+layout(std430, binding = 4) readonly buffer Z { float z[]; };
+layout(std430, binding = 5) readonly buffer Gamma { float gamma[]; };
+layout(std430, binding = 6) buffer Y { float y[]; };
+layout(push_constant) uniform Push {
+    uint rows, h_k, h_v, s, channels, h_offset, gate_offset, beta_offset, z_offset, gamma_offset, y_offset, state_offset;
+    float eps;
+#ifdef STATE_OUT
+    uint out_offset;
+#endif
+} pc;
+// STATE_OUT: the state is only read, by row 0, and the rows leave theirs in another buffer of the same shape: the same sums in the same order.
+#ifdef STATE_OUT
+layout(std430, binding = 7) buffer StateOut { float state_out[]; };
+#define AFTER(i) state_out[pc.out_offset + head * S + tid + (i) * stride]
+#define BEFORE(i) (t == 0u ? state[col + (i) * stride] : AFTER(i))
+#else
+#define AFTER(i) state[col + (i) * stride]
+#define BEFORE(i) state[col + (i) * stride]
+#endif
+
+const uint kLocal = 128u;
+// The state is read eight values at a time: the loads go out together and the sums follow in their old order, since an invocation that waits for one value after the other waits S times a row.
+#define EIGHT(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
+#define READ(n) const float s##n = BEFORE(i + uint(n));
+#define DOT(n) kv = fma(s##n, g_k[par][i + uint(n)], kv);
+#define STEP(n) const float w##n = fma(g, s##n, g_k[par][i + uint(n)] * delta); o = fma(w##n, g_q[i + uint(n)], o);
+// The next row's kv, over the values this row leaves: the same chain of fma, in the same order, over the same values as the walk the next row had of its own.
+#define NEXT(n) if (more) kv_next = fma(w##n, g_k[1u - par][i + uint(n)], kv_next);
+#define WRITE(n) AFTER(i + uint(n)) = w##n;
+shared float g_k[2][kLocal], g_q[kLocal], g_red[kLocal];
+
+void main() {
+    const uint head = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x;   // uniform over the workgroup
+    const bool live = tid < pc.s;
+    const uint qh = head % pc.h_k, S = pc.s;
+    // The first row's k, in the slot the first row reads: the rows after it find their own k in the slot the row before wrote.
+    if (live) g_k[0][tid] = h[pc.h_offset + (pc.h_k + qh) * S + tid];
+    float kv = 0.0;   // this row's kv: row 0 walks the state for it, every row after it is given the sum the row before made
+    for (uint t = 0u; t < pc.rows; ++t) {
+        const uint par = t & 1u;              // this row's k is in slot par, the next row's in the other slot
+        const bool more = t + 1u < pc.rows;   // the last row of the call sums no next kv
+        float kv_next = 0.0;
+        if (live) {
+            // The next row's k, in the slot the row before read: the barrier at the end of that row is what lets this write.
+            if (more) g_k[1u - par][tid] = h[pc.h_offset + (t + 1u) * pc.channels + (pc.h_k + qh) * S + tid];
+            g_q[tid] = h[pc.h_offset + t * pc.channels + qh * S + tid];
+        }
+        barrier();   // g_k and g_q: the row's k and q are written by every invocation before any of them reads them
+        float oc = 0.0;
+        if (live) {
+            const float g = exp(gate[pc.gate_offset + t * pc.h_v + head]), b = beta[pc.beta_offset + t * pc.h_v + head];
+            const float v = h[pc.h_offset + t * pc.channels + 2u * pc.h_k * S + head * S + tid];
+            const uint col = pc.state_offset + head * S + tid, stride = pc.h_v * S;
+            uint i = 0u;
+            if (t == 0u) {
+                // The first row's kv: the state as it came, before the update.
+                for (; i + 7u < S; i += 8u) { EIGHT(READ) EIGHT(DOT) }
+                for (; i < S; ++i) kv = fma(BEFORE(i), g_k[par][i], kv);
+            }
+            const float delta = (v - g * kv) * b;
+            float o = 0.0;
+            for (i = 0u; i + 7u < S; i += 8u) { EIGHT(READ) EIGHT(STEP) EIGHT(NEXT) EIGHT(WRITE) }
+            for (; i < S; ++i) {
+                const float s_new = fma(g, BEFORE(i), g_k[par][i] * delta);
+                o = fma(s_new, g_q[i], o);
+                if (more) kv_next = fma(s_new, g_k[1u - par][i], kv_next);
+                AFTER(i) = s_new;
+            }
+            oc = o * inversesqrt(float(S));
+        }
+        kv = kv_next;   // the next row's kv: the sum this row made over the values it leaves
+        g_red[tid] = oc * oc;
+        barrier();   // g_red: the squares are written by every invocation before the tree reads them
+        for (uint half_size = kLocal / 2u; half_size > 0u; half_size >>= 1u) {
+            if (tid < half_size) g_red[tid] += g_red[tid + half_size];
+            barrier();
+        }
+        if (live) {
+            const float scale = inversesqrt(g_red[0] / float(S) + pc.eps);
+            const float zz = z[pc.z_offset + t * pc.h_v * S + head * S + tid];
+            y[pc.y_offset + t * pc.h_v * S + head * S + tid] = oc * scale * gamma[pc.gamma_offset + tid] * (1.0 / (1.0 + exp(-zz)));
+        }
+        barrier();   // g_k and g_q: every invocation is done reading them, so the next row may write over them
+    }
+}

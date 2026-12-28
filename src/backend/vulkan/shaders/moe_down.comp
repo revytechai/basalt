@@ -1,0 +1,61 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// y[pair][row] = down_row . h[pair] (NVFP4: times the tail's down scale at tail_off + 8): one workgroup per (row, pair). The down rows
+// start at blob_base + e * blob_bytes + up_off (the push's name for the matrix offset here). An id outside the blobs writes NaN.
+// The BANKED and ADDRESS forms are moe_gate_up.comp's.
+#ifdef ADDRESS
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Blob { uint words[]; };
+Blob blob_ptr;
+#define BLOB_WORD(i) blob_ptr.words[i]
+#else
+layout(std430, binding = 0) readonly buffer Blobs { uint blob_words[]; };
+#endif
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) readonly buffer Act { float act[]; };
+layout(std430, binding = 3) buffer Out { float o[]; };
+#if defined(BANKED) || defined(ADDRESS)
+layout(std430, binding = 4) readonly buffer Table { int table[]; };
+layout(push_constant) uniform Push {
+    uint blob_base, blob_bytes, n_blobs, ids_offset, act_offset, out_offset, n_in, n_rows, act_div, row_bytes, up_off, tail_off;
+    float limit;
+    uint bank, bank_bytes, n_banks;
+} pc;
+#else
+layout(push_constant) uniform Push {
+    uint blob_base, blob_bytes, n_blobs, ids_offset, act_offset, out_offset, n_in, n_rows, act_div, row_bytes, up_off, tail_off;
+    float limit;
+} pc;
+#endif
+#include "fp4_decode.glsl"
+
+void main() {
+    const uint row = gl_WorkGroupID.x, pair = gl_WorkGroupID.y;   // uniform over the workgroup
+    const uint e = uint(ids[pc.ids_offset + pair]);
+    if (e >= pc.n_blobs) {
+        if (gl_LocalInvocationID.x == 0u) o[pc.out_offset + pair * pc.n_rows + row] = uintBitsToFloat(0x7FC00000u);
+        return;
+    }
+#if defined(ADDRESS)
+    blob_ptr = Blob(uvec2(uint(table[2u * e]), uint(table[2u * e + 1u])));
+    const uint blob = 0u;
+#elif defined(BANKED)
+    const uint bank_of = uint(table[2u * e]);
+    if (bank_of >= pc.n_banks) {   // no such bank: bank 0's dispatch writes the NaN, once
+        if (pc.bank == 0u && gl_LocalInvocationID.x == 0u) o[pc.out_offset + pair * pc.n_rows + row] = uintBitsToFloat(0x7FC00000u);
+        return;
+    }
+    if (bank_of != pc.bank) return;   // another bank's dispatch does this pair
+    const uint off = uint(table[2u * e + 1u]);
+    if (off > pc.bank_bytes || pc.bank_bytes - off < pc.blob_bytes) {   // the blob must lie wholly inside its bank
+        if (gl_LocalInvocationID.x == 0u) o[pc.out_offset + pair * pc.n_rows + row] = uintBitsToFloat(0x7FC00000u);
+        return;
+    }
+    const uint blob = pc.blob_base + off;
+#else
+    const uint blob = pc.blob_base + e * pc.blob_bytes;
+#endif
+    const float y = row_dot(blob + pc.up_off + row * pc.row_bytes, pc.act_offset + (pair / pc.act_div) * pc.n_in, pc.n_in);
+    if (gl_LocalInvocationID.x == 0u) o[pc.out_offset + pair * pc.n_rows + row] = expert_output(y, blob);
+}

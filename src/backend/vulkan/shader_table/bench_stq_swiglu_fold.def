@@ -1,0 +1,3 @@
+// the negative control of the SwiGLU sweep (exact_exp.glsl with -DBASALT_EXP_FOLD)
+BASALT_SHADER(BenchStqSwigluFold, bench_stq_swiglu_fold, 3, 5, false)
+BASALT_OPT_IN(BenchStqSwigluFold)

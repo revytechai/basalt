@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& kv : o.sets) set_arg(args, kv.first, kv.second);
     if (!o.spec.empty()) set_arg(args, "--spec", o.spec);
+    if (!o.backend.empty()) set_arg(args, "--backend", o.backend);
     if (o.model.empty() && o.config.empty()) for (const auto& a : o.passthrough) args.push_back(a);
     else merge_args(args, o.passthrough);
     if (!o.config.empty() && !config_defaults(o, engine_bin, args, err)) {
@@ -129,7 +130,8 @@ int main(int argc, char** argv) {
     // the model, then the cards as the run has them (cards, mode, shares), then `tail`: what a plan probe passes the engine
     const auto probe_args = [&](const std::string& model, const std::vector<std::string>& tail) {
         std::vector<std::string> v = {"--model", model, "--gpu", probe_gpu};
-        for (const char* flag : {"--gpu-mode", "--gpu-share"})
+        // the plan comes from the backend and the device the run will use (a device other than CUDA's answers for itself), wherever they were set
+        for (const char* flag : {"--backend", "--device", "--gpu-mode", "--gpu-share"})
             if (has_arg(args, flag)) v.insert(v.end(), {flag, arg_value(args, flag)});
         v.insert(v.end(), tail.begin(), tail.end());
         return v;

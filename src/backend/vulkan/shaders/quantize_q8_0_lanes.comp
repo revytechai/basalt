@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// quantize_q8_0_values.comp with a LANE an element instead of an invocation a block: a workgroup of 256 invocations takes 8 blocks, the 32 lanes of a block each read one value, the block's
+// amax is a tree over the lanes (a maximum of absolute values is exact in any order), and every lane then makes the block's scale and multiplier the same way (the same code as q8_block_params)
+// and rounds its own value. The result is the f32 values a Q8_0 dot reads back, the same bits as quantize_q8_0_values.comp for every finite input; the serial 32-value scan per block
+// that bounded the dependent chain of the 64 blocks of an activation is gone.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) buffer Out { float o[]; };
+layout(push_constant) uniform Push { uint blocks, x_offset, out_offset, rule; } pc;
+#include "q8_quant.glsl"
+
+shared float g_amax[256];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint lane = tid & 31u, first = tid & ~31u;
+    const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint blk = group * 8u + (tid >> 5u);
+    const bool live = blk < pc.blocks;
+    const float v = live ? x[pc.x_offset + blk * 32u + lane] : 0.0;
+    g_amax[tid] = abs(v);
+    barrier();
+    for (uint s = 16u; s > 0u; s >>= 1u) {
+        if (lane < s) g_amax[tid] = max(g_amax[tid], g_amax[tid + s]);
+        barrier();
+    }
+    const float amax = g_amax[first];
+    if (!live) return;
+    precise float d_ = div_rne(amax, 127.0);
+    float id;
+    if (pc.rule == 1u) id = amax != 0.0 ? div_rne(127.0, amax) : 0.0;
+    else id = d_ != 0.0 ? div_rne(1.0, d_) : 0.0;
+    const float d = f16_bits_to_f32(f32_to_f16_bits(d_));
+    const int code = q8_code(v, id);
+    const bool finite_d = !isinf(d) && !isnan(d);
+    precise float r = code != 0 ? d * float(code) : (finite_d ? 0.0 : uintBitsToFloat(0x7FC00000u));
+    o[pc.out_offset + blk * 32u + lane] = r;
+}

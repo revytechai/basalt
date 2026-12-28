@@ -217,6 +217,11 @@ void tail_window() {
         for (const int e0 : {0, 4, 15}) counters = counters && window_counter(d, e0) + (uint64_t) e0 == d;
     check(counters, "a folded row's counter plus its forced rows is the draw index");
 
+    using basalt::program::serve::draft_entries;
+    check(draft_entries(1, 16, 1) + 1 >= 16, "drafts: a scoring window wider than the serving one has an entry for each row after its first");
+    check(draft_entries(8, 8, 1) == 8 && draft_entries(8, 0, 1) == 8, "drafts: a session whose scoring window is its serving one keeps the serving window's entries");
+    check(draft_entries(1, 0, 6) == 6 && draft_entries(4, 16, 20) == 20, "drafts: a first window that reads a prompt's tail has its rows' entries");
+
     // a prompt of 12 tokens, its tail from 5 folded into one window: the last row sees what plain decode of the last token sees
     const int32_t prompt[12] = {3, 9, 4, 9, 7, 1, 9, 4, 2, 8, 6, 9};
     const int n = 12, at = 5, T = n - at, h = 6;

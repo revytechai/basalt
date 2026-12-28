@@ -119,6 +119,26 @@ see through it, so a launcher turns it off. Without one, files that belong toget
 (`cmake/batches.cmake`), so a name that a file keeps to itself must not appear in its neighbours; `tools/check_batches.py
 build` says which ones do.
 
+## Without CUDA
+
+`-DBASALT_CUDA=OFF` builds on a host with no CUDA toolkit, FreeBSD included, and makes a `basalt` that needs no NVIDIA library to
+start. It runs Qwen4-35B-A3B on the Vulkan backend, through `basalt --model` and `basalt serve`, with the limits listed on
+[its page](backends/vulkan.md); every other model is refused by name. The Vulkan backend needs the Vulkan headers and `glslc`, and the CPU expert
+kernels Qwen4 uses. Where a build without CUDA has none for the processor, the configure stops and says so:
+
+```sh
+cmake -S . -B build-nocuda -DBASALT_CUDA=OFF -DBASALT_VULKAN=ON -DBASALT_PYTHON_ENV=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-nocuda -j 8 --target basalt
+build-nocuda/bin/basalt --list-backends
+```
+
+On FreeBSD, `basalt serve` runs on the packaged Python with FreeBSD's own packages. Their versions may differ from `uv.lock`; a
+warning names each difference at the start. A module that is missing stops the start, with the `pkg install` line that adds it:
+
+```sh
+pkg install python3 py312-numpy py312-Jinja2 py312-markupsafe py312-regex py312-pyyaml py312-tqdm py312-pillow py312-pypdf py312-psutil
+```
+
 ## Optional host optimizations
 
 These three settings are disabled by default and work independently on Linux with GCC for C, C++ and the nvcc host passes.
@@ -195,6 +215,17 @@ For single-configuration generators, Basalt defaults to `Release` when no build 
 An unknown id or an empty value stops the configure and names the valid ids. A pack of a model the build left out fails at load with
 `architecture is 'deepseek41', a Basalt model this build left out (built with BASALT_MODELS=qwen4exp); rebuild with cmake
 -DBASALT_MODELS="qwen4exp;deepseek41" to load it`. The value is kept in the build folder's cache: to change it, pass the option again (`-DBASALT_MODELS=all` goes back to the defaults).
+
+## The CPU expert kernels without CUDA (x86-64 and Arm64)
+
+`-DBASALT_CUDA=OFF` builds the CPU expert kernels, the pool and their tests as the library `kernels_cpu_host` (cmake/kernels_cpu_host.cmake), for the
+Vulkan backend's Qwen4 and the offload tests, where the host has no CUDA toolkit. On Arm64 it is the NEON set. On x86-64 (AMD64, `x86_64`; FreeBSD
+says `amd64`) it is the engine build's `kernels_cpu`, file for file and flag for flag: every instruction set rung (AVX, AVX2, AVX-VNNI, AVX-512 with
+and without VBMI) is its own file with its own flags, and the run-time probes (`cpu_avx2_ok`, `cpu_avxvnni_ok`, `cpu_avx512_ok`, ...) pick among them,
+so one binary runs on a CPU with AVX2 only and uses more where there is more. Nothing outside the rung files is compiled with a rung's flags, so a CPU
+without AVX-512 never executes an AVX-512 instruction. The compiler must take `-mavx512vbmi`, `-mavxvnni` and `-mavxvnniint8` (Clang 16 or GCC 13 or later);
+configure says so when it does not. The tests are named `x86host_*` (`ctest -R x86host`); a rung the CPU lacks is a skip (77), not a failure, and
+`x86host_cpu_rungs` prints which rungs this machine has. `x86host_sources_test` keeps the host library's source list and flags equal to the engine's.
 
 ## Tests
 

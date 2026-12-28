@@ -1,8 +1,8 @@
 // src/core/expert_worker.cpp - see basalt/core/expert_worker.hpp
 #include "basalt/core/expert_worker.hpp"
+#include "basalt/platform/clock.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <cstring>

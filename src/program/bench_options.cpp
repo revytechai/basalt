@@ -73,6 +73,15 @@ std::string community_submitter_error(const Options& o, std::string& err) {
     return err;
 }
 
+/// The options that say where the engine runs, each with its text: the backend and the cards.
+static std::string* device_option(Options& o, const std::string& a) {
+    if (a == "--backend") return &o.backend;
+    if (a == "--gpu") return &o.gpu;
+    if (a == "--gpu-mode") return &o.gpu_mode;
+    if (a == "--gpu-share") return &o.gpu_share;
+    return nullptr;
+}
+
 bool parse_args(int argc, char** argv, Options& o, std::string& err) {
     bool power_label_set = false;
     for (int i = 1; i < argc; ++i) {
@@ -105,9 +114,7 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
         } else if (a == "--engine") o.engine = next("--engine");
         else if (a == "--spec") o.spec = next("--spec");
         else if (a == "--community") o.community = true;
-        else if (a == "--gpu") o.gpu = next("--gpu");
-        else if (a == "--gpu-mode") o.gpu_mode = next("--gpu-mode");
-        else if (a == "--gpu-share") o.gpu_share = next("--gpu-share");
+        else if (std::string* where = device_option(o, a)) *where = next(a.c_str());
         else if (a == "--hardware") o.hardware = true;
         else if (a == "--submitter") o.submitter = next("--submitter");
         else if (a == "--notes") o.notes = next("--notes");
@@ -249,7 +256,7 @@ bool config_defaults(const Options& o, const std::string& engine, std::vector<st
     const std::vector<std::string> given = args;   // (the config may have a flag several times: --adapter)
     for (const auto& word : split(*reply, '\0')) {
         if (word.starts_with("--"))
-            keep = !has_arg(given, word) && !(word == "--gpu" && !o.gpu.empty()) &&
+            keep = !has_arg(given, word) && !(word == "--backend" && !o.backend.empty()) && !(word == "--gpu" && !o.gpu.empty()) &&
                    !(word == "--gpu-mode" && !o.gpu_mode.empty()) && !(word == "--gpu-share" && !o.gpu_share.empty());
         if (keep) args.push_back(word);
     }

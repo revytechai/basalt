@@ -1,0 +1,56 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The gate half of the per-layer n-gram block, one workgroup per stream g of the residual stack:
+//   nk = rms_norm(key[g]) * norm_key[g],  nq = rms_norm(hidden[g]) * norm_query[g]       (eps 1e-6)
+//   s = sum_d nk * nq / sqrt(n);  gate[g] = sigmoid(sign(s) * sqrt(max(|s|, 1e-6)))
+//   gated[g][d] = value[d] * gate[g];  normalized[g] = rms_norm(gated[g]) * norm_conv[g]
+// -DROWS: a window of rows, one workgroup a (stream, row): each of the parts holds its rows one after another, and a row's sums are the single row's.
+// key, value, gate, gated and normalized live in one scratch buffer (offsets in elements); every sum is a fixed tree over 64 invocations.
+layout(std430, binding = 0) buffer Scratch { float s[]; };
+layout(std430, binding = 1) readonly buffer Hidden { float hidden[]; };
+layout(std430, binding = 2) readonly buffer NormKey { float norm_key[]; };
+layout(std430, binding = 3) readonly buffer NormQuery { float norm_query[]; };
+layout(std430, binding = 4) readonly buffer NormConv { float norm_conv[]; };
+layout(push_constant) uniform Push {
+    uint n, hc, key_offset, value_offset, gate_offset, gated_offset, normalized_offset, hidden_offset, nk_offset, nq_offset, nc_offset;
+    float eps, inv_sqrt_n;
+} pc;
+#include "tree64.glsl"
+
+void main() {
+    const uint g = gl_WorkGroupID.x;
+    if (g >= pc.hc) return;   // uniform over the workgroup
+#ifdef ROWS
+    const uint t = gl_WorkGroupID.y, base = t * pc.hc * pc.n + g * pc.n, value_base = t * pc.n, gate_at = t * pc.hc + g, gamma_base = g * pc.n;
+#else
+    const uint base = g * pc.n, value_base = 0u, gate_at = g, gamma_base = base;
+#endif
+    float sk = 0.0, sq = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kLocal) {
+        const float k = s[pc.key_offset + base + i], q = hidden[pc.hidden_offset + base + i];
+        sk += k * k;
+        sq += q * q;
+    }
+    const float rk = inversesqrt(tree_sum(sk) / float(pc.n) + pc.eps);
+    const float rq = inversesqrt(tree_sum(sq) / float(pc.n) + pc.eps);
+    float dot = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kLocal) {
+        const float nk = s[pc.key_offset + base + i] * rk * norm_key[pc.nk_offset + gamma_base + i];
+        const float nq = hidden[pc.hidden_offset + base + i] * rq * norm_query[pc.nq_offset + gamma_base + i];
+        dot += nk * nq;
+    }
+    const float score = tree_sum(dot) * pc.inv_sqrt_n;
+    const float mag = sqrt(max(abs(score), 1e-6));
+    const float sgn = float(score > 0.0) - float(score < 0.0);
+    const float gate = 1.0 / (1.0 + exp(-(sgn * mag)));
+    if (gl_LocalInvocationID.x == 0u) s[pc.gate_offset + gate_at] = gate;
+    float sg = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kLocal) {
+        const float v = s[pc.value_offset + value_base + i] * gate;
+        s[pc.gated_offset + base + i] = v;
+        sg += v * v;
+    }
+    const float rg = inversesqrt(tree_sum(sg) / float(pc.n) + pc.eps);
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kLocal)
+        s[pc.normalized_offset + base + i] = s[pc.gated_offset + base + i] * rg * norm_conv[pc.nc_offset + gamma_base + i];
+}

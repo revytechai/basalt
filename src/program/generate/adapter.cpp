@@ -1,4 +1,5 @@
 // src/program/generate/adapter.cpp - models served by their adapter session: the CLI path and the --serve line protocol.
+#include "backend_start.hpp"
 #include "run.hpp"
 #include "session_model.hpp"
 #include "../cli/tokens.hpp"
@@ -28,7 +29,7 @@
 #include "basalt/program/options.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
-#include <cuda_runtime.h>
+#include "basalt/core/gpu_handles.hpp"
 #include <cstdio>
 
 #include <atomic>
@@ -437,6 +438,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     return true;
 }
 
+#ifndef BASALT_NO_CUDA   // the plan lays a CUDA start's memory on CUDA cards
 std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::model::ModelAdapter& adapter) {
     basalt::core::ModelFile file;
     std::string err;
@@ -467,6 +469,15 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
     }
     if (!load_request(o, file, adapter, ask.req, err)) return basalt::model::memory_null_json(err);
     return basalt::model::memory_json(adapter, std::move(ask));
+}
+#endif
+
+// The model's start: another backend than CUDA has its own, the same sessions after it. `lreq` belongs to the caller: it outlives the start.
+static basalt::model::Result start_model(basalt::program::CommonOptions& o, const basalt::core::ModelFile& model_file, const basalt::model::ModelAdapter& adapter,
+                                         const basalt::model::ModelDesc& desc, basalt::model::LoadRequest& lreq, basalt::model::Started& started) {
+    if (!o.backend_chosen.empty() && o.backend_chosen != "cuda") return start_on_backend(o, adapter, desc, started);
+    if (std::string err; !load_request(o, model_file, adapter, lreq, err)) return {basalt::model::Status::Error, err};
+    return adapter.start(lreq, started);
 }
 
 int run_session_model(basalt::program::CommonOptions& o, const basalt::model::ModelAdapter& model_adapter) {
@@ -500,8 +511,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         basalt::model::Started started;
         const basalt::core::GpuLeftRunningExit left_running;
         basalt::model::LoadRequest lreq;
-        if (std::string err; !load_request(o, model_file, *adapter, lreq, err)) return fatal_start_error(err);
-        const basalt::model::Result r = adapter->start(lreq, started);
+        const basalt::model::Result r = start_model(o, model_file, *adapter, desc, lreq, started);
         if (!r.ok() || started.sessions.empty()) return fatal_start_error(r.message);
         if (o.gpus.cards.size() > 1) {   // the start line after the load: each card's part as the model reports it
             std::vector<std::string> parts;

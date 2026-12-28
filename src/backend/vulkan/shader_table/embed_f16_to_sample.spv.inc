@@ -1,0 +1,7 @@
+#include "embed_f16.spv.h"
+#include "embed_q8_0.spv.h"
+#include "add_rms_norm.spv.h"
+#include "add_rms_norm_shared.spv.h"
+#include "swiglu.spv.h"
+#include "argmax.spv.h"
+#include "sample.spv.h"

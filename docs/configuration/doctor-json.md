@@ -47,11 +47,12 @@ exists. With a model file in the settings, its own folder is the one reported; `
 | `ram` | the RAM the process can get | less than 8 GiB available |
 | `commit` | free commit charge (Windows only; omitted elsewhere) | less than 16 GiB or 1.25x the largest GPU's VRAM free |
 | `wsl` | running under WSL2 | always on WSL2 (omitted elsewhere) |
-| `python` | the interpreter and the packages `uv.lock` pins | never |
+| `python` | the interpreter and the packages `uv.lock` pins | FreeBSD's packaged Python has other versions of them |
 | `config`, `model`, `port` | the config file reads, the model files exist, the server's port is free or held by a running Basalt server | never |
 | `web_port` | the separate web listener is configured correctly and its port is free | never |
 | `disk` | free space where the models are | less than 10 GiB free |
 | `arguments` | the command line could be read | never |
+| `backend` | another backend than CUDA can run: listed when CUDA cannot be used or `--backend` names one. When one runs, `driver`, `gpu` and `cublas` are `warn`, not `fail`; when none does, each backend's reason is a `fail`. In a [build without CUDA](../building.md#without-cuda) it stands in place of those checks, `video` and `wsl` | the backend's device is the CPU (lavapipe), which is very slow |
 
 Only `fail` stops `basalt serve`. A check that cannot run because an earlier one failed (the settings, when Python is not set up)
 is left out.

@@ -1,0 +1,160 @@
+# data/vulkan-flags.toml - what a start of Qwen4-35B-A3B on a backend other than CUDA does with each flag of the engine.
+#
+# Every flag the engine takes for that model (data/flags.toml [engine]: the flags of every model, and those listing qwen4exp) is in exactly one group, and
+# `python3 tools/flags/gen.py --check` (and tools/test_vulkan_flags.py) fail for one that is in none, in two, or that is not a flag. A flag nobody classified is
+# a flag whose effect on a Vulkan start nobody decided.
+#
+# class = "honoured"  the start reads it and acts on it (`how` says where).
+# class = "harmless"  the start does not act on it and the text is the same without it; `why` is the one notice line printed when the flag is given.
+# class = "refused"   the start cannot do what the flag asks, and doing something else would change the result or silently drop what it writes; the start stops with
+#                     exit 2 naming the flag and `why`.
+# Under --backend auto the same table applies when auto chose the backend: a refused flag stops the start, naming that auto chose it because CUDA is not usable,
+# so the result is never silently another one's.
+# A flag with a value check in the code (src/program/cli/backend_flags.cpp) says so in `check`.
+
+[[group]]
+class = "honoured"
+how = "the program reads it as it does for the CUDA start"
+flags = ["help", "version", "list-flags", "list-backends", "gpu-plan", "model", "tokens", "tokens-file", "max-new", "serve", "greedy", "seed", "top-k", "top-p",
+         "temperature", "stop-eos", "eos-ids", "turn-token", "ram-reserve-mib", "grammar", "script-filter", "more-samplers", "ppl-base", "ppl-out"]
+
+[[group]]
+class = "honoured"
+how = "the cache's positions (rounded down to a multiple of 4); there is no cap of the program's"
+flags = ["max-context"]
+
+[[group]]
+class = "honoured"
+how = "the experts of each layer kept on the card (the rest run on the host, which is said at the start)"
+flags = ["expert-cache"]
+
+[[group]]
+class = "honoured"
+how = "the backend, its device and the pairing of a fallback device: they choose the start's backend"
+flags = ["backend", "device", "backend-allow-unpaired"]
+
+[[group]]
+class = "honoured"
+how = "the most rows of a prompt chunk (auto: as many as there is room for), at least 16 and at most 2048, lowered to what the card has left after the context, the layers and the experts"
+flags = ["prefill"]
+
+[[group]]
+class = "honoured"
+check = "kv"
+how = "fp16 (the default) and int8, the cache's forms on this backend (codes with an f16 scale per 64 values, half the cache); nvfp4, k8v4 and k8v5 are refused by name"
+flags = ["kv"]
+
+[[group]]
+class = "honoured"
+check = "gpu"
+how = "one device, chosen by --device: 0 is taken, another number, a list or all is refused"
+flags = ["gpu"]
+
+[[group]]
+class = "honoured"
+how = "the server's prompt cache and conversation cache, as for the CUDA start: the session saves and restores its running state and its cells"
+flags = ["prompt-cache", "prompt-cache-root", "prompt-cache-every", "tail-role-token", "checkpoint-pool-mib", "conversation-cache-mib", "conversation-cache-page-lock",
+         "conversation-cache-slots", "conversation-cache-min-free-mib", "conversation-cache-min-tokens", "conversation-idle-seconds",
+         "conversation-cache-disk-min-tokens", "conversation-cache-disk-mib", "conversation-cache-disk-queue-mib", "conversation-cache-eviction", "conversation-cache-park-mode",
+         "conversation-cache-dir"]
+
+[[group]]
+class = "harmless"
+why = "this backend's cache is allocated whole at the start, and it neither prepares buffers for a park nor reads a prompt's tail in windows: the text is the same"
+flags = ["conversation-cache-prefault-mib", "kv-pool", "short-read"]
+
+[[group]]
+class = "honoured"
+how = "the sizing keeps this much of the card free (default 544 MiB, the model's own; lowered to 300 MiB on a card that cannot hold the smallest plan otherwise, unless the flag is given); --ram-reserve-mib is the RAM it leaves to the system (default 2048)"
+flags = ["vram-reserve-mib"]
+
+[[group]]
+class = "harmless"
+why = "the experts are placed by this backend (every one on the card unless --expert-cache says fewer), not by the CUDA tiers: the text is the same"
+flags = ["expert-profile", "vram-elastic", "vram-segment-mib", "adapt-every", "adapt-decay", "adapt-swaps", "peer-adapt-swaps", "prefill-cpu-share",
+         "pool-workers", "pool-affinity", "mmap-experts", "shared-expert-arena", "resident-cpu-experts", "resident-experts", "resident-budget-gib", "peer-exclusive",
+         "peer-reserve-mib", "no-prompt-split", "no-pool"]
+
+[[group]]
+class = "honoured"
+how = "a verify window of up to --spec rows (at most 16; 0 or 1: none), drafted by the pack's DFlash 2 drafter, where it has one this backend runs, and by the server's prompt lookup (--suffix-draft); without --spec the start drafts on its own where the device is a GPU, the pack's drafter runs here and the card holds it beside the model without changing the placement: the windows are then of up to 4 rows, as with --spec 4; --reproducible prices the windows without a clock"
+flags = ["spec", "suffix-draft", "reproducible"]
+
+[[group]]
+class = "harmless"
+why = "with --spec N this backend drafts with the pack's DFlash 2 drafter and by prompt lookup, and with no other: a drafter changes the speed, never the text"
+flags = ["dmtp-weights", "draft-vocab", "mtp-window", "mtp-max-t"]
+
+[[group]]
+class = "honoured"
+how = "dflash2: the pack's DFlash 2 drafter must run, else the start is refused by name; mtp and dmtp are refused where the start drafts, for this backend has neither; without the flag the pack's drafter is taken where it runs"
+flags = ["drafter"]
+
+[[group]]
+class = "harmless"
+why = "this backend reads the n-gram table with its own reader: the text is the same"
+flags = ["ple-io", "ple-row-cache", "ple-inflight"]
+
+[[group]]
+class = "honoured"
+how = "the requests that run at once, at most 8, each with a cache of --max-context positions, planned at the start; they take turns, so together they are as fast as one; more than 8, or more than the memory holds, is refused by name with the number that fits"
+flags = ["max-running"]
+
+[[group]]
+class = "harmless"
+why = "a timing or trace report of the CUDA path, which this backend does not have: nothing is printed for it and the text is the same"
+flags = ["stall-seconds", "stats", "profile", "wait-stats", "gap-warnings", "trace-ring", "trace-dir", "trace-gap-ms", "decode-timing", "stage-timing",
+         "no-capture", "gpu-stages"]
+
+[[group]]
+class = "honoured"
+how = "the server's line for each verify window: its rows, the drafts that were right, and its times, the drafter's among them"
+flags = ["draft-log"]
+
+[[group]]
+class = "harmless"
+why = "the picture token id is for images, which this backend refuses by name when one is given"
+flags = ["image-pad-id"]
+
+[[group]]
+class = "refused"
+why = "it changes how positions are rotated (the context extension); this start reads the pack's own rotation keys only"
+flags = ["rope-scaling", "rope-scale", "rope-freq-base", "rope-freq-scale", "yarn-orig-ctx", "yarn-ext-factor", "yarn-attn-factor", "yarn-beta-fast", "yarn-beta-slow"]
+
+[[group]]
+class = "refused"
+why = "it changes which experts a token takes, so the text would differ from the engine's: the backend does not run it"
+flags = ["route-tail-skip", "route-prior"]
+
+[[group]]
+class = "refused"
+why = "an adapter (a LoRA or a control vector) changes what the layers compute: the backend has no such step, so the text would differ"
+flags = ["adapter"]
+
+[[group]]
+class = "refused"
+why = "relaxed drafting accepts drafts the target gives probability, which changes the sampled text; this backend takes a draft only when it is the token it would have picked"
+flags = ["relaxed-drafting"]
+
+[[group]]
+class = "refused"
+why = "KV streaming (resident cells, a disk-backed cache) is not available on this backend: the cache is whole in device memory"
+flags = ["kv-resident", "kv-disk"]
+
+[[group]]
+class = "refused"
+why = "images and video are not available on this backend yet"
+flags = ["vision", "vision-external", "image", "image-at"]
+
+[[group]]
+class = "refused"
+why = "several cards, expert workers and a second card's hand-off are not available on this backend: one device"
+flags = ["gpu-mode", "gpu-share", "expert-worker", "worker-listen", "worker-allow-network", "worker-experts", "worker-connect", "plan-reclaim-mib"]
+
+[[group]]
+class = "refused"
+why = "it writes or measures something of the CUDA path (a dump, a graph timing, a diagnostic check) that this backend does not have, so it would silently give nothing"
+flags = ["dump-residual", "dump-routing", "dump-mixed", "dump-final-r", "graph-only", "gpu-only-full", "exp", "force-zero-doorbell", "spec-corrupt", "spec-oracle",
+         "prefill-until", "expert-profile-save", "expert-profile-save-every", "ple-delay-us", "diag-batch-check", "diag-dump", "diag-fixed-experts", "diag-gpu-check",
+         "diag-gpu-cut", "diag-gpu-ref", "diag-gpu-same", "diag-gpu-trace", "diag-logits", "diag-main-card-bits", "diag-serial-prompt", "diag-tensor-link",
+         "diag-tier-frozen", "diag-sleep-refuse", "diag-tier-ram", "diag-tier-vram"]

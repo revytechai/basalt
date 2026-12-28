@@ -1,0 +1,36 @@
+#version 450
+// The index of the largest of n f32 values; the lowest index among equals. One workgroup: each invocation scans a stride and keeps
+// its first maximum, then a shared-memory tree (no subgroup operation) merges them, preferring the larger value and, on a tie, the
+// lower index. A NaN is never the maximum.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) buffer Out { int result[]; };
+layout(push_constant) uniform Push { uint n, x_offset, out_offset; } pc;
+
+const uint kNone = 0xFFFFFFFFu;
+shared float g_val[256];
+shared uint g_idx[256];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    float best = 0.0;
+    uint best_i = kNone;
+    for (uint i = tid; i < pc.n; i += 256u) {
+        const float v = x[pc.x_offset + i];
+        if (!isnan(v) && (best_i == kNone || v > best)) { best = v; best_i = i; }
+    }
+    g_val[tid] = best;
+    g_idx[tid] = best_i;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            const uint oi = g_idx[tid + s];
+            if (oi != kNone && (g_idx[tid] == kNone || g_val[tid + s] > g_val[tid] || (g_val[tid + s] == g_val[tid] && oi < g_idx[tid]))) {
+                g_val[tid] = g_val[tid + s];
+                g_idx[tid] = oi;
+            }
+        }
+        barrier();
+    }
+    if (tid == 0u) result[pc.out_offset] = int(g_idx[0]);
+}

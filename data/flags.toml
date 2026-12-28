@@ -84,6 +84,11 @@ serve.flag = {by_hand = true}
 serve.help = "stay resident and take requests on stdin (the server's mode)"
 exp.flag = {value = "NAME=VALUE[,...]", type = "custom", models = ["qwen4exp"], by_hand = true}
 exp.help = "diagnostics; concur9_logit_hash=1 prints a hash of each accepted row's\nlogits on stderr; beside_loan=1 makes a prompt read beside decoding slots\nlend cache slots even when the card has room for its buffers"
+backend.flag = {value = "auto|cuda|vulkan", type = "choice", choices = ["auto", "cuda", "vulkan"], default = "auto", error = "--backend: auto, cuda or vulkan, got '{value}'"}
+backend.help = "the compute backend: auto (the first of the device vendor's backends that passes its\nprobe), or one by name, which is never replaced by another when its probe fails.\n--list-backends shows what each backend found.  Default auto"
+device.flag = {value = "N|UUID|PCI", type = "string"}
+device.help = "the device, whatever the backend: its number, the start of its UUID (four or more hex digits) or\nits PCI address (03:00.0, the domain optional). Every backend runs on the same physical card;\nan unknown or ambiguous word is refused with the candidates listed. Default: device 0"
+backend-allow-unpaired.help = "let a fallback backend use the device of the same number when it cannot tell which of its\ndevices is the card the first backend chose (no UUID or PCI address to match); the log says so"
 gpu.flag = {value = "A,B,..|all", type = "string"}
 gpu.help = "the GPUs to use, as nvidia-smi numbers them (within CUDA_VISIBLE_DEVICES when\nset): exactly these, the first the main card; all = every visible card, in order.\nDefault: GPU 0 alone"
 gpu-mode.flag = {value = "MODE", type = "string"}
@@ -159,7 +164,7 @@ dump-residual.help = "write the final R (hc x n_embd, f32) for head bisection"
 dump-residual.doc = {binary = "CLI", text = "Write residual or head inputs as f32, for bisecting."}
 dump-routing.flag = {value = "PATH", type = "string", models = ["qwen4exp"], by_hand = true}
 dump-routing.help = "write the routed expert ids and weights per layer per position"
-dump-routing.doc = {binary = "CLI", text = "Routed expert ids and weights per layer and position."}
+dump-routing.doc = {binary = "CLI", text = "Routed expert ids and weights per layer and position. The windows keep the doorbell graph while it runs (the host pool writes the trace), also when every expert is in VRAM."}
 no-capture.flag = {models = ["qwen4exp"]}
 no-capture.help = "run the layers directly instead of replaying graphs"
 no-capture.doc = {binary = "CLI", text = "Run layers directly, not as graphs. Needs `--no-pool`."}
@@ -244,8 +249,8 @@ suffix-draft.flag = {value = "N", type = "int", min_models = ["qwen4exp", "deeps
 suffix-draft.help = "prompt lookup: draft from an earlier repeat of the last N+ tokens of context\nwhen it pays (default {default}; 0 = MTP only)"
 suffix-draft.doc = {type = "tokens", default = "3 (`0` = the drafter only)", text = "Every model but GLM, Mistral 5 Nano and Muse Glimmer 1.5. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens."}
 spec.flag = {value = "N", type = "int", default = 0, models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "inkling2", "ernie55", "gemma4", "glm5next", "mistral5", "museglimmer"]}
-spec.help = "speculative decoding: verify windows of at most N tokens (the last accepted\ntoken plus up to N-1 drafts, sized per window by the drafts' joint chance\nof acceptance against a threshold adapted per request); 0 or 1 = no\nspeculation (default: the pack's drafter decides: 8 with an MTP drafter;\nwith a DSpark or DFly2 one, its block (6 or 8) or a wider window while\n--suffix-draft is on (8 or 16); 0 without a drafter or prompt lookup)"
-spec.doc = {type = "integer", default = "8 (MTP; 4 on Mistral 5 Nano), 8 with `--suffix-draft` or 6 with `--suffix-draft 0` (DeepSeek DSpark / Hy4 DFly2), 16 (Qwen3.8-27B, Muse Glimmer 1.5 30B; Inkling 2 Mini with `--suffix-draft`, 8 with `--suffix-draft 0`), 8 (ERNIE-5.5 DSpark), else 0", text = "Verify windows of at most N tokens (Qwen3.8-27B: up to 16, or 32 with the UBTree drafter). `0` or `1` turns it off."}
+spec.help = "speculative decoding: verify windows of at most N tokens (the last accepted\ntoken plus up to N-1 drafts, sized per window by the drafts' joint chance\nof acceptance against a threshold adapted per request); 0 or 1 = no\nspeculation (a model that runs its experts in verify windows takes 0 only\nwith serve; generate needs 2 or more) (default: the pack's\ndrafter decides: 8 with an MTP drafter;\nwith a DSpark or DFly2 one, its block (6 or 8) or a wider window while\n--suffix-draft is on (8 or 16); 0 without a drafter or prompt lookup)"
+spec.doc = {type = "integer", default = "8 (MTP; 4 on Mistral 5 Nano), 8 with `--suffix-draft` or 6 with `--suffix-draft 0` (DeepSeek DSpark / Hy4 DFly2), 16 (Qwen3.8-27B, Muse Glimmer 1.5 30B; Inkling 2 Mini with `--suffix-draft`, 8 with `--suffix-draft 0`), 8 (ERNIE-5.5 DSpark), else 0", text = "Verify windows of at most N tokens (Qwen3.8-27B: up to 16, or 32 with the UBTree drafter). `0` or `1` turns it off, except in `basalt generate` on Flash-Next, which runs its experts in verify windows and needs 2 or more (`basalt serve` takes 0)."}
 drafter.flag = {value = "NAME", type = "choice", choices = ["mtp", "dflash2", "dmtp"], default = "", error = "--drafter: mtp, dflash2 or dmtp", models = ["qwen4exp"]}
 drafter.help = "a pack with an MTP and a block drafter: dmtp (the MTP's first token plus a\nDFlash 2 block behind it, the default on one card or beside a peer when the pack has the section;\nnot with a layer split or gpu-mode tensor), dflash2 (the plain block drafter, the default otherwise)\nor mtp (the default of a pack without a block drafter)"
 drafter.doc = {type = "`dmtp`, `dflash2`, `mtp`", default = "`dmtp` on one card or beside a peer when the pack has its section, else `dflash2`, else `mtp`", text = "A pack with both an MTP and a DFlash 2 block drafter (Qwen4-35B-A3B): which one drafts. `dmtp`: the MTP drafts the first token and a DFlash 2 block the rest behind it; `dmtp` does not run with a layer split or `gpu-mode tensor`."}
@@ -448,10 +453,10 @@ diag-teacher.doc = {binary = "CLI", text = "DeepSeek with `--spec-oracle`: teach
 diag-tensor-link.flag = {value = "host|p2p", type = "choice", choices = ["host", "p2p"], error = "--diag-tensor-link: host or p2p", models = ["qwen4exp", "mistral5"], by_hand = true}
 diag-tensor-link.doc = {binary = "CLI, serve", default = "p2p when the cards have peer access both ways, else host", text = "With `gpu-mode tensor`: the link the two cards' all-reduces and logit hand-off use. `p2p` writes into the other card's memory (and fails if CUDA reports no peer access); `host` goes through pinned host memory, which every pair of cards has. For comparing the two on one box."}
 diag-tier-frozen.flag = {by_hand = true}
-diag-tier-frozen.doc = {binary = "CLI, serve", text = "Expert tier: no bus fetches of missed experts and no promotions, so the tier's placement is not moved by those two paths after load (the start, SSD reads, prompt staging and, on some models, KV growth are separate). A repeatability knob for reproducing or bisecting a run, not a way to fit more or go faster. DeepSeek, ERNIE-5.5, Gemma 4, GLM-5.3-Flash, Hy4-flash and Mistral 5 read it; Flash-Next and Qwen4-35B-A3B do not (`--adapt-swaps 0` stops their swaps). Against `--reproducible`: [placement](placement.md)."}
+diag-tier-frozen.doc = {binary = "CLI, serve", text = "Expert tier: no bus fetches of missed experts and no promotions, so the tier's placement is not moved by those two paths after load (the start, SSD reads, prompt staging and, on some models, KV growth are separate). A repeatability knob for reproducing or bisecting a run, not a way to fit more or go faster. DeepSeek, ERNIE-5.5, Gemma 4, GLM-5.3-Flash, Hy4-flash and Mistral 5 read it; on Flash-Next and Qwen4-35B-A3B it turns the adaptive swaps off (as `--adapt-swaps 0` does). Against `--reproducible`: [placement](placement.md)."}
 diag-sleep-refuse.flag = {by_hand = true}
 diag-tier-ram.flag = {value = "N", type = "int", default = -1, by_hand = true}
-diag-tier-ram.doc = {binary = "CLI, serve", default = "off", text = "Hold N experts per layer in the RAM tier, and at most N per layer in the VRAM tier, whatever fits. For reproducing and bisecting placements. Read by the models that read `--diag-tier-frozen`."}
+diag-tier-ram.doc = {binary = "CLI, serve", default = "off", text = "Hold N experts per layer in the RAM tier, and at most N per layer in the VRAM tier, whatever fits. For reproducing and bisecting placements. Read by the models that read `--diag-tier-frozen`. Qwen4-35B-A3B and Flash-Next: `--diag-tier-vram N` is each layer's N hottest experts of the expert profile on the card (`--expert-cache` N x layers, one card, not with `--expert-cache`); `--diag-tier-ram` is refused."}
 diag-tier-vram.flag = {value = "N", type = "int", default = -1, by_hand = true}
 diag-tier-vram.doc_in = "diag-tier-ram"
 diag-tree-verify.flag = {models = ["qwen35", "qwen35moe"], by_hand = true}
@@ -477,6 +482,8 @@ spec-oracle.doc = {binary = "CLI", text = "With `--spec N` on a pack without a d
 version.flag = {command = true}
 list-flags.flag = {command = true}
 list-flags.doc = {binary = "engine", default = "", text = "Print the flags this build accepts and exit, touching no GPU; the server asks for them to check a config."}
+list-backends.flag = {command = true}
+list-backends.doc = {binary = "engine", default = "", text = "Print each compiled-in backend with its probe result, devices, capabilities and implemented ops, then the backend `auto` would pick, and exit. The exit code is 0 when a backend is available, else 1. [Backends](../backends.md)"}
 
 [server]
 mock-engine.flag = {action = "switch", by_hand = true}
@@ -549,6 +556,15 @@ gpu-mode.doc = {type = "`\"peer\"`, `\"split\"`, `\"pool\"` (server only); `\"te
 gpu-share.flag = {scope = "entry"}
 gpu-share.help = "the cards' relative shares, one positive number per card in the order of --gpu (3,1); default: by the mode"
 gpu-share.doc = {type = "`\"3,1\"`", default = "by the mode", text = "Relative shares, one positive number per card in the order of `gpu`. `basalt` and `basalt-bench` take it too. [GPUs](gpus.md#shares)"}
+backend.flag = {scope = "entry", forward = true}
+backend.help = "the compute backend: auto (the default), cuda or vulkan; a named backend that fails its probe is an error"
+backend.doc = {type = "`\"auto\"`, `\"cuda\"`, `\"vulkan\"`", default = "`\"auto\"`", text = "Which compute backend runs the model: `auto` takes the first backend in the device vendor's order whose probe passes, a named one is never replaced by another. `basalt` and `basalt-bench` take it too. [Backends](../backends.md)"}
+device.flag = {scope = "entry", forward = true}
+device.help = "the device, for any backend: its number, the start of its UUID or its PCI address (03:00.0); every backend runs on the same physical card"
+device.doc = {type = "`\"1\"`, `\"3fa2c1\"`, `\"03:00.0\"`", default = "device 0", text = "Which device runs the model, whatever the backend: its number, the start of its UUID (four or more hex digits) or its PCI address, the domain optional. A fallback backend runs on the same physical card. An unknown or ambiguous word is refused with the candidates listed. [Backends](../backends.md#devices-and-pairing)"}
+backend-allow-unpaired.flag = {scope = "entry", action = "switch", forward = true}
+backend-allow-unpaired.help = "let a fallback backend use the device of the same number when it cannot be paired with the card the first backend chose"
+backend-allow-unpaired.doc = {type = "switch", default = "off", text = "Let a fallback backend use the device of the same number when none of its devices can be paired with the chosen card by UUID or PCI address; the log says so. [Backends](../backends.md#devices-and-pairing)"}
 tokenizer.flag = {default = "{root}/pack/full/tokenizer", path = true, by_hand = true}
 tokenizer.help = "tokenizer directory for the mock engine (a byte tokenizer if absent)"
 tokenizer.doc = {type = "directory", default = "`pack/full/tokenizer`", text = "The mock engine's tokenizer (a byte tokenizer if absent)."}
@@ -791,6 +807,7 @@ gpu.flag = {value = "A,B,..|all", type = "string", forward = true, section = "en
 gpu.help = "the GPUs, as for the server and the engine (default: GPU 0 alone); --gpu-mode MODE and\n--gpu-share A,B,.. as for the engine (two or more GPUs need a mode; --community takes all three). Every\nother --flag is an engine flag, passed on as given (same names as `basalt`; the engine\nrejects a bad one at startup); --print-command shows the command and exits"
 gpu-mode.flag = {value = "MODE", type = "string", forward = true, section = "engine"}
 gpu-share.flag = {value = "A,B,..", type = "string", forward = true, section = "engine"}
+backend.flag = {value = "auto|cuda|vulkan", type = "string", forward = true, section = "engine"}
 print-command.flag = {section = "engine"}
 print-command.doc_in = "logs"
 engine.flag = {value = "BIN", type = "string", section = "engine"}

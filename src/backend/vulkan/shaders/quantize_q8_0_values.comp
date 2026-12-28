@@ -1,0 +1,26 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The f32 values a Q8_0 dot reads back from the blocks quantize_q8_0_blocks writes: out = d * q with d the fp16-rounded scale.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) buffer Out { float o[]; };
+layout(push_constant) uniform Push { uint blocks, x_offset, out_offset, rule; } pc;
+#include "q8_quant.glsl"
+
+void main() {
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint blk = gl_GlobalInvocationID.x; blk < pc.blocks; blk += stride) {
+        uint d16;
+        float id;
+        q8_block_params(pc.x_offset + blk * 32u, pc.rule, d16, id);
+        const float d = f16_bits_to_f32(d16);
+        for (uint j = 0u; j < 32u; ++j) {
+            const int code = q8_code(x[pc.x_offset + blk * 32u + j], id);
+            // the CPU's to_float, the code as a float times d: a zero code gives +0 (written out, since a compiler may fold the integer
+            // conversion away and keep roundEven's -0), and NaN where d is not finite (a block past the fp16 range: 0 * inf)
+            const bool finite_d = !isinf(d) && !isnan(d);
+            precise float v = code != 0 ? d * float(code) : (finite_d ? 0.0 : uintBitsToFloat(0x7FC00000u));
+            o[pc.out_offset + blk * 32u + j] = v;
+        }
+    }
+}

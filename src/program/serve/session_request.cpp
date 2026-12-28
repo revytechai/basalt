@@ -4,6 +4,7 @@
 #include "basalt/core/diag_names.hpp"
 #include "session_runtime.hpp"
 #include "park_mount.hpp"
+#include "prompt_window.hpp"
 
 namespace basalt::program::serve {
 
@@ -14,8 +15,8 @@ void SessionRequest::decode_state_begin() {
     n_draft_neural_ = 0;
     hybrid_drafts_ = false;
     drafter_before_ = drafter_after_ = false;
-    // the first window takes a draft for each row after its first (fill_drafts), also for the prompt rows of a tail it reads
-    drafts_.assign((size_t) std::max<int64_t>(max_window(), n - fold_p0), 0);
+    // a window takes a draft for each row after its first (fill_drafts), also for the prompt rows of a tail the first one reads and for the given tokens of a scoring window
+    drafts_.assign(draft_entries(max_window(), ppl != nullptr ? max_verify_window() : 0, n - fold_p0), 0);
     conf_.assign((size_t) max_window(), 0.0f);
     sbuf_.assign((size_t) max_lookup_window(), 0);
     wide_copy_ = basalt::spec::WideCopy();

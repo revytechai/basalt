@@ -1,0 +1,26 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// out[r][i] = x[r][i] * inversesqrt(mean(x[r]^2) + eps) * w[i]: one workgroup per row, the sum of squares in f32. A
+// row's result depends on that row alone, so it is bit-identical whatever the number of rows. w_period 0: one weight row w[n] for every row; otherwise
+// row r reads the weight row r % w_period (the streams of a hyper-connection stack: rows of [token][stream], one gamma a stream).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) readonly buffer W { float w[]; };
+layout(std430, binding = 2) buffer O { float o[]; };
+layout(push_constant) uniform Push { uint n; uint rows; uint x_offset; uint w_offset; uint o_offset; float eps; uint w_period; } pc;
+#include "reduce.glsl"
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows) return;   // uniform over the workgroup
+    const uint base = row * pc.n;
+    const uint wbase = pc.w_offset + (pc.w_period == 0u ? 0u : (row % pc.w_period) * pc.n);
+    float sum = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kReduceLocal) {
+        const float v = x[pc.x_offset + base + i];
+        sum += v * v;
+    }
+    const float scale = inversesqrt(reduce_add(sum) / float(pc.n) + pc.eps);
+    for (uint i = gl_LocalInvocationID.x; i < pc.n; i += kReduceLocal)
+        o[pc.o_offset + base + i] = x[pc.x_offset + base + i] * scale * w[wbase + i];
+}

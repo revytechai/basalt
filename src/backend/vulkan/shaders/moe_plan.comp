@@ -1,0 +1,82 @@
+#version 450
+// The routing plan of a layer, built on the device from the router's choices (see MoePlanArgs in backend.hpp; the host's definition is offload/pair_plan.hpp, which this reproduces integer
+// for integer). One workgroup of 128 invocations, an invocation a pair (the plan holds at most 128). Steps, each behind a barrier:
+//   1. the expert of every pair into shared memory;
+//   2. the stable sort: a pair's place is the number of pairs of a smaller expert plus the number of pairs of its own expert that come before it (a pair index below its own): the place
+//      each pair takes is unique, the order the host's stable sort gives, and no invocation depends on another's result;
+//   3. a job starts at a sorted place where the expert differs from the one before, or where the place is a whole group_max past the start of its expert's run;
+//   4. the jobs are numbered by the starts before them; a job's count is the distance to the next start;
+//   5. every integer of the plan is written by exactly one invocation (the rooms of jobs past n_jobs are zero).
+// MORE JOBS THAN moe_plan_most_jobs (backend.hpp) cannot come from experts of 0 .. n_expert - 1. The experts' kernels are started for that many rooms only, so a plan with more would lose jobs in silence:
+// it becomes a plan of the expert -1 instead, its pairs in jobs of group_max, which is within the bound for any ids, and the kernels write NaN for every pair; `faults` tells the host. moe_plan_big.comp and moe_plan_blocks.comp
+// give the ids outside one bin behind the last expert's: that is at most one job past the bound, the last one, and it holds no pair of a real expert; `faults` tells of it.
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 1) readonly buffer Types { int types[]; };
+layout(std430, binding = 2) buffer Plan { int plan[]; };
+layout(std430, binding = 3) buffer Faults { int faults[]; };   // MoePlanArgs::faults; the plan itself where there are none to report to
+layout(push_constant) uniform Push { uint pairs, k, group_max, ids_offset, types_offset, plan_offset, has_types, n_expert, faults_offset, has_faults; } pc;
+
+shared int s_ex[128];       // the expert of pair p
+shared int s_sorted[128];   // the expert at sorted place s
+shared int s_order[128];    // the pair at sorted place s
+shared uint s_start[128];   // 1 where a job starts
+shared int s_jf[128], s_jc[128];   // job j: its first place and its count
+shared uint s_njobs;
+
+void main() {
+    const uint p = gl_LocalInvocationID.x, P = pc.pairs;
+    s_ex[p] = p < P ? ids[pc.ids_offset + p] : 0x7fffffff;
+    if (pc.has_faults != 0u && p < P && uint(s_ex[p]) >= pc.n_expert) atomicAdd(faults[pc.faults_offset + 2u], 1);
+    barrier();
+    if (p < P) {
+        const int e = s_ex[p];
+        uint rank = 0u;
+        for (uint q = 0u; q < P; ++q) {
+            const int eq = s_ex[q];
+            if (eq < e || (eq == e && q < p)) ++rank;
+        }
+        s_sorted[rank] = e;
+        s_order[rank] = int(p);
+    }
+    barrier();
+    if (p < P) {   // p is a sorted place from here on
+        const int e = s_sorted[p];
+        uint run_start = p;
+        while (run_start > 0u && s_sorted[run_start - 1u] == e) --run_start;
+        s_start[p] = (p == run_start || (p - run_start) % pc.group_max == 0u) ? 1u : 0u;
+    }
+    barrier();
+    if (p < P && s_start[p] != 0u) {
+        uint j = 0u;
+        for (uint t = 0u; t < p; ++t) j += s_start[t];
+        uint c = 1u;
+        while (p + c < P && s_start[p + c] == 0u) ++c;
+        s_jf[j] = int(p);
+        s_jc[j] = int(c);
+    }
+    if (p == 0u) {
+        uint n = 0u;
+        for (uint t = 0u; t < P; ++t) n += s_start[t];
+        s_njobs = n;
+    }
+    barrier();
+    const uint most = min(P, (P + pc.n_expert * (pc.group_max - 1u)) / pc.group_max);
+    const bool lost = s_njobs > most;
+    const uint jobs = lost ? (P + pc.group_max - 1u) / pc.group_max : s_njobs;
+    if (p < P) {
+        const uint o = pc.plan_offset;
+        const int e = s_sorted[p];
+        plan[o + p] = lost ? -1 : e;
+        plan[o + P + 2u * p] = p >= jobs ? 0 : lost ? int(p * pc.group_max) : s_jf[p];
+        plan[o + P + 2u * p + 1u] = p >= jobs ? 0 : lost ? int(min(pc.group_max, P - p * pc.group_max)) : s_jc[p];
+        plan[o + 3u * P + 2u * p] = s_order[p] / int(pc.k);
+        plan[o + 3u * P + 2u * p + 1u] = s_order[p];
+        plan[o + 5u * P + p] = (pc.has_types != 0u && e >= 0 && uint(e) < pc.n_expert) ? types[pc.types_offset + uint(e)] : 0;
+    }
+    if (p == 0u) plan[pc.plan_offset + 6u * P] = int(jobs);
+    if (p == 0u && lost && pc.has_faults != 0u) {
+        faults[pc.faults_offset] = int(s_njobs);
+        faults[pc.faults_offset + 1u] = int(most);
+    }
+}

@@ -551,6 +551,7 @@ int Runtime::init_protocol() {
 // filled to the brim may not fail but page, and a page-in while the verify graph spins on a host flag stalls the request
 // for good
 void Runtime::note_free_vram() {
+#ifndef BASALT_NO_CUDA   // the reading and the floor are the CUDA driver's
     size_t free_b = 0, total_b = 0;
     const cudaError_t e = basalt::core::gpu_mem_info(&free_b, &total_b);
     if (e != cudaSuccess) {
@@ -565,6 +566,7 @@ void Runtime::note_free_vram() {
         basalt::log::warn("basalt", "requests may stall with %lld MiB of VRAM free after loading (below the %d MiB floor). %s",
                           (long long) free_mib, floor, low_vram_advice(o.batch).c_str());
     }
+#endif
 }
 
 int Runtime::announce() {

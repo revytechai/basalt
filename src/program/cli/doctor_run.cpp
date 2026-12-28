@@ -3,7 +3,12 @@
 #include "doctor.hpp"
 #include "serve.hpp"
 
+#include "basalt/backend/builder.hpp"
+#include "basalt/backend/probe.hpp"
+#include "basalt/backend/registry.hpp"
+#include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
+#include "basalt/model/op_registry.hpp"
 #include "basalt/platform/cublas_library.hpp"
 #include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/file.hpp"
@@ -13,7 +18,9 @@
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 
+#ifndef BASALT_NO_CUDA   // a build without CUDA takes machine_report() from src/program/no_cuda.cpp
 #include <cuda_runtime.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -24,6 +31,7 @@ namespace basalt::program::cli {
 
 namespace {
 
+#ifndef BASALT_NO_CUDA
 // The driver's own version ("610.57.04"), from its management library; empty when it does not say.
 std::string driver_version_name() {
     const basalt::platform::DynLib lib = basalt::platform::DynLib::open_nvml();
@@ -44,6 +52,7 @@ Finding check_cublas() {
     return {false, "cuBLAS " + std::to_string(lib.major) + "." + std::to_string(lib.minor) + "." +
                        std::to_string(lib.patch) + " (" + (lib.path.empty() ? lib.file : lib.path) + ")"};
 }
+#endif
 
 constexpr int kPythonProblems = 3;   // serve/doctor.py's PROBLEMS
 
@@ -64,7 +73,8 @@ void add_ram(MachineReport& r) {
 
 }  // namespace
 
-MachineReport machine_report() {
+#ifndef BASALT_NO_CUDA
+MachineReport machine_report(const std::string&) {   // (the CUDA build asks CUDA: the device named is not read here)
     MachineReport r;
     int driver = 0;
     if (cudaDriverGetVersion(&driver) != cudaSuccess) driver = 0;
@@ -98,14 +108,60 @@ MachineReport machine_report() {
     if (Finding w = check_wsl(basalt::platform::host_os_name()); !w.text.empty()) r.findings.push_back(w);
     return r;
 }
+#endif
 
-std::vector<Finding> machine_findings() { return machine_report().findings; }
+std::vector<Finding> machine_findings(const std::string& device) { return machine_report(device).findings; }
+
+namespace {
+
+// The architecture of the pack `--model` names in the server's arguments; empty when it names none that can be read (the Python half says why).
+std::string model_arch(const std::vector<std::string>& args) {
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] != "--model") continue;
+        basalt::core::ModelFile file;
+        std::string err;
+        if (!file.open(args[i + 1], err, true) || !file.load_meta(err)) return {};
+        const basalt::core::Json* kv = file.meta().get("gguf_kv");
+        const basalt::core::Json* arch = kv ? kv->get("general.architecture") : nullptr;
+        return arch && arch->is_string() ? arch->s : std::string();
+    }
+    return {};
+}
+
+// The server needs a backend that can run, not CUDA: when CUDA has a problem or another backend is asked for, the others are probed as a start
+// would probe them (a device is opened and closed again) and judge_backends() decides what stops the start.
+void check_other_backends(std::vector<Finding>& findings, const std::vector<std::string>& args) {
+    namespace be = basalt::backend;
+    const std::string want = backend_asked(args);
+    if (!needs_other_backends(findings, want)) return;
+    const std::string arch = model_arch(args);
+    be::register_builtin_backends();
+    std::vector<BackendState> others;
+    for (const be::BackendEntry& e : be::backends()) {
+        if (e.name == be::kBackendCuda || (!want.empty() && want != be::kBackendAuto && want != e.name)) continue;
+        const be::BackendChoice c = be::BackendBuilder().want(e.name).device(0).device_selector(device_asked(args)).choose(be::backends(), be::probe_registered);
+        BackendState s{e.name, !c.name.empty(), c.device.name, c.error, c.device.kind == be::DeviceKind::Cpu};
+        for (const be::ProbeReport& r : c.reports)
+            if (r.name == e.name && !s.usable && !r.reason.empty()) s.why = r.reason;
+        if (s.usable && !arch.empty() && basalt::model::find_op_model(arch, e.name) == nullptr) {
+            s.usable = false;
+            s.why = "works (" + c.device.name + "), but " + arch + " has no start on it: this model needs CUDA";
+        }
+        others.push_back(s);
+    }
+    if (others.empty()) others.push_back({want.empty() || want == be::kBackendAuto ? "vulkan" : want, false, "", "not compiled in"});
+    judge_backends(findings, want, others);
+}
+
+}  // namespace
 
 bool run_checks(const char* tag, const std::string& exe, const std::string& root, const ServerArgs& sa, bool quiet) {
     std::vector<Finding> found;
     // the server's mock engine needs no GPU, driver or cuBLAS
-    if (!says(sa.args, "--mock-engine")) found = machine_findings();
-    else {
+    if (!says(sa.args, "--mock-engine")) {
+        found = machine_findings(device_asked(sa.args));
+        check_other_backends(found, sa.args);
+    } else {
         MachineReport r;
         add_ram(r);
         found = r.findings;
@@ -146,8 +202,10 @@ namespace {
 int doctor_json(const std::string& exe, const std::string& root, const ServerArgs& sa) {
     MachineReport r;
     r.queried = !says(sa.args, "--mock-engine");   // the mock engine needs no GPU, driver or cuBLAS
-    if (r.queried) r = machine_report();
-    else add_ram(r);
+    if (r.queried) {
+        r = machine_report(device_asked(sa.args));
+        check_other_backends(r.findings, sa.args);
+    } else add_ram(r);
     for (const std::string& p : sa.problems) r.findings.push_back({true, p, false, "arguments"});
     std::vector<std::string> py = {sa.python, "-m", "serve.doctor", "--tag", "basalt doctor", "--json",
                                    "--machine", machine_json(r), "--engine-bin", exe};

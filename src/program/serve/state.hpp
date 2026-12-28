@@ -38,7 +38,7 @@
 #include "basalt/spec/draft_policy.hpp"
 #include "basalt/spec/suffix_drafter.hpp"
 
-#include <cuda_runtime.h>
+#include "basalt/core/gpu_handles.hpp"
 
 #include <algorithm>
 #include <thread>
@@ -61,6 +61,9 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#ifndef __cpp_lib_atomic_shared_ptr
+#include "basalt/core/locked_shared_ptr.hpp"
+#endif
 
 namespace basalt::program::serve {
 
@@ -353,7 +356,11 @@ public:
     std::optional<basalt::core::ConversationCache> conversations;
     // Only the serve thread handles the live model and the recycle pool. The worker publishes storage in its job.
     std::shared_ptr<basalt::core::ConversationPrefault> park_prefault_;
+#ifdef __cpp_lib_atomic_shared_ptr
     std::atomic<std::shared_ptr<basalt::core::ConversationPrefault>> park_prefault_job_;
+#else   // libc++ has none
+    basalt::core::LockedSharedPtr<basalt::core::ConversationPrefault> park_prefault_job_;
+#endif
     std::thread park_prefault_worker_;
     std::atomic<uint64_t> park_prefault_wake_{0};
     std::atomic<bool> park_prefault_stop_{false}, park_prefault_disabled_{false};

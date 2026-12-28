@@ -1,0 +1,3 @@
+BASALT_SHADER(DynConv2, dyn_conv2, 4, 9, false)
+BASALT_SHADER(RowTopk, row_topk, 4, 9, false)
+BASALT_SHADER(CopyRows, copy_rows, 2, 6, false)

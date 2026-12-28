@@ -1,0 +1,7 @@
+Question: Why is the sky blue during the day and red at sunset?
+
+Answer: Sunlight looks white but is made of many colours. When it enters the atmosphere, the air scatters short wavelengths, such as blue, much more strongly than long wavelengths, such as red. During the day the scattered blue light reaches your eyes from every direction, so the whole sky looks blue. At sunset the sun is low and its light has to cross a much thicker layer of air before it reaches you. Most of the blue has been scattered out of the beam by then, and what remains is the orange and red light, which is why the horizon glows.
+
+Question: Does the moon have its own light?
+
+Answer: No. The moon only reflects sunlight.

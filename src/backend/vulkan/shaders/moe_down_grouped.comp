@@ -1,0 +1,84 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#ifdef TREE_SHUFFLE
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle_relative : enable
+#endif
+// moe_down.comp's BANKED form over pairs grouped by expert (see moe_gate_up_grouped.comp): y[pair][row] = down_row . h[pair] (NVFP4: times the tail's down scale at tail_off + 8) for
+// the pairs of a group, the row's weights decoded once for all of them. The down rows start at the blob + up_off (the push's name for the matrix offset here).
+// VARIANTS: as moe_gate_up_grouped.comp (FP4_ARITH, COUNT1, ROWS_PER_WG, STAGE_ACT, TREE_SHUFFLE); every variant's output is the plain shader's, bit for bit, for groups of any size.
+layout(std430, binding = 0) readonly buffer Blobs { uint blob_words[]; };
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) readonly buffer Act { float act[]; };
+layout(std430, binding = 3) buffer Out { float o[]; };
+layout(std430, binding = 4) readonly buffer Table { int table[]; };
+layout(std430, binding = 5) readonly buffer Groups { int groups[]; };
+layout(push_constant) uniform Push {
+    uint blob_base, blob_bytes, n_blobs, ids_offset, act_offset, out_offset, n_in, n_rows, act_div, row_bytes, up_off, tail_off;
+    float limit;
+    uint bank, bank_bytes, n_banks, groups_offset, n_groups, act_rows, out_rows;
+} pc;
+#include "fp4_decode.glsl"
+#include "fp4_group.glsl"
+
+bool g_live = true;   // false for a lane of a ROWS_PER_WG workgroup whose row is past n_rows: it computes (on the last row, so every read is in range) and writes nothing
+
+void nan_rows(uint first, uint count, uint row) {
+    if (LANE == 0u && g_live)
+        for (uint p = 0u; p < count; ++p) {
+            const uint dst = uint(groups[pc.groups_offset + 2u * pc.n_groups + 2u * (first + p) + 1u]);
+            if (dst < pc.out_rows) o[pc.out_offset + dst * pc.n_rows + row] = uintBitsToFloat(0x7FC00000u);
+        }
+}
+
+void main() {
+#ifdef ROWS_PER_WG
+    const uint row_raw = gl_WorkGroupID.x * ROWS_PER_WG + SLICE, grp = gl_WorkGroupID.y;
+    g_live = row_raw < pc.n_rows;
+    const uint row = g_live ? row_raw : pc.n_rows - 1u;
+#else
+    const uint row = gl_WorkGroupID.x, grp = gl_WorkGroupID.y;   // uniform over the workgroup
+#endif
+    const uint first = uint(groups[pc.groups_offset + 2u * grp]), count = min(uint(groups[pc.groups_offset + 2u * grp + 1u]), kGroupRows);
+    if (count == 0u) return;   // a room of the groups table the device-built plan did not use (MoePlanArgs), nothing to do
+    const uint e = uint(ids[pc.ids_offset + first]);
+    if (e >= pc.n_blobs) {
+        nan_rows(first, count, row);
+        return;
+    }
+    const uint bank_of = uint(table[2u * e]);
+    if (bank_of >= pc.n_banks) {
+        if (pc.bank == 0u) nan_rows(first, count, row);
+        return;
+    }
+    if (bank_of != pc.bank) return;
+    const uint off = uint(table[2u * e + 1u]);
+    if (off > pc.bank_bytes || pc.bank_bytes - off < pc.blob_bytes) {
+        nan_rows(first, count, row);
+        return;
+    }
+    const uint blob = pc.blob_base + off;
+#ifdef COUNT1
+    if (count == 1u) {   // a group of one pair is the per-pair form (row_dot), without the group's 16-wide arrays and dynamic loops
+#ifdef STAGE_ACT
+        // the hidden row into shared memory once a workgroup, every row's dot reads it from there
+        g_act_base = pc.act_offset + first * pc.n_in;
+        for (uint i = gl_LocalInvocationID.x; i < pc.n_in; i += gl_WorkGroupSize.x) s_act[i] = act[g_act_base + i];
+        barrier();
+#endif
+        const float y1 = row_dot(blob + pc.up_off + row * pc.row_bytes, pc.act_offset + first * pc.n_in, pc.n_in);
+        const uint dst0 = uint(groups[pc.groups_offset + 2u * pc.n_groups + 2u * first + 1u]);
+        if (LANE == 0u && g_live && dst0 < pc.out_rows) o[pc.out_offset + dst0 * pc.n_rows + row] = expert_output(y1, blob);
+        return;
+    }
+#endif
+    // the hidden rows lie in group order ([pair][n_in]); a pair's result goes to the row the table names (dst: its place among the layer's pairs), so no copy places it
+    uint abase[16];
+    for (uint p = 0u; p < count; ++p) abase[p] = pc.act_offset + (first + p) * pc.n_in;
+    float y[16];
+    row_dot_group(blob + pc.up_off + row * pc.row_bytes, abase, pc.n_in, count, y);
+    for (uint p = 0u; p < count; ++p) {
+        const uint dst = uint(groups[pc.groups_offset + 2u * pc.n_groups + 2u * (first + p) + 1u]);
+        if (LANE == 0u && g_live && dst < pc.out_rows) o[pc.out_offset + dst * pc.n_rows + row] = expert_output(y[p], blob);
+    }
+}

@@ -1,0 +1,40 @@
+#version 450
+// out[i][e] = table[ids[i]][e] widened to f32. The table is f16 (packed two to a word) or, with TABLE_Q8, Q8_0 rows. A table above one
+// binding is read in windows of whole rows, one dispatch each: a dispatch writes only the ids whose row lies in its window
+// [row_begin, row_end), and the first one also writes the zero row of an id outside the whole table.
+layout(local_size_x = 256) in;
+#ifdef TABLE_Q8
+layout(std430, binding = 0) readonly buffer Table { uint q8_words[]; };
+#include "q8_0.glsl"
+#else
+layout(std430, binding = 0) readonly buffer Table { uint halves[]; };
+#endif
+layout(std430, binding = 1) readonly buffer Ids { int ids[]; };
+layout(std430, binding = 2) buffer Out { float o[]; };
+// table_offset: elements (f16) or bytes (Q8_0); out_offset, ids_offset: elements
+layout(push_constant) uniform Push { uint n_ids, dim, table_rows, table_offset, ids_offset, out_offset, row_begin, row_end, first_window; } pc;
+
+void main() {
+    const uint total = pc.n_ids * pc.dim;
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint i = gl_GlobalInvocationID.x; i < total; i += stride) {
+        const uint n = i / pc.dim, e = i % pc.dim;
+        const int id = ids[pc.ids_offset + n];
+        float v = 0.0;
+        const bool in_table = id >= 0 && uint(id) < pc.table_rows;
+        if (!in_table && pc.first_window == 0u) continue;   // another window writes the zero row
+        if (in_table && (uint(id) < pc.row_begin || uint(id) >= pc.row_end)) continue;   // a row of another window
+        if (in_table) {
+            const uint at = (uint(id) - pc.row_begin) * pc.dim + e;
+#ifdef TABLE_Q8
+            const uint block_byte = pc.table_offset + (at >> 5u) * 34u;
+            v = q8_scale(block_byte) * float(q8_signed(block_byte + 2u + (at & 31u)));
+#else
+            const uint el = pc.table_offset + at;
+            const vec2 pair = unpackHalf2x16(halves[el >> 1u]);
+            v = (el & 1u) == 0u ? pair.x : pair.y;
+#endif
+        }
+        o[pc.out_offset + i] = v;
+    }
+}

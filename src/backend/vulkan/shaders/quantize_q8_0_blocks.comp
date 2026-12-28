@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The Q8_0 blocks of rows of f32, as bytes of ggml's block_q8_0 (fp16 d, then 32 int8) written a 32-bit word at a time: an invocation
+// builds each word of the output from the blocks its four bytes fall in, so no two invocations write one word. Bytes past `total_bytes`
+// (the output's end, which may fall inside a word when the block count is odd) keep what they held.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer X { float x[]; };
+layout(std430, binding = 1) buffer Q { uint q[]; };
+layout(push_constant) uniform Push { uint total_bytes, x_offset, q_word_offset, rule; } pc;
+#include "q8_quant.glsl"
+
+void main() {
+    const uint words = (pc.total_bytes + 3u) / 4u;
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint w = gl_GlobalInvocationID.x; w < words; w += stride) {
+        uint word = q[pc.q_word_offset + w];
+        uint cached = 0xFFFFFFFFu, d16 = 0u;
+        float id = 0.0;
+        for (uint i = 0u; i < 4u; ++i) {
+            const uint at = 4u * w + i;
+            if (at >= pc.total_bytes) break;
+            const uint blk = at / 34u, p = at % 34u;
+            if (blk != cached) { q8_block_params(pc.x_offset + blk * 32u, pc.rule, d16, id); cached = blk; }
+            uint byte_;
+            if (p == 0u) byte_ = d16 & 0xFFu;
+            else if (p == 1u) byte_ = d16 >> 8u;
+            else byte_ = uint(q8_code(x[pc.x_offset + blk * 32u + (p - 2u)], id)) & 0xFFu;
+            word = (word & ~(0xFFu << (i * 8u))) | (byte_ << (i * 8u));
+        }
+        q[pc.q_word_offset + w] = word;
+    }
+}

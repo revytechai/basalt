@@ -14,7 +14,8 @@
 // Two ByteStreams exist: fake_pair() (in-process, bounded, for tests) and TCP (platform/socket.hpp underneath).
 #pragma once
 
-#include <chrono>
+#include "basalt/platform/clock.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>

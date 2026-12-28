@@ -1,0 +1,1 @@
+BASALT_SHADER(SharedWrite, shared_write, 6, 9, false)

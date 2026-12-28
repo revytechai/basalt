@@ -1,0 +1,86 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#ifdef TREE_SHUFFLE
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle_relative : enable
+#endif
+// y[r] = w[r] . x with w BF16 rows, each half widened by a 16-bit shift (no BF16 extension), f32 FMA, a fixed tree over the sums.
+// MICROBENCH VARIANTS (the default build is the plain shader; see tree64.glsl): ROWS_PER_WG=R (R rows a workgroup, each row's sums the 64-invocation workgroup's, bit for bit), TREE_SHUFFLE
+// (the tree's low levels through subgroup shuffles, same sums), NB_WIDE (NOT bit-identical: an invocation takes 8 contiguous elements a step from one 128-bit load, so its partial sums are
+// other sums; the measure of what wide loads buy).
+// TOK_PER_WG=T (KernelChoices::dense_tokens): one workgroup takes a row for T tokens, each weight half widened once, T accumulators, every token's sum the one-token form's bit for bit.
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) readonly buffer X { float x[]; };
+layout(std430, binding = 2) buffer Y { float y[]; };
+layout(push_constant) uniform Push { uint k, rows, w_offset, x_offset, y_offset, tokens, x_stride, y_stride; } pc;
+#include "tree64.glsl"
+
+#ifdef TOK_PER_WG
+void main() {
+    const uint blocks = (pc.tokens + TOK_PER_WG - 1u) / TOK_PER_WG;
+    const uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (gid >= pc.rows * blocks) return;   // uniform over the workgroup
+    const uint row = gid / blocks, t0 = (gid - row * blocks) * TOK_PER_WG, nt = min(uint(TOK_PER_WG), pc.tokens - t0);
+    const uint first = pc.w_offset + row * pc.k;
+    precise float acc[TOK_PER_WG];
+    for (uint t = 0u; t < TOK_PER_WG; ++t) acc[t] = 0.0;
+    for (uint k = LANE; k < pc.k; k += kLocal) {
+        const uint e = first + k;
+        const float wv = uintBitsToFloat(((w[e >> 1u] >> ((e & 1u) * 16u)) & 0xFFFFu) << 16u);
+        for (uint t = 0u; t < TOK_PER_WG; ++t)
+            if (t < nt) acc[t] = fma(wv, x[pc.x_offset + (t0 + t) * pc.x_stride + k], acc[t]);
+    }
+    tree_sum_tok(acc);
+    if (LANE == 0u)
+        for (uint t = 0u; t < TOK_PER_WG; ++t)
+            if (t < nt) y[pc.y_offset + (t0 + t) * pc.y_stride + row] = acc[t];
+}
+#else
+void main() {
+#ifdef ROWS_PER_WG
+    const uint gid = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * ROWS_PER_WG + SLICE;
+    const bool live = gid < pc.rows * pc.tokens;   // an inactive group still takes part in the tree's barriers
+#else
+    const uint gid = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (gid >= pc.rows * pc.tokens) return;   // uniform over the workgroup
+    const bool live = true;
+#endif
+    const uint row = gid / pc.tokens, tok = gid - row * pc.tokens;   // the tokens of a row side by side: they share the row's weights
+    const uint first = pc.w_offset + row * pc.k;
+    precise float acc = 0.0;
+#ifdef NB_WIDE
+    // 8 elements a step from a 128-bit load (first must be a multiple of 8: the bench's shapes are): NOT the same sums
+    const uint vec_words = pc.k / 8u;   // uvec4 loads of 8 halves
+    for (uint i = LANE; i < vec_words && live; i += kLocal) {
+        const uint wbase = (first >> 1u) + i * 4u;
+        const uvec4 v = uvec4(w[wbase], w[wbase + 1u], w[wbase + 2u], w[wbase + 3u]);
+        const uint xb = pc.x_offset + tok * pc.x_stride + i * 8u;
+        acc = fma(uintBitsToFloat((v.x & 0xFFFFu) << 16u), x[xb + 0u], acc);
+        acc = fma(uintBitsToFloat(v.x & 0xFFFF0000u), x[xb + 1u], acc);
+        acc = fma(uintBitsToFloat((v.y & 0xFFFFu) << 16u), x[xb + 2u], acc);
+        acc = fma(uintBitsToFloat(v.y & 0xFFFF0000u), x[xb + 3u], acc);
+        acc = fma(uintBitsToFloat((v.z & 0xFFFFu) << 16u), x[xb + 4u], acc);
+        acc = fma(uintBitsToFloat(v.z & 0xFFFF0000u), x[xb + 5u], acc);
+        acc = fma(uintBitsToFloat((v.w & 0xFFFFu) << 16u), x[xb + 6u], acc);
+        acc = fma(uintBitsToFloat(v.w & 0xFFFF0000u), x[xb + 7u], acc);
+    }
+#else
+    // the loads of eight steps go out together and the additions follow in their old order: waiting for one load after the other was most of a small matrix's time on a GB10
+#define WX(i) const uint e##i = first + k + uint(i) * kLocal; const uint h##i = w[e##i >> 1u]; const float x##i = x[xb + k + uint(i) * kLocal];
+#define ADD(i) acc = fma(uintBitsToFloat(((h##i >> ((e##i & 1u) * 16u)) & 0xFFFFu) << 16u), x##i, acc);
+    const uint xb = pc.x_offset + tok * pc.x_stride;
+    uint k = LANE;
+    for (; k + 7u * kLocal < pc.k && live; k += 8u * kLocal) {
+        WX(0) WX(1) WX(2) WX(3) WX(4) WX(5) WX(6) WX(7)
+        ADD(0) ADD(1) ADD(2) ADD(3) ADD(4) ADD(5) ADD(6) ADD(7)
+    }
+    for (; k < pc.k && live; k += kLocal) {
+        const uint e = first + k;
+        const float wv = uintBitsToFloat(((w[e >> 1u] >> ((e & 1u) * 16u)) & 0xFFFFu) << 16u);
+        acc = fma(wv, x[pc.x_offset + tok * pc.x_stride + k], acc);
+    }
+#endif
+    const float total = tree_sum(acc);
+    if (LANE == 0u && live) y[pc.y_offset + tok * pc.y_stride + row] = total;
+}
+#endif

@@ -1,0 +1,7 @@
+#include "bench_bf16_rows4_shuf.spv.h"
+#include "bench_bf16_rows4.spv.h"
+#include "bench_bf16_shuf.spv.h"
+#include "bench_bf16_wide.spv.h"
+#include "bench_fp8_rows4.spv.h"
+#include "bench_fp8_shuf.spv.h"
+#include "bench_fp8_wide.spv.h"

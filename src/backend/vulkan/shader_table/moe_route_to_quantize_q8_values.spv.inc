@@ -1,0 +1,8 @@
+#include "moe_route.spv.h"
+#include "moe_gate_up_nvfp4.spv.h"
+#include "moe_gate_up_mxfp8.spv.h"
+#include "moe_down_nvfp4.spv.h"
+#include "moe_down_mxfp8.spv.h"
+#include "moe_combine.spv.h"
+#include "quantize_q8_0_blocks.spv.h"
+#include "quantize_q8_0_values.spv.h"

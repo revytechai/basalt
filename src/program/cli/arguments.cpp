@@ -120,6 +120,9 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     }
     case Flag::gpu: o.gpu = text; break;
     case Flag::gpu_mode: o.gpu_mode = text; break;
+    case Flag::backend: o.backend = text; break;
+    case Flag::device: o.device = text; break;
+    case Flag::backend_allow_unpaired: o.backend_allow_unpaired = true; break;
     case Flag::gpu_share: o.gpu_share = text; break;
     case Flag::gpu_plan: o.gpu_plan = true; break;
     case Flag::plan_reclaim_mib: {
@@ -353,6 +356,12 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     return std::nullopt;
 }
 
+// what a start on another backend than CUDA judges by the command line, not by the model's own options
+void keep_given(const model::FlagRow& row, const model::FlagValue& value, CommonOptions& o) {
+    o.given_flags.push_back(row.name);
+    if (std::strcmp(row.name, "--drafter") == 0 && value.text != nullptr) o.drafter_given = value.text;
+}
+
 }  // namespace
 
 std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const model::ModelAdapter* adapter) {
@@ -372,6 +381,7 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         model::FlagValue value;
         int code = 0;
         if (!model::read_flag(*row, arch, args, value, code)) return code;
+        keep_given(*row, value, o);
         if (const std::optional<int> done = store_flag(*row, value, a, args, o, adapter, have_tokens)) return done;
     }
     if (!o.plan_reclaim.empty() && !o.gpu_plan) {

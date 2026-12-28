@@ -1,0 +1,35 @@
+#version 450
+// Second stage of the argmax: one workgroup of 128 invocations, one part each (argmax_part.comp's value bits and index), merged by the same rule: the larger value, on a tie the lower index; a
+// part with the index 0xFFFFFFFF (only NaN) loses to any other. The result is the index (-1 when every value was NaN, as argmax.comp).
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer Part { uint part[]; };
+layout(std430, binding = 1) buffer Out { int result[]; };
+layout(push_constant) uniform Push { uint parts, out_offset; } pc;
+
+const uint kNone = 0xFFFFFFFFu;
+shared float g_val[128];
+shared uint g_idx[128];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    float best = 0.0;
+    uint best_i = kNone;
+    if (tid < pc.parts) {
+        best = uintBitsToFloat(part[2u * tid]);
+        best_i = part[2u * tid + 1u];
+    }
+    g_val[tid] = best;
+    g_idx[tid] = best_i;
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            const uint oi = g_idx[tid + s];
+            if (oi != kNone && (g_idx[tid] == kNone || g_val[tid + s] > g_val[tid] || (g_val[tid + s] == g_val[tid] && oi < g_idx[tid]))) {
+                g_val[tid] = g_val[tid + s];
+                g_idx[tid] = oi;
+            }
+        }
+        barrier();
+    }
+    if (tid == 0u) result[pc.out_offset] = int(g_idx[0]);
+}

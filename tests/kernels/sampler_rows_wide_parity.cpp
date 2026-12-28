@@ -26,6 +26,14 @@ struct Set {
     float top_p, min_p, temperature;
 };
 
+/// The device this run is on, on stdout (a script that reads the output can tell the card from another device).
+void print_device_line() {
+    int cur = 0;
+    cudaDeviceProp prop;
+    if (cudaGetDevice(&cur) == cudaSuccess && cudaGetDeviceProperties(&prop, cur) == cudaSuccess) std::printf("sampler_rows_wide_parity device: %s\n", prop.name);
+    else std::printf("sampler_rows_wide_parity device: unknown\n");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -34,6 +42,7 @@ int main(int argc, char** argv) {
         std::printf("sampler_rows_wide_parity: no CUDA device\n");
         return 77;
     }
+    print_device_line();
     int V = 262144, trials = 12, reps = 40;
     bool bench = false;
     for (int i = 1; i < argc; ++i) {

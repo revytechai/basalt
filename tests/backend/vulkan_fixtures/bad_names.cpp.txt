@@ -1,0 +1,4 @@
+// a fixture: an application name that is a literal, not the constant
+app.pApplicationName = "somename";
+app.pEngineName = "somename";
+vkQueueWaitIdle(queue);

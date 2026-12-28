@@ -1,0 +1,117 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// The sparse-attention cache's append: the rows' K and V into a paged pool, [page][kv_head][page_size][head_dim], the physical page read from the page table
+// at cell / page_size (a negative page is not resident: nothing is written; a cell or page past the table or the pool is skipped). A value past the finite half
+// range is held to it first. A pool in banks is written one dispatch a bank: this call's span holds the pages [page_base, page_end) of the whole pool, so a
+// cell whose page lies outside is skipped here (another bank's dispatch writes it, or none does: not resident) and the page's place in the span is page - page_base;
+// the int8 scales are one span for the whole pool and are indexed by the whole-pool page.
+//   FP16 pool: an invocation a PAIR of consecutive values (a word of the pool, so no two invocations write one word), each rounded to half.
+//   Q8 (-DQ8): int8 codes and a half scale per 64 values: one workgroup a (row, K or V, kv head), the groups of 64 in order; the scale half(min(amax / 127, 65504)),
+//   the code clamp(rint(x / scale), +-qcap), qcap = min(127, floor(65504 / scale)); the codes go out four to a word, the scale halves by atomic masks (two
+//   neighbouring scales share a word and belong to other workgroups).
+#ifdef Q8
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer KC { uint k_words[]; };
+layout(std430, binding = 1) buffer VC { uint v_words[]; };
+layout(std430, binding = 2) buffer KS { uint k_scale[]; };
+layout(std430, binding = 3) buffer VS { uint v_scale[]; };
+layout(std430, binding = 4) readonly buffer Table { int table[]; };
+layout(std430, binding = 5) readonly buffer Pos { int pos[]; };
+layout(std430, binding = 6) readonly buffer KCur { float kcur[]; };
+layout(std430, binding = 7) readonly buffer VCur { float vcur[]; };
+#include "tree64.glsl"
+#else
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) buffer KP { uint k_words[]; };
+layout(std430, binding = 1) buffer VP { uint v_words[]; };
+layout(std430, binding = 2) readonly buffer Table { int table[]; };
+layout(std430, binding = 3) readonly buffer Pos { int pos[]; };
+layout(std430, binding = 4) readonly buffer KCur { float kcur[]; };
+layout(std430, binding = 5) readonly buffer VCur { float vcur[]; };
+#endif
+layout(push_constant) uniform Push {
+    uint rows, heads, head_dim, page_size, table_count, k_offset, v_offset, k_count, v_count, ks_offset, vs_offset, ks_count, vs_count, table_offset, pos_offset,
+        kcur_offset, vcur_offset, page_base, page_end;
+} pc;
+#include "half_bits.glsl"
+#include "exact_div.glsl"
+
+const float kHalfMax = 65504.0;
+float finite_half(float v) { return abs(v) > kHalfMax ? (v < 0.0 ? -kHalfMax : kHalfMax) : v; }
+
+#ifdef Q8
+shared int g_code[64];
+
+void put_half(bool is_v, uint e, uint bits, uint count) {   // element e of the scale array (halves), if inside it
+    if (e >= count) return;
+    const uint shift = (e & 1u) * 16u, mask = 0xFFFFu << shift;
+    if (is_v) { atomicAnd(v_scale[e >> 1u], ~mask); atomicOr(v_scale[e >> 1u], bits << shift); }
+    else { atomicAnd(k_scale[e >> 1u], ~mask); atomicOr(k_scale[e >> 1u], bits << shift); }
+}
+
+void main() {
+    const uint id = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint per_row = 2u * pc.heads;
+    const uint t = id / per_row, rem = id % per_row;
+    if (t >= pc.rows) return;   // uniform over the workgroup
+    const bool is_v = rem >= pc.heads;
+    const uint h = is_v ? rem - pc.heads : rem;
+    const int cell = pos[pc.pos_offset + t];
+    if (cell < 0 || uint(cell) / pc.page_size >= pc.table_count) return;
+    const int page = table[pc.table_offset + uint(cell) / pc.page_size];
+    if (page < 0 || uint(page) < pc.page_base || uint(page) >= pc.page_end) return;
+    const uint groups = pc.head_dim / 64u;
+    const uint row = ((uint(page) - pc.page_base) * pc.heads + h) * pc.page_size + uint(cell) % pc.page_size;   // in this span
+    const uint srow = (uint(page) * pc.heads + h) * pc.page_size + uint(cell) % pc.page_size;                    // in the whole pool's scales
+    const uint tid = gl_LocalInvocationID.x;
+    for (uint g = 0u; g < groups; ++g) {
+        const float x = finite_half(is_v ? vcur[pc.vcur_offset + t * pc.heads * pc.head_dim + h * pc.head_dim + g * 64u + tid]
+                                         : kcur[pc.kcur_offset + t * pc.heads * pc.head_dim + h * pc.head_dim + g * 64u + tid]);
+        const float amax = tree_max(abs(x));
+        const uint sbits = amax > 0.0 ? f32_to_f16_bits(min(div_rne(amax, 127.0), kHalfMax)) : 0u;
+        const float sf = f16_bits_to_f32(sbits);
+        const int qcap = sf > 0.0 ? int(min(127.0, floor(div_rne(kHalfMax, sf)))) : 0;
+        int q = 0;
+        if (sf > 0.0) {
+            precise float quot = div_rne_signed(x, sf);
+            q = max(-qcap, min(qcap, int(roundEven(quot))));
+        }
+        g_code[tid] = q;
+        barrier();
+        if (tid < 16u) {   // four codes a word; the group starts on a multiple of 64 values, the row on head_dim
+            uint word = 0u;
+            for (uint b = 0u; b < 4u; ++b) word |= (uint(g_code[tid * 4u + b]) & 0xFFu) << (b * 8u);
+            const uint at = (is_v ? pc.v_offset : pc.k_offset) + row * pc.head_dim + g * 64u + tid * 4u;
+            if (at + 4u <= (is_v ? pc.v_count : pc.k_count)) {
+                if (is_v) v_words[at >> 2u] = word; else k_words[at >> 2u] = word;
+            }
+        }
+        if (tid == 0u) put_half(is_v, (is_v ? pc.vs_offset : pc.ks_offset) + srow * groups + g, sbits, is_v ? pc.vs_count : pc.ks_count);
+        barrier();   // g_code is read by 16 invocations before the next group writes it
+    }
+}
+#else
+void main() {
+    const uint pairs = pc.head_dim / 2u;
+    const uint total = pc.rows * 2u * pc.heads * pairs;
+    const uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint i = gl_GlobalInvocationID.x; i < total; i += stride) {
+        const uint dp = i % pairs;
+        const uint r = i / pairs;
+        const uint h_all = r % (2u * pc.heads), t = r / (2u * pc.heads);
+        const bool is_v = h_all >= pc.heads;
+        const uint h = is_v ? h_all - pc.heads : h_all;
+        const int cell = pos[pc.pos_offset + t];
+        if (cell < 0 || uint(cell) / pc.page_size >= pc.table_count) continue;
+        const int page = table[pc.table_offset + uint(cell) / pc.page_size];
+        if (page < 0 || uint(page) < pc.page_base || uint(page) >= pc.page_end) continue;
+        const uint row = ((uint(page) - pc.page_base) * pc.heads + h) * pc.page_size + uint(cell) % pc.page_size;
+        const uint e = (is_v ? pc.v_offset : pc.k_offset) + row * pc.head_dim + dp * 2u;
+        if (e + 2u > (is_v ? pc.v_count : pc.k_count)) continue;
+        const uint src = t * pc.heads * pc.head_dim + h * pc.head_dim + dp * 2u;
+        const float a = is_v ? vcur[pc.vcur_offset + src] : kcur[pc.kcur_offset + src], b = is_v ? vcur[pc.vcur_offset + src + 1u] : kcur[pc.kcur_offset + src + 1u];
+        const uint word = f32_to_f16_bits(finite_half(a)) | (f32_to_f16_bits(finite_half(b)) << 16u);
+        if (is_v) v_words[e >> 1u] = word; else k_words[e >> 1u] = word;
+    }
+}
+#endif

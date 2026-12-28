@@ -1,0 +1,224 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+// qsa_attend_splitk.comp's partials with an invocation a (cell, query head) where that shader has an invocation a cell: the same bindings, push constants, grid and output, bit for bit.
+// There each of 64 invocations runs the head dimension for all the query heads of its cell and reads the cell's K row a value at a time. Here 512 invocations hold 64 cells x 8 heads,
+// a chain each; the K rows (and the V rows) are read once, neighbours by neighbouring invocations, into shared memory, 64 dims of 64 cells at a time.
+//
+// The order of every sum is qsa_attend_splitk's:
+//   score    s[h][j]:   0 + q[0] k[0] + q[1] k[1] + ... in the dims' order, one invocation from end to end, then times the scale
+//   softmax  l[h]:      an invocation slot i of 64 takes 0 + p[i] + p[i + 64], then the fixed tree of tree64.glsl over the 64 slots (the maxima the same way)
+//   values   acc[h][d]: 0 + p[0] v[0][d] + p[1] v[1][d] + ... in the cells' order, one invocation from end to end
+// The products and sums are written as qsa_attend_splitk writes them (no `precise`, no fma() there either), so a driver that contracts one contracts the other.
+layout(local_size_x = 512) in;
+layout(std430, binding = 0) readonly buffer Q { float q[]; };
+layout(std430, binding = 1) readonly buffer K0 { uint kw0[]; };
+layout(std430, binding = 2) readonly buffer K1 { uint kw1[]; };
+layout(std430, binding = 3) readonly buffer K2 { uint kw2[]; };
+layout(std430, binding = 4) readonly buffer K3 { uint kw3[]; };
+layout(std430, binding = 5) readonly buffer V0 { uint vw0[]; };
+layout(std430, binding = 6) readonly buffer V1 { uint vw1[]; };
+layout(std430, binding = 7) readonly buffer V2 { uint vw2[]; };
+layout(std430, binding = 8) readonly buffer V3 { uint vw3[]; };
+layout(std430, binding = 9) readonly buffer KS { uint ksw[]; };
+layout(std430, binding = 10) readonly buffer VS { uint vsw[]; };
+layout(std430, binding = 11) readonly buffer PT { int pt[]; };
+layout(std430, binding = 12) readonly buffer Sel { int sel[]; };
+layout(std430, binding = 13) buffer Part { float part[]; };
+layout(push_constant) uniform Push {
+    uint n_head, n_head_kv, head_dim, page_size, cap, chunk, n_chunks, q_off, ks_off, vs_off, pt_off, sel_off, part_off;
+    uint k_off0, k_off1, k_off2, k_off3, v_off0, v_off1, v_off2, v_off3, pages_per_bank, total_pages;
+    float scale;
+} pc;
+
+const uint kLanes = 512u, kSlots = 64u, kHeadLanes = 8u;   // an invocation is slot t % 64 (a cell, or a dim) of query head t / 64, and of head t / 64 + 8 when a kv head has more than 8
+const uint kMaxG = 16u, kMaxChunk = 128u;
+const uint kNoBank = 0xFFFFFFFFu;                          // a cell that is not resident reads as zeros
+// 31 KiB of shared memory in all (a device guarantees 16 and has 32 or more; the op checks)
+shared float win[kSlots * kSlots];       // 64 dims of 64 cells: K at [dim][(cell + dim) % 64], V at [cell][dim]
+shared float sq[kMaxG * kSlots];         // the same 64 dims of the query heads
+shared float sp[kMaxG * kMaxChunk];      // the scores, then the weights
+shared float tree[kHeadLanes * kSlots];
+shared uint cell_bank[kMaxChunk];
+shared uint cell_row[kMaxChunk];
+
+uint kword(uint bank, uint i) {
+    switch (bank) { case 0u: return kw0[i]; case 1u: return kw1[i]; case 2u: return kw2[i]; default: return kw3[i]; }
+}
+uint vword(uint bank, uint i) {
+    switch (bank) { case 0u: return vw0[i]; case 1u: return vw1[i]; case 2u: return vw2[i]; default: return vw3[i]; }
+}
+uint k_off_of(uint bank) { return bank == 0u ? pc.k_off0 : bank == 1u ? pc.k_off1 : bank == 2u ? pc.k_off2 : pc.k_off3; }
+uint v_off_of(uint bank) { return bank == 0u ? pc.v_off0 : bank == 1u ? pc.v_off1 : bank == 2u ? pc.v_off2 : pc.v_off3; }
+
+#ifdef KV_INT8
+// qsa_attend_splitk.comp's: the nearest f16 to x, ties to even, by integer arithmetic
+float f16_round(float x) {
+    const uint b = floatBitsToUint(x);
+    const uint sign = b & 0x80000000u;
+    const uint a = b & 0x7FFFFFFFu;
+    if (a >= 0x7F800000u) return x;
+    if (a >= 0x477FF000u) return uintBitsToFloat(sign | 0x7F800000u);
+    if (a < 0x38800000u) return sign != 0u ? -roundEven(-x * 16777216.0) / 16777216.0 : roundEven(x * 16777216.0) / 16777216.0;
+    const uint r = (a + 0xFFFu + ((a >> 13u) & 1u)) & 0xFFFFE000u;
+    return uintBitsToFloat(sign | r);
+}
+const uint kPerRead = 4u;   // values an invocation reads at once
+#else
+const uint kPerRead = 2u;
+#endif
+
+// kPerRead values of a cell's K (or V) row from dim d, a multiple of kPerRead. An f16 pool may start at the second half of a word; int8 codes start on a word (the op checks)
+void read_row(bool values, uint cell, uint d, out float x[kPerRead]) {
+    const uint bank = cell_bank[cell];
+    if (bank == kNoBank) {
+        for (uint i = 0u; i < kPerRead; ++i) x[i] = 0.0;
+        return;
+    }
+    const uint row = cell_row[cell];
+    const uint e = (values ? v_off_of(bank) : k_off_of(bank)) + row * pc.head_dim + d;
+#ifdef KV_INT8
+    const uint codes = values ? vword(bank, e >> 2u) : kword(bank, e >> 2u);
+    // the scales are indexed by the row in the whole pool
+    const uint grow = row + bank * pc.pages_per_bank * pc.n_head_kv * pc.page_size;
+    const uint se = (values ? pc.vs_off : pc.ks_off) + grow * (pc.head_dim / 64u) + d / 64u;
+    const float scale = unpackHalf2x16(values ? vsw[se >> 1u] : ksw[se >> 1u])[se & 1u];
+    for (uint i = 0u; i < 4u; ++i) x[i] = f16_round(float(bitfieldExtract(int(codes), int(i * 8u), 8)) * scale);
+#else
+    const uint at = e >> 1u;
+    const vec2 h = unpackHalf2x16(values ? vword(bank, at) : kword(bank, at));
+    if ((e & 1u) == 0u) { x[0] = h.x; x[1] = h.y; }
+    else { x[0] = h.y; x[1] = unpackHalf2x16(values ? vword(bank, at + 1u) : kword(bank, at + 1u)).x; }
+#endif
+}
+
+// dims d0 .. d0 + 63 of cells j0 .. j0 + cells - 1 into win: a run of 64 / kPerRead neighbouring invocations reads one row
+void load_window(bool values, uint j0, uint cells, uint d0) {
+    const uint per_row = kSlots / kPerRead;
+    for (uint i = gl_LocalInvocationID.x; i < cells * per_row; i += kLanes) {
+        const uint c = i / per_row, d = (i % per_row) * kPerRead;
+        float x[kPerRead];
+        read_row(values, j0 + c, d0 + d, x);
+        for (uint p = 0u; p < kPerRead; ++p) win[values ? c * kSlots + d + p : (d + p) * kSlots + ((c + d + p) & (kSlots - 1u))] = x[p];
+    }
+}
+
+// tree64.glsl's tree_sum and tree_max, one tree a head lane, side by side
+float heads_sum(uint head_lane, uint slot, float v) {
+    const uint at = head_lane * kSlots + slot;
+    tree[at] = v;
+    barrier();
+    for (uint half_size = kSlots / 2u; half_size > 0u; half_size >>= 1u) {
+        if (slot < half_size) tree[at] += tree[at + half_size];
+        barrier();
+    }
+    const float total = tree[head_lane * kSlots];
+    barrier();
+    return total;
+}
+float heads_max(uint head_lane, uint slot, float v) {
+    const uint at = head_lane * kSlots + slot;
+    tree[at] = v;
+    barrier();
+    for (uint half_size = kSlots / 2u; half_size > 0u; half_size >>= 1u) {
+        if (slot < half_size) tree[at] = max(tree[at], tree[at + half_size]);
+        barrier();
+    }
+    const float best = tree[head_lane * kSlots];
+    barrier();
+    return best;
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x;
+    const uint c = gl_WorkGroupID.x;
+    const uint g = gl_WorkGroupID.y % pc.n_head_kv;
+    const uint qi = gl_WorkGroupID.y / pc.n_head_kv;
+    const uint G = pc.n_head / pc.n_head_kv, hd = pc.head_dim;
+    const uint row_sel = pc.sel_off + qi * (1u + pc.cap);
+    const uint count = min(uint(sel[row_sel]), pc.cap);
+    const uint start = c * pc.chunk;
+    const uint nvalid = start < count ? min(count - start, pc.chunk) : 0u;
+    const uint block = pc.n_chunks * pc.n_head * (hd + 2u);
+    const uint base = pc.part_off + qi * block;
+    const uint acc_base = base + (c * pc.n_head + g * G) * hd;
+    const uint m_base = base + pc.n_chunks * pc.n_head * hd + c * pc.n_head + g * G;
+    const uint l_base = m_base + pc.n_chunks * pc.n_head;
+    if (nvalid == 0u) {   // uniform over the workgroup: a chunk past the selection holds nothing
+        for (uint i = t; i < G * hd; i += kLanes) part[acc_base + i] = 0.0;
+        if (t < G) { part[m_base + t] = -1.0e30; part[l_base + t] = 0.0; }
+        return;
+    }
+    const uint slot = t % kSlots, head = t / kSlots;
+    const bool one = head < G, two = head + kHeadLanes < G;   // the query heads this invocation has: `head`, and `head` + 8
+    const uint q_base = pc.q_off + (qi * pc.n_head + g * G) * hd;
+    // where each cell of the chunk is for kv head g
+    if (t < nvalid) {
+        const uint cell = uint(sel[row_sel + 1u + start + t]);
+        const uint page = uint(pt[pc.pt_off + cell / pc.page_size]);
+        const uint bank = page / pc.pages_per_bank;
+        cell_bank[t] = int(page) >= 0 && page < pc.total_pages ? bank : kNoBank;
+        cell_row[t] = ((page - bank * pc.pages_per_bank) * pc.n_head_kv + g) * pc.page_size + cell % pc.page_size;
+    }
+    barrier();
+    // the scores: a chain a (cell, query head), its dims in order across the windows
+    for (uint j0 = 0u; j0 < nvalid; j0 += kSlots) {
+        const uint cells = min(nvalid - j0, kSlots);
+        float dots[2] = float[2](0.0, 0.0);
+        for (uint d0 = 0u; d0 < hd; d0 += kSlots) {
+            for (uint i = t; i < G * kSlots; i += kLanes) sq[i] = q[q_base + (i / kSlots) * hd + d0 + i % kSlots];
+            load_window(false, j0, cells, d0);
+            barrier();
+            if (one && slot < cells) {
+                for (uint d = 0u; d < kSlots; ++d) {
+                    const float kv = win[d * kSlots + ((slot + d) & (kSlots - 1u))];
+                    dots[0] += sq[head * kSlots + d] * kv;
+                    if (two) dots[1] += sq[(head + kHeadLanes) * kSlots + d] * kv;
+                }
+            }
+            barrier();
+        }
+        if (one && slot < cells) {
+            sp[head * kMaxChunk + j0 + slot] = dots[0] * pc.scale;
+            if (two) sp[(head + kHeadLanes) * kMaxChunk + j0 + slot] = dots[1] * pc.scale;
+        }
+    }
+    barrier();
+    // per query head: the chunk's max, then p = exp(s - m) and its sum, eight heads at a time
+    for (uint h0 = 0u; h0 < G; h0 += kHeadLanes) {
+        const uint hh = h0 + head;
+        const bool mine_too = hh < G;
+        float mine = -1.0e30;
+        if (mine_too)
+            for (uint j = slot; j < nvalid; j += kSlots) mine = max(mine, sp[hh * kMaxChunk + j]);
+        const float m = heads_max(head, slot, mine);
+        float sum = 0.0;
+        if (mine_too)
+            for (uint j = slot; j < nvalid; j += kSlots) {
+                const float p = exp(sp[hh * kMaxChunk + j] - m);
+                sp[hh * kMaxChunk + j] = p;
+                sum += p;
+            }
+        const float l = heads_sum(head, slot, sum);
+        if (mine_too && slot == 0u) { part[m_base + hh] = m; part[l_base + hh] = l; }
+    }
+    barrier();
+    // acc[h][d]: a chain a (dim, query head), the cells in order across the windows
+    for (uint d0 = 0u; d0 < hd; d0 += kSlots) {
+        float acc[2] = float[2](0.0, 0.0);
+        for (uint j0 = 0u; j0 < nvalid; j0 += kSlots) {
+            const uint cells = min(nvalid - j0, kSlots);
+            load_window(true, j0, cells, d0);
+            barrier();
+            if (one) {
+                for (uint j = 0u; j < cells; ++j) {
+                    const float vv = win[j * kSlots + slot];
+                    acc[0] += sp[head * kMaxChunk + j0 + j] * vv;
+                    if (two) acc[1] += sp[(head + kHeadLanes) * kMaxChunk + j0 + j] * vv;
+                }
+            }
+            barrier();
+        }
+        if (one) part[acc_base + head * hd + d0 + slot] = acc[0];
+        if (two) part[acc_base + (head + kHeadLanes) * hd + d0 + slot] = acc[1];
+    }
+}

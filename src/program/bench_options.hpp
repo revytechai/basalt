@@ -17,6 +17,7 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> sets;
     std::vector<std::string> passthrough;
     std::string spec;                    // --spec N: the engine argument of the same name
+    std::string backend;                 // --backend: the engine argument of the same name (auto, cuda or vulkan)
     std::string gpu, gpu_mode, gpu_share;   // --gpu, --gpu-mode, --gpu-share: the cards (gpu_select.hpp); one after -- wins
     std::vector<std::string> decode;     // -t: conv, struct, prose
     std::vector<PrefillDepth> depths;       // -p: prefill depths in tokens

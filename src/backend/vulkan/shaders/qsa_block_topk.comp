@@ -1,0 +1,119 @@
+#version 450
+// The selection of a query: the `width` cells of the blocks with the largest scores, each block counting its cells (R, the tail block n_kv - n_bid * R), ties to
+// the lowest index, the cells written ASCENDING. One workgroup a query. A 4-pass radix select (8 bits a pass, a shared histogram weighted by cell counts, the
+// integer adds exact in any order) finds the largest key `thr` with at least `width` cells at or above it; every cell above is selected, and of the cells equal
+// to it the lowest-index ones fill the rest; then each invocation, owning a contiguous run of blocks, writes its selected cells at the offset the counts before it
+// give, so the output is in block order whatever the order the invocations ran in. A query with n_kv <= width selects every cell.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Scores { float scores[]; };
+layout(std430, binding = 1) readonly buffer Steps { int steps[]; };
+layout(std430, binding = 2) buffer Ids { int ids[]; };
+layout(std430, binding = 3) buffer Counts { int counts[]; };   // [nq]: each query's cell count (written when counts_offset is not 0xFFFFFFFF)
+layout(push_constant) uniform Push { uint nq, max_blocks, ids_stride, idx_block, scores_offset, steps_offset, ids_offset, counts_offset, counts_stride; } pc;   // a query's ids start at ids_offset + qi * ids_stride, its count is at counts_offset + qi * counts_stride
+
+const uint kLocal = 256u;
+shared int g_hist[256];
+shared int g_a[kLocal], g_b[kLocal];
+shared int g_digit, g_above;
+
+uint order_key(float f) {   // the float's order as an unsigned integer's
+    const uint k = floatBitsToUint(f);
+    return (k & 0x80000000u) != 0u ? ~k : (k | 0x80000000u);
+}
+
+void main() {
+    const uint qi = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (qi >= pc.nq) return;   // uniform over the workgroup
+    const uint t = gl_LocalInvocationID.x, R = pc.idx_block;
+    const int n_kv = steps[pc.steps_offset + qi * 4u + 1u], n_bid = steps[pc.steps_offset + qi * 4u + 2u], width = steps[pc.steps_offset + qi * 4u + 3u];
+    const uint out0 = pc.ids_offset + qi * pc.ids_stride;
+    if (t == 0u && pc.counts_offset != 0xFFFFFFFFu) counts[pc.counts_offset + qi * pc.counts_stride] =max(0, min(n_kv, width));   // the selection's size, for the attention that reads it
+    if (n_kv <= width) {
+        for (uint j = t; j < uint(n_kv); j += kLocal) ids[out0 + j] = int(j);
+        return;
+    }
+    const uint s0 = pc.scores_offset + qi * pc.max_blocks;
+    const uint nb = uint(n_bid) + 1u;   // blocks 0..n_bid, the last possibly empty
+    const uint per = (nb + kLocal - 1u) / kLocal;
+    const uint b0 = t * per, b1 = min(b0 + per, nb);
+    const int tail_w = n_kv - n_bid * int(R);
+    uint prefix = 0u;
+    int above = 0;   // cells strictly above the digits fixed so far
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        g_hist[t] = 0;
+        barrier();
+        const uint hi_mask = shift == 24 ? 0u : (0xFFFFFFFFu << uint(shift + 8));
+        for (uint b = b0; b < b1; ++b) {
+            const int w = b < uint(n_bid) ? int(R) : tail_w;
+            if (w == 0) continue;
+            const uint k = order_key(scores[s0 + b]);
+            if ((k & hi_mask) == (prefix & hi_mask)) atomicAdd(g_hist[(k >> uint(shift)) & 255u], w);
+        }
+        barrier();
+        if (t == 0u) {
+            int cum = above, d = 255;
+            for (; d > 0; --d) {
+                if (cum + g_hist[d] >= width) break;
+                cum += g_hist[d];
+            }
+            g_digit = d;
+            g_above = cum;
+        }
+        barrier();
+        prefix |= uint(g_digit) << uint(shift);
+        above = g_above;
+        barrier();
+    }
+    const uint thr = prefix;
+    const int eq_budget = width - above;   // cells equal to thr that fit, lowest index first
+    int gt = 0, eq = 0;
+    for (uint b = b0; b < b1; ++b) {
+        const int w = b < uint(n_bid) ? int(R) : tail_w;
+        if (w == 0) continue;
+        const uint k = order_key(scores[s0 + b]);
+        if (k > thr) gt += w;
+        else if (k == thr) eq += w;
+    }
+    g_a[t] = gt;
+    g_b[t] = eq;
+    barrier();
+    if (t == 0u) {
+        int ag = 0, ae = 0;
+        for (uint i = 0u; i < kLocal; ++i) {
+            const int g = g_a[i], e = g_b[i];
+            g_a[i] = ag;
+            g_b[i] = ae;
+            ag += g;
+            ae += e;
+        }
+    }
+    barrier();
+    const int eq_before = g_b[t];
+    int my_eq = eq_budget - eq_before;
+    my_eq = max(0, min(my_eq, eq));
+    const int sel = gt + my_eq;
+    barrier();
+    g_a[t] = sel;
+    barrier();
+    if (t == 0u) {
+        int a = 0;
+        for (uint i = 0u; i < kLocal; ++i) {
+            const int c = g_a[i];
+            g_a[i] = a;
+            a += c;
+        }
+    }
+    barrier();
+    uint wpos = uint(g_a[t]);
+    int eq_left = my_eq;
+    for (uint b = b0; b < b1; ++b) {
+        const int w = b < uint(n_bid) ? int(R) : tail_w;
+        if (w == 0) continue;
+        const uint k = order_key(scores[s0 + b]);
+        if (k > thr) {
+            for (int c = 0; c < w; ++c) ids[out0 + wpos++] = int(b * R) + c;
+        } else if (k == thr) {
+            for (int c = 0; c < w && eq_left > 0; ++c, --eq_left) ids[out0 + wpos++] = int(b * R) + c;
+        }
+    }
+}

@@ -1,0 +1,65 @@
+#version 450
+// C[m][n] = sum_k A[m][k] * B[n][k]: a 64 by 64 tile of C per workgroup of 16 by 16 invocations, each holding 4 by 4 results,
+// the K axis walked 16 at a time through two shared-memory tiles, accumulated in f32. A plain tiled kernel; no cooperative
+// matrix and no subgroup operation, so it is the same program on every device. Built four ways: A_F16 makes A half floats and
+// B_F16 makes B half floats (packed two to a word, unpackHalf2x16, no storage-16 feature needed); the other is f32.
+// An output element's sum runs over K in one fixed order, whatever M is, so a row does not depend on the number of rows.
+layout(local_size_x = 16, local_size_y = 16) in;
+#ifdef A_F16
+layout(std430, binding = 0) readonly buffer A { uint aq[]; };
+float load_a(uint e) { const vec2 p = unpackHalf2x16(aq[e >> 1u]); return (e & 1u) == 0u ? p.x : p.y; }
+#else
+layout(std430, binding = 0) readonly buffer A { float af[]; };
+float load_a(uint e) { return af[e]; }
+#endif
+#ifdef B_F16
+layout(std430, binding = 1) readonly buffer B { uint bq[]; };
+float load_b(uint e) { const vec2 p = unpackHalf2x16(bq[e >> 1u]); return (e & 1u) == 0u ? p.x : p.y; }
+#else
+layout(std430, binding = 1) readonly buffer B { float bf[]; };
+float load_b(uint e) { return bf[e]; }
+#endif
+layout(std430, binding = 2) buffer C { float c[]; };
+layout(push_constant) uniform Push { uint m; uint n; uint k; uint a_offset; uint b_offset; uint c_offset; uint ldc; } pc;   // ldc: C's row length
+
+const uint kTile = 64;          // rows and columns of C one workgroup computes
+const uint kStep = 16;          // K elements per pass
+const uint kPerThread = 4;      // results per invocation along each axis (kTile / 16)
+const uint kThreads = 256;
+shared float tile_a[kTile][kStep];
+shared float tile_b[kTile][kStep];
+
+void main() {
+    const uint tx = gl_LocalInvocationID.x, ty = gl_LocalInvocationID.y;
+    const uint tid = ty * 16u + tx;
+    const uint row0 = gl_WorkGroupID.y * kTile, col0 = gl_WorkGroupID.x * kTile;
+    float acc[kPerThread][kPerThread];
+    for (uint i = 0u; i < kPerThread; ++i)
+        for (uint j = 0u; j < kPerThread; ++j) acc[i][j] = 0.0;
+    for (uint k0 = 0u; k0 < pc.k; k0 += kStep) {
+        for (uint pass = 0u; pass < (kTile * kStep) / kThreads; ++pass) {
+            const uint idx = tid + pass * kThreads;
+            const uint r = idx / kStep, kk = idx % kStep;
+            const uint gk = k0 + kk;
+            const uint gr = row0 + r, gc = col0 + r;
+            tile_a[r][kk] = (gr < pc.m && gk < pc.k) ? load_a(pc.a_offset + gr * pc.k + gk) : 0.0;
+            tile_b[r][kk] = (gc < pc.n && gk < pc.k) ? load_b(pc.b_offset + gc * pc.k + gk) : 0.0;
+        }
+        barrier();
+        for (uint kk = 0u; kk < kStep; ++kk) {
+            float a[kPerThread], b[kPerThread];
+            for (uint i = 0u; i < kPerThread; ++i) {
+                a[i] = tile_a[ty * kPerThread + i][kk];
+                b[i] = tile_b[tx * kPerThread + i][kk];
+            }
+            for (uint i = 0u; i < kPerThread; ++i)
+                for (uint j = 0u; j < kPerThread; ++j) acc[i][j] += a[i] * b[j];
+        }
+        barrier();
+    }
+    for (uint i = 0u; i < kPerThread; ++i)
+        for (uint j = 0u; j < kPerThread; ++j) {
+            const uint gr = row0 + ty * kPerThread + i, gc = col0 + tx * kPerThread + j;
+            if (gr < pc.m && gc < pc.n) c[pc.c_offset + gr * pc.ldc + gc] = acc[i][j];
+        }
+}
