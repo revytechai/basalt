@@ -165,7 +165,7 @@ public:
     /// `cache_dir`: where the pipeline cache file lives; empty is the platform's cache directory for this product.
     /// `one_queue`: the device is made with one queue only, whatever it offers (the copies share the compute queue), as it is on a driver that has no second one; for
     /// tests that run every code path as that driver runs it. The option is this device's: nothing else is affected.
-    /// `pretended`: for tests, the cooperative-matrix support the planner reads (given at open, so nothing can change it later); the device itself is made with what it has.
+    /// `pretended`: for tests, the cooperative-matrix support the planner reads (given at open, so nothing can change it later); the device itself is made with what it has of that.
     /// `pipeline_statistics`: the driver's statistics of every pipeline are logged when it is made (VulkanBackend::set_pipeline_statistics).
     static Outcome create(std::shared_ptr<Runtime> runtime, int index, const std::string& cache_dir, std::unique_ptr<VulkanDevice>& out, bool one_queue = false, bool pipeline_statistics = false,
                           const MatrixSupport* pretended = nullptr);
@@ -218,6 +218,7 @@ public:
     bool coded_experts() const override { return kernel_plan_.matrix.m != 0; }
     int coded_group_max() const override { return (int) (kMatrixSubgroups * kMatrixPairTiles * kernel_plan_.matrix.n); }   // n 0: not selected
     const MatrixSupport& matrix_support() const { return pd_.matrix; }
+    const MatrixFeaturesOn& matrix_features_on() const { return matrix_on_; }   ///< what the device was created with (create_logical_device)
     /// The whole plan as one line of `name=value` words (every shader by its module's name, "plain" for none): what the test of the plan compares, and what a report may print.
     std::string describe_plan() const;
     /// True when the shuffle-tree kernels may run here (relative shuffles, subgroups always 32 lanes wide).
@@ -504,6 +505,7 @@ private:
         uint32_t write_mask = 0xFFFFFFFFu;   ///< bit i: binding i may be written by the shader (not declared readonly); from the SPIR-V, all ones where it cannot be read
     };
 
+    MatrixFeaturesOn matrix_on_;
     Outcome init(std::shared_ptr<Runtime> runtime, int index, const std::string& cache_dir, const MatrixSupport* pretended);
     // the pipeline statistics (vk_pipeline_stats.cpp): the feature to enable when the device has it (false: a line says why not), the entry points, and one pipeline's line
     bool prepare_pipeline_statistics(VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR& feature);

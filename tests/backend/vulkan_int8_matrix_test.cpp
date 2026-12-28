@@ -10,8 +10,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <utility>
+#include <iterator>
 #include <limits>
 
 using namespace vkt;
@@ -379,6 +382,35 @@ void mode_faults(VulkanDevice& dev) {
 
 // ------------------------------------------------------------------------------------------------------------------ e: the refusals
 
+/// A device that lacks what the other kind of matrix kernel needs: without shaderFloat16 the int8 head runs, with the plain kernel's bits (the validation run sees whether its features are on); without 8-bit
+/// storage the plain head runs, right too, and the report says why.
+void mode_features(VulkanDevice& dev) {
+    const MatrixSupport real = dev.matrix_support();
+    if (!plan_shape(dev).matrix) {
+        std::printf("FEATURES: the device has no int8 matrix head\n");
+        std::exit(std::getenv("BASALT_TEST_EXPECT_COOPMAT") != nullptr ? 1 : kSkipExit);   // nothing was tried: that is no pass
+    }
+    for (const bool storage : {true, false}) {
+        MatrixSupport s = real;
+        s.float16 = false;
+        s.storage8 = storage;
+        Env e;
+        e.backend->set_matrix_support_for_test(s);
+        open_or_skip(e);
+        const MatrixFeaturesOn& on = e.dev->matrix_features_on();
+        CHECK_MSG(!on.float16 && on.int8 == storage && on.storage8 == storage && on.extension == storage, "8-bit storage %d: the device was made with the extension %d, float16 %d, int8 %d, 8-bit storage %d",
+                  (int) storage, (int) on.extension, (int) on.float16, (int) on.int8, (int) on.storage8);
+        std::string said;
+        CHECK_MSG(e.dev->select_kernels(int8_choices(true), &said).ok, "select_kernels: %s", said.c_str());
+        const Shape shape = plan_shape(*e.dev);
+        CHECK_MSG(shape.matrix == storage, "without shaderFloat16, 8-bit storage %d: the plan is wrong: %s", (int) storage, said.c_str());
+        CHECK_MSG(has(said, "storageBuffer8BitAccess") != storage, "the report names the missing feature where it is there, or does not where it is missing: %s", said.c_str());
+        Plane p = make_plane(*e.dev, 64, 512, 21u);
+        bits_case(*e.dev, shape, p, 33, 1);
+        e.dev->free(p.w.buf);
+    }
+}
+
 /// The refusals: a device with no int8 matrix shape runs the plain head, and the report says why.
 void mode_refusals(VulkanDevice& dev) {
     KernelChoices no_shape;
@@ -485,14 +517,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf("%s\n", said.c_str());
-    if (mode == "bits") mode_bits(dev);
-    else if (mode == "windows") mode_windows(dev);
-    else if (mode == "special") mode_special(dev);
-    else if (mode == "faults") mode_faults(dev);
-    else if (mode == "refusals") mode_refusals(dev);
-    else {
-        std::printf("usage: vulkan_int8_matrix_test bits | windows | special | faults | refusals | shapes\n");
+    const std::pair<const char*, void (*)(VulkanDevice&)> modes[] = {{"bits", mode_bits}, {"windows", mode_windows}, {"special", mode_special}, {"faults", mode_faults}, {"refusals", mode_refusals}, {"features", mode_features}};
+    const auto it = std::find_if(std::begin(modes), std::end(modes), [&](const auto& m) { return mode == m.first; });
+    if (it == std::end(modes)) {
+        std::printf("usage: vulkan_int8_matrix_test bits | windows | special | faults | refusals | features | shapes\n");
         return 2;
     }
+    it->second(dev);
     return finish("vulkan_int8_matrix_test");
 }
