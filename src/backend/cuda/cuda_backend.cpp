@@ -372,7 +372,8 @@ public:
             d.kind = integrated != 0 ? DeviceKind::Integrated : DeviceKind::Discrete;
             d.caps.f16_arith = p.major >= 6;
             d.caps.f16_storage = true;
-            d.caps.int8_dot = p.major > 6 || (p.major == 6 && p.minor >= 1);
+            constexpr int kInt8DotMajor = 6, kInt8DotMinor = 1;   // the first compute capability with the four-wide int8 dot product
+            d.caps.int8_dot = p.major > kInt8DotMajor || (p.major == kInt8DotMajor && p.minor >= kInt8DotMinor);
             d.caps.subgroup_size = (uint32_t) p.warpSize;
             d.caps.shared_bytes = p.sharedMemPerBlock;
             d.caps.max_buffer_bytes = p.totalGlobalMem;

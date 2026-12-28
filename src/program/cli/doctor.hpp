@@ -67,6 +67,9 @@ struct BackendState {
     std::string why;
     bool cpu = false;   ///< the device is a CPU implementation of the API (lavapipe), not a card
 };
+
+/// The finding for a backend that runs: its device, `note` behind it, and a warning when the device is the CPU.
+Finding running_backend(const BackendState& b, const std::string& note);
 /// The backend `--backend` names in a command line; empty when it names none.
 std::string backend_asked(const std::vector<std::string>& args);
 /// The device `--device` names in a command line (a number, a UUID start or a PCI address); empty when it names none. Naming it is how a CPU implementation of the API is chosen on purpose.

@@ -28,7 +28,7 @@ inline void codes_of(const float* v, float* out) {
 enum class Input { Same, Tie, Other };   // the same codes; other codes, every value the same but for rounding; values that differ by more
 
 inline Input compare_input(const std::vector<float>& a, const std::vector<float>& b) {
-    if (a.size() != b.size()) return Input::Other;
+    if (a.size() != b.size() || a.size() % 32 != 0) return Input::Other;   // whole blocks alone
     Input r = Input::Same;
     for (size_t at = 0; at + 32 <= a.size(); at += 32) {
         float u[32], v[32];
@@ -68,7 +68,15 @@ inline bool controls_hold() {
     far[1] = 15.5f;
     plain[1] = 14.25f;
     moved[1] = std::nextafter(14.25f, 15.0f);
-    return compare_input(on, on) == Input::Same && compare_input(on, beside) == Input::Tie && compare_input(plain, moved) == Input::Same && compare_input(on, far) == Input::Other &&
+    std::vector<float> scaled(32, 0.0f), above;   // a scale that is not one: 1 of 2 is code 63.5
+    scaled[0] = 2.0f;
+    scaled[1] = 1.0f;
+    above = scaled;
+    above[1] = std::nextafter(1.0f, 0.0f);
+    float codes[32];
+    codes_of(scaled.data(), codes);
+    const bool scales = codes[0] == 127.0f && codes[1] == 63.5f && compare_input(scaled, above) == Input::Tie;
+    return scales && compare_input({1.0f}, {2.0f}) == Input::Other && compare_input(on, on) == Input::Same && compare_input(on, beside) == Input::Tie && compare_input(plain, moved) == Input::Same && compare_input(on, far) == Input::Other &&
            first_tie({{plain}, {on}}, {{moved}, {beside}}) == 1 && first_tie({{on}, {on}}, {{far}, {beside}}) == 2 && first_tie({{on}}, {{on}}) == 1;
 }
 

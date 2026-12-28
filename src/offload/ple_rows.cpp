@@ -3,6 +3,7 @@
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/ngram/ple_reader.hpp"
+#include "basalt/offload/pack_reader.hpp"
 #include "basalt/platform/file.hpp"
 
 #include <cmath>
@@ -66,13 +67,13 @@ void ple_rows_of_sequence(const int32_t* seq, int n, const PleConsts& c, uint32_
 
 bool ple_decode_row(uint32_t type_id, const uint8_t* raw, int dim, float* out) {
     if (dim <= 0) return false;
-    if (type_id == 20 || type_id == 8) {
+    if (type_id == kTypeIq4Nl || type_id == kTypeQ8) {
         if (dim % 32 != 0) return false;
-        const int block_bytes = type_id == 20 ? 18 : 34;
+        const int block_bytes = type_id == kTypeIq4Nl ? 18 : 34;
         for (int b = 0; b < dim / 32; ++b) {
             const uint8_t* blk = raw + (size_t) b * block_bytes;
             const float d = half_to_float((uint16_t) (blk[0] | (blk[1] << 8)));
-            if (type_id == 20) {
+            if (type_id == kTypeIq4Nl) {
                 for (int j = 0; j < 16; ++j) {   // split halves: byte j holds value j (low nibble) and j + 16 (high nibble)
                     out[b * 32 + j] = d * (float) kCodebook[blk[2 + j] & 15];
                     out[b * 32 + j + 16] = d * (float) kCodebook[blk[2 + j] >> 4];
@@ -83,7 +84,7 @@ bool ple_decode_row(uint32_t type_id, const uint8_t* raw, int dim, float* out) {
         }
         return true;
     }
-    if (type_id == 30) {
+    if (type_id == kTypeBf16) {
         for (int i = 0; i < dim; ++i) {
             const uint32_t u = (uint32_t) (raw[2 * i] | (raw[2 * i + 1] << 8)) << 16;
             std::memcpy(&out[i], &u, 4);

@@ -80,6 +80,7 @@ struct Spec {
     uint64_t dense_tensor1_at = 8448;   // tensor 1's codes offset (inside tensor 0's codes when it lies over it)
     uint64_t dense_section_cut = 0;
     uint64_t tensor_offset = 4096;      // the F32 tensor's offset in the gguf section
+    std::string tensor_shape = R"([512],"bytes":2048)";   // its shape, and what the record says of its bytes
     uint64_t head_section_cut = 0;
     uint64_t hc_codes_past = 0;         // added to the second hc matrix's codes offset
     bool dense_pool = false;            // the dense pool and its index (the bundle's source)
@@ -169,7 +170,7 @@ inline std::string meta_json(const Spec& s, uint64_t gguf_bytes) {
     }
     j += R"("qwen4exp.rope.freq_base":10000000.0},"tensors":{)";
     j += R"("blk.0.ffn_gate_inp.weight":{"type":"BF16","type_id":30,"shape":[512,8],"bytes":8192,"offset":0},)";
-    j += R"("blk.0.attn_norm.weight":{"type":"F32","type_id":0,"shape":[512],"bytes":2048,"offset":)" + std::to_string(s.tensor_offset) + "},";
+    j += R"("blk.0.attn_norm.weight":{"type":"F32","type_id":0,"shape":)" + s.tensor_shape + R"(,"offset":)" + std::to_string(s.tensor_offset) + "},";
     j += R"("blk.0.ssm_a":{"type":"F16","type_id":1,"shape":[32],"bytes":64,"offset":12288},)";
     j += R"("per_layer_token_embd.weight":{"type":"IQ4_NL","type_id":20,"shape":[)" + std::to_string(s.ple_dim) +
          R"(,1000],"bytes":18000,"offset":16384}},)";

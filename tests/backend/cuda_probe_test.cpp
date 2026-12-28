@@ -8,7 +8,8 @@
 #include "basalt/backend/registry.hpp"
 #include "ops_account.hpp"
 
-#include <chrono>
+#include "basalt/platform/clock.hpp"
+
 #include <future>
 #include <algorithm>
 #include <cmath>
@@ -140,6 +141,37 @@ static void case_event(Device& d, Queue& q) {
     }
 }
 
+/// The three priorities make queues that run; a fill writes its pattern into its range alone, and a range off the grid or past the end is refused.
+static void case_priorities_and_fill(Device& d) {
+    constexpr int kValues = 64, kFrom = 8, kCount = 16;
+    for (const QueuePriority p : {QueuePriority::Normal, QueuePriority::Low, QueuePriority::High}) {
+        std::unique_ptr<Queue> q;
+        CHECK(d.make_queue(q, p).ok && q);
+        if (!q) continue;
+        std::vector<uint32_t> values((size_t) kValues, 7u);
+        Buffer b;
+        CHECK(d.alloc(kValues * 4, false, b).ok && d.upload(b, 0, values.data(), kValues * 4, *q).ok);
+        CHECK(d.fill_async(*q, b, kFrom * 4, kCount * 4, 0xA5A5F00Du).ok);
+        CHECK(!d.fill_async(*q, b, 2, 4, 0).ok && !d.fill_async(*q, b, 0, 6, 0).ok && !d.fill_async(*q, b, (kValues - 1) * 4, 8, 0).ok);
+        CHECK(d.download(b, 0, values.data(), kValues * 4, *q).ok);
+        for (int i = 0; i < kValues; ++i) CHECK(values[(size_t) i] == (i >= kFrom && i < kFrom + kCount ? 0xA5A5F00Du : 7u));
+        d.free(b);
+    }
+}
+
+/// A bounded wait on work held by the host ends at its bound and names it; once the host lets go, it succeeds.
+static void case_bounded_wait(Device& d) {
+    constexpr uint64_t kShortNs = 20'000'000, kLongNs = 5'000'000'000;
+    std::unique_ptr<Queue> q;
+    std::unique_ptr<Event> gate, behind;
+    CHECK(d.make_queue(q).ok && d.signal_from_host(*q, gate).ok && d.record(*q, behind).ok);
+    if (!gate || !behind) return;
+    const Outcome early = behind->wait_for(kShortNs);
+    CHECK(!early.ok && early.why.find(std::to_string(kShortNs)) != std::string::npos);
+    CHECK(gate->fire().ok);
+    CHECK(behind->wait_for(kLongNs).ok && behind->ready());
+}
+
 // sync() is about every queue of the device; and a host event that is let go unfired does not hold its queue for ever
 static void case_sync_and_a_dropped_host_event(Device& d) {
     std::unique_ptr<Queue> other;
@@ -203,6 +235,8 @@ int main(int argc, char** argv) {
     case_rms_norm(rig);
     case_matmul(rig);
     case_event(d, q);
+    case_priorities_and_fill(d);
+    case_bounded_wait(d);
     case_sync_and_a_dropped_host_event(d);
     if (g_fail == 0) std::printf("cuda_probe_test: ok\n");
     return g_fail == 0 ? 0 : 1;

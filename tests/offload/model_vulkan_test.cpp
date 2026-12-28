@@ -755,12 +755,7 @@ struct ModelRun {
             std::printf("%s the card: logits differ from the half-and-half run by %.3g, the tokens %s\n", slots ? "every expert on" : "no expert on", d, t.tokens == half.tokens ? "are the same" : "DIFFER");
             CHECK(t.tokens == half.tokens);
             if (g_stq) { CHECK_MSG(d <= kLogitTolStqRuns, "logits differ by %.3g", d); continue; }
-            const size_t first = tie::first_tie(half.expert_in, t.expert_in);
-            if (first < t.logits.size()) std::printf("  an input of the experts sits on the edge of two codes in step %zu, and the runs take one each: from there the logits are held to %.0e\n", first, tie::kAfterTie);
-            for (size_t i = 0; i < std::min(t.logits.size(), half.logits.size()); ++i) {
-                const double at = rel_err(t.logits[i], std::vector<double>(half.logits[i].begin(), half.logits[i].end()));
-                CHECK_MSG(at <= tie::limit(i, first, kLogitTol), "step %zu: logits differ by %.3g", i, at);
-            }
+            check_up_to_a_tie(t, half);
         }
     }
 

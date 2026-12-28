@@ -155,6 +155,10 @@ bool needs_other_backends(const std::vector<Finding>& findings, const std::strin
     return !judged && (forced(want) || problem);
 }
 
+Finding running_backend(const BackendState& b, const std::string& note) {
+    return {false, "backend " + b.name + ": " + b.device + note + (b.cpu ? "; this is the CPU, not a graphics card: very slow" : ""), b.cpu, kBackendFinding};
+}
+
 void judge_backends(std::vector<Finding>& findings, const std::string& want, const std::vector<BackendState>& others) {
     if (!needs_other_backends(findings, want)) return;
     const BackendState* runs = nullptr;
@@ -164,8 +168,7 @@ void judge_backends(std::vector<Finding>& findings, const std::string& want, con
         for (Finding& f : findings)
             if (cuda_problem(f)) f = {false, "CUDA cannot be used: " + f.text, true, f.id};
     if (runs != nullptr) {
-        findings.push_back({false, "backend " + runs->name + ": " + runs->device + (forced(want) ? "" : "; the model runs on it, since CUDA cannot be used") +
-                                       (runs->cpu ? "; this is the CPU, not a graphics card: very slow" : ""), runs->cpu, kBackendFinding});
+        findings.push_back(running_backend(*runs, forced(want) ? "" : "; the model runs on it, since CUDA cannot be used"));
         return;
     }
     for (const BackendState& b : others) findings.push_back({true, "backend " + b.name + ": " + b.why, false, kBackendFinding});

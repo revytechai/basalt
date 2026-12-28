@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cmath>
 #include <cstring>
 
 namespace basalt::offload {
@@ -167,7 +166,7 @@ Outcome LayerBundles::add_source(int g, const std::string& name, uint64_t want_e
     it.form = ItemForm::Raw;
     it.bytes = t->bytes;
     it.count = elems;
-    it.dtype = t->type_id == 8 ? Dtype::Q8_0 : t->type_id == 1 ? Dtype::F16 : t->type_id == 30 ? Dtype::BF16 : t->type_id == 0 ? Dtype::F32 : Dtype::U8;
+    it.dtype = t->type_id == kTypeQ8 ? Dtype::Q8_0 : t->type_id == kTypeF16 ? Dtype::F16 : t->type_id == kTypeBf16 ? Dtype::BF16 : t->type_id == kTypeF32 ? Dtype::F32 : Dtype::U8;
     it.src = t->span;
     return put(g, std::move(it));
 }

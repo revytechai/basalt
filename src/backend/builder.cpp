@@ -383,14 +383,12 @@ BackendChoice BackendBuilder::choose(const std::vector<BackendEntry>& entries, c
     std::vector<ProbeReport> reports = list_entries(entries, request.device, probe);
     BackendChoice bad;
     if (!resolve_listed_selector(request, entries, policy_, reports, bad)) return bad;
-    if (!request.device_explicit) {   // no card listed by another backend: the Vulkan list's first device that is not a CPU implementation, if it has one
-        const ProbeReport* vk = nullptr;
-        bool others = false;
-        for (const ProbeReport& r : reports) {
-            if (r.name == kBackendVulkan) vk = &r;
-            else if (!r.devices.empty()) others = true;
-        }
-        if (vk != nullptr && !others) request.device = preferred_device(vk->devices, request.device);
+    if (!request.device_explicit) {   // one backend alone lists devices: the first of them that is not a CPU implementation, if it has one
+        const ProbeReport* only = nullptr;
+        int listing = 0;
+        for (const ProbeReport& r : reports)
+            if (!r.devices.empty()) { only = &r; ++listing; }
+        if (listing == 1) request.device = preferred_device(only->devices, request.device);
     }
     probe_until_one_works(request, entries, probe, order_for(policy_, main_vendor(request, reports)), reports);
     return choose_backend(request, reports, policy_);

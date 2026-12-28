@@ -20,7 +20,7 @@
 
 namespace basalt::offload {
 
-/// What a shader reads to find an expert: the bank (the layer + 1) and the byte offset in it; all zero when the expert is off the card.
+/// What a shader reads to find an expert: the bank, numbered from 1 over the banks of every layer (slot_bank numbers them within one), and the byte offset in it; all zero when the expert is off the card.
 struct TableEntry {
     uint32_t bank = 0;
     uint32_t reserved = 0;

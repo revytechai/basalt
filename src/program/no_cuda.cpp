@@ -60,7 +60,7 @@ MachineReport machine_report(const std::string& device) {
     be::register_builtin_backends();
     const be::BackendChoice choice = be::BackendBuilder().want(be::kBackendAuto).device(0).device_selector(device).choose(be::backends(), be::probe_registered);
     if (choice.name.empty()) r.findings.push_back({true, "backend: " + choice.error, false, "backend"});
-    else r.findings.push_back({false, "backend " + choice.name + ": " + choice.device.name, false, "backend"});
+    else r.findings.push_back(running_backend({choice.name, true, choice.device.name, "", choice.device.kind == be::DeviceKind::Cpu}, ""));
     r.ram_total_mib = basalt::platform::total_physical_memory() >> 20;
     r.ram_available_mib = basalt::platform::process_memory().avail_mib;
     r.findings.push_back(check_ram(r.ram_total_mib, r.ram_available_mib));

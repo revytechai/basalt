@@ -73,7 +73,13 @@ std::optional<int> select_gpu_cards(CommonOptions& o, const model::ModelAdapter*
         if (verdict.defer_choice) { st.deferred = true; return std::nullopt; }
     }
     make_choice(o, adapter, st);
-    if (o.gpu_plan) return std::nullopt;   // the dry run opens a context on each card: it runs in select_gpu_cuda
+    if (o.gpu_plan) {   // the dry run reads each chosen card and prints in select_gpu_cuda; the view is narrowed here, before the probe of the backends opens what it sees
+        if (st.choice.error.empty()) {
+            bp::apply_gpus(st.visible, st.choice.cards);
+            st.applied = true;
+        }
+        return std::nullopt;
+    }
     return announce_and_apply(o, st);
 }
 

@@ -44,11 +44,12 @@ void one_failure(VulkanDevice& dev, const std::string& path, const q4::VulkanOpt
     CHECK_MSG(dev.memory_buffer_bytes() == before, "the %s %d failed: the device holds %llu bytes more than before (%s)", what, index, (unsigned long long) (dev.memory_buffer_bytes() - before), why.c_str());
     failing.allocs = failing.uploads = 0;   // the same failure without a reason: refused all the same, and the open has one of its own
     failing.mute = true;
+    why = "a reason of before";   // must not pass for this attempt's
     const bool muted = model.open(failing, modelpack::kProfile, path, o, why);
-    CHECK_MSG(!muted && !why.empty(), "the %s %d failed without a reason: the open %s, and says '%s'", what, index, muted ? "went on" : "refused", why.c_str());
+    CHECK_MSG(!muted && !why.empty() && !has(why, "a reason of before"), "the %s %d failed without a reason: the open %s, and says '%s'", what, index, muted ? "went on" : "refused", why.c_str());
     failing.alloc_index = failing.upload_index = 0;   // the device works again: the same model opens, the failure before it is forgotten
     const bool again = model.open(failing, modelpack::kProfile, path, o, why);
-    CHECK_MSG(again, "after the %s %d failed the same model does not open: %s", what, index, why.c_str());
+    CHECK_MSG(again && why.empty(), "after the %s %d failed the same model does not open: %s", what, index, why.c_str());
 }
 
 }  // namespace

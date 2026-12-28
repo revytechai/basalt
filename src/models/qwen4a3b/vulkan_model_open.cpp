@@ -491,6 +491,7 @@ static bool open_model(Core& m, backend::Device& device, const offload::PackProf
 bool VulkanModel::open(backend::Device& device, const offload::PackProfile& profile, const std::string& path, const VulkanOptions& options_in, std::string& err) {
     Core& m = *impl_;
     if (m.opened) { err = "already open"; return false; }
+    err.clear();
     if (!open_model(m, device, profile, path, options_in, err)) {
         m.give_back();   // every buffer made until then is given back: a refused open leaves nothing on the device
         if (err.empty()) err = "the device refused a buffer or a copy of the model and gave no reason";

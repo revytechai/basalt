@@ -25,6 +25,9 @@ inline constexpr int kPleHeadsPerNgram = 8;    ///< <arch>.ple.heads_per_ngram
 inline constexpr int kPleHeads = (kPleNgram - 1) * kPleHeadsPerNgram;   ///< 16 rows a token
 inline constexpr int32_t kPleNullToken = -1;   ///< a missing predecessor
 
+/// The element types of a pack's source tensors (`type_id`), numbered as in the GGUF file.
+inline constexpr uint32_t kTypeF32 = 0, kTypeF16 = 1, kTypeQ8 = 8, kTypeQ6K = 14, kTypeIq4Nl = 20, kTypeI8 = 24, kTypeBf16 = 30;
+
 /// The n-gram hash's constants (the pack's metadata: <arch>.ple.layer_multipliers, head_vocab_sizes, head_offsets, eos_token_id).
 struct PleConsts {
     uint64_t mult[kPleNgram] = {};

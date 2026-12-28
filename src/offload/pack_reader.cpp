@@ -76,8 +76,8 @@ bool find_tensor_section(const core::ModelFile& mf, const core::Json& meta, cons
 }
 
 struct TypeSize { uint32_t id; uint64_t block, bytes; const char* name; };
-constexpr TypeSize kTypes[] = {{0, 1, 4, "F32"}, {1, 1, 2, "F16"}, {30, 1, 2, "BF16"}, {24, 1, 1, "I8"},
-                               {8, 32, 34, "Q8_0"}, {20, 32, 18, "IQ4_NL"}, {14, 256, 210, "Q6_K"}};
+constexpr TypeSize kTypes[] = {{kTypeF32, 1, 4, "F32"}, {kTypeF16, 1, 2, "F16"}, {kTypeBf16, 1, 2, "BF16"}, {kTypeI8, 1, 1, "I8"},
+                               {kTypeQ8, 32, 34, "Q8_0"}, {kTypeIq4Nl, 32, 18, "IQ4_NL"}, {kTypeQ6K, 256, 210, "Q6_K"}};
 const TypeSize* type_size(uint32_t id) {
     for (const TypeSize& t : kTypes)
         if (t.id == id) return &t;
@@ -292,7 +292,10 @@ bool size_source_tensor(const std::string& name, const core::Json& t, SourceTens
             err = "tensor " + name + ": a row of " + num(st.shape[0]) + " values is not whole blocks of " + num(ts->block);
             return false;
         }
-        st.bytes = elems / ts->block * ts->bytes;
+        if (!mul_ok(elems / ts->block, ts->bytes, st.bytes)) {
+            err = "tensor " + name + " (" + ts->name + ") has a shape whose bytes overflow";
+            return false;
+        }
         if (has_stated && stated != st.bytes) {
             err = "tensor " + name + " (" + ts->name + ") is " + num(stated) + " B in the record, its shape makes " + num(st.bytes);
             return false;
@@ -340,7 +343,7 @@ bool note_ple_tensor(const SourceTensor& st, const PackProfile& p, bool& has_ple
         err = "per_layer_token_embd.weight has rows of " + num(st.shape[0]) + " values, the profile of " + p.name + " has " + std::to_string(p.ple_dim);
         return false;
     }
-    if (ts == nullptr || (st.type_id != 20 && st.type_id != 8 && st.type_id != 30)) {
+    if (ts == nullptr || (st.type_id != kTypeIq4Nl && st.type_id != kTypeQ8 && st.type_id != kTypeBf16)) {
         err = "per_layer_token_embd.weight is type " + num(st.type_id) + ", this reader takes IQ4_NL (20), Q8_0 (8) or BF16 (30) rows";
         return false;
     }
@@ -369,6 +372,45 @@ bool read_tensors(const core::ModelFile& mf, const core::Json& meta, const PackP
         if (name == "per_layer_token_embd.weight" && !note_ple_tensor(st, p, has_ple, ple, err)) return false;
         out.push_back(std::move(st));
     }
+    return true;
+}
+
+// one row of the dense index: the tensor, inside the pool, with the bytes its shape and form make
+bool read_dense_row(const std::string& line, const core::ModelFile::Section& pool, std::vector<DenseEntry>& out, std::string& err) {
+    char name[256];
+    int file = 0, kind = 0;
+    unsigned long long src_off = 0, src_bytes = 0, dst_off = 0, dst_bytes = 0;
+    long long ne0 = 0, ne1 = 0;
+    if (std::sscanf(line.c_str(), "%255s %d %d %llu %llu %llu %llu %lld %lld", name, &file, &kind, &src_off, &src_bytes, &dst_off, &dst_bytes, &ne0, &ne1) != 9 || ne0 <= 0 ||
+        ne1 < 0 || kind < 0 || kind > 5) {
+        err = "a malformed row of the dense index: " + line;
+        return false;
+    }
+    if (file != 0) {
+        err = "dense tensor " + std::string(name) + " is in file " + std::to_string(file) + " of the dense index; this reader has the pool alone (0)";
+        return false;
+    }
+    DenseEntry e;
+    e.name = name;
+    e.kind = kind;
+    e.ne0 = ne0;
+    e.ne1 = ne1;
+    if (src_off > pool.bytes || src_bytes > pool.bytes - src_off) {
+        err = "dense tensor " + e.name + " (" + num(src_bytes) + " B at " + num(src_off) + ") lies outside the dense section of " + num(pool.bytes) + " B (truncated)";
+        return false;
+    }
+    uint64_t elems = 0, want = 0;
+    if (!mul_ok((uint64_t) ne0, (uint64_t) (ne1 > 0 ? ne1 : 1), elems) || !mul_ok(elems, kind >= 4 ? 2 : 4, want)) {
+        err = "dense tensor " + e.name + " has a shape whose bytes overflow";
+        return false;
+    }
+    if (kind == 0) want = src_bytes;
+    if (src_bytes != want) {
+        err = "dense tensor " + e.name + " is " + num(src_bytes) + " B in the index, its shape and form (" + std::to_string(kind) + ") make " + num(want);
+        return false;
+    }
+    e.span = PackSpan{pool.path, pool.offset + src_off, src_bytes};
+    out.push_back(std::move(e));
     return true;
 }
 
@@ -402,31 +444,7 @@ bool read_dense_index(const core::ModelFile& mf, std::vector<DenseEntry>& out, s
             err = "the dense index has no '# dense index vN' header";
             return false;
         }
-        char name[256];
-        int file = 0, kind = 0;
-        unsigned long long src_off = 0, src_bytes = 0, dst_off = 0, dst_bytes = 0;
-        long long ne0 = 0, ne1 = 0;
-        if (std::sscanf(line.c_str(), "%255s %d %d %llu %llu %llu %llu %lld %lld", name, &file, &kind, &src_off, &src_bytes, &dst_off, &dst_bytes, &ne0, &ne1) != 9 || ne0 <= 0 ||
-            ne1 < 0 || kind < 0 || kind > 5) {
-            err = "a malformed row of the dense index: " + line;
-            return false;
-        }
-        DenseEntry e;
-        e.name = name;
-        e.kind = kind;
-        e.ne0 = ne0;
-        e.ne1 = ne1;
-        if (src_off > pool->bytes || src_bytes > pool->bytes - src_off) {
-            err = "dense tensor " + e.name + " (" + num(src_bytes) + " B at " + num(src_off) + ") lies outside the dense section of " + num(pool->bytes) + " B (truncated)";
-            return false;
-        }
-        const uint64_t want = kind == 0 ? src_bytes : e.elements() * (kind >= 4 ? 2 : 4);
-        if (src_bytes != want) {
-            err = "dense tensor " + e.name + " is " + num(src_bytes) + " B in the index, its shape and form (" + std::to_string(kind) + ") make " + num(want);
-            return false;
-        }
-        e.span = PackSpan{pool->path, pool->offset + src_off, src_bytes};
-        out.push_back(std::move(e));
+        if (!read_dense_row(line, *pool, out, err)) return false;
     }
     return true;
 }

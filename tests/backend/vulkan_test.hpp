@@ -97,6 +97,8 @@ struct Env {
 /// device that is working; a CI host running other builds can take longer than that over a perfectly good run of thousands of tiny submits (expert_group_vulkan_stq_test timed out on
 /// hosts with a load average above 25). A test that wants a short bound (the queue and retire tests) sets its own after opening.
 inline constexpr uint64_t kTestSyncTimeoutNs = 120'000'000'000ull;
+/// On a CPU implementation one shader of the experts can take many minutes to compile, inside the first wait that uses it (an x86 host of 2017: a test of 13 minutes).
+inline constexpr uint64_t kTestCpuSyncTimeoutNs = 1'800'000'000'000ull;
 
 inline void open_or_skip(Env& e) {
     ++g_open_attempts;
@@ -114,7 +116,7 @@ inline void open_or_skip(Env& e) {
         std::printf("FAIL: device 0 is %s, the first open of this process was %s: another device answered (a driver that failed to initialise is left out by the loader)\n", who.c_str(), g_first_device.c_str());
         leave(1);
     }
-    e.dev->set_sync_timeout_ns(kTestSyncTimeoutNs);
+    e.dev->set_sync_timeout_ns(e.dev->desc().kind == DeviceKind::Cpu ? kTestCpuSyncTimeoutNs : kTestSyncTimeoutNs);
     // a test compares a form with the plain one, so nothing is on unless it asks for it; set_proven_forms_for_test(nullptr, 0) gives a device its own defaults back
     static const VulkanDevice::ProvenForm kPlain[] = {{"fusion", 0, "the tests start from the plain forms"}};
     e.dev->set_proven_forms_for_test(kPlain, sizeof kPlain / sizeof kPlain[0]);

@@ -276,6 +276,16 @@ double logits_distance(const Trace& a, const Trace& b) {
     return d;
 }
 
+// each step's logits against another run's, to kLogitTol; from the step on where the two part at a rounding tie, to the tie's limit (rounding_tie.hpp)
+void check_up_to_a_tie(const Trace& t, const Trace& against) {
+    const size_t first = tie::first_tie(against.expert_in, t.expert_in), steps = std::min(t.logits.size(), against.logits.size());
+    if (first < steps) std::printf("  an input of the experts sits on the edge of two codes in step %zu, and the runs take one each: from there the logits are held to %.0e\n", first, tie::kAfterTie);
+    for (size_t i = 0; i < steps; ++i) {
+        const double at = rel_err(t.logits[i], std::vector<double>(against.logits[i].begin(), against.logits[i].end()));
+        CHECK_MSG(at <= tie::limit(i, first, kLogitTol), "step %zu: logits differ by %.3g", i, at);
+    }
+}
+
 // the teacher-forced trace (model_run --trace-out / --teacher): the prompt but its last token without logits, then `steps` steps, the reference's tokens fed when `forced` is given
 bool trace_run(const std::string& path, const q4::VulkanOptions& opt, int steps, const std::vector<int32_t>* forced, tracecmp::Trace& out, std::string& why) {
     Env e;

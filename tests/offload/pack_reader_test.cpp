@@ -339,6 +339,24 @@ static void case_the_bundle_of_a_promoted_f16(const TempDir& d) {
     CHECK_MSG(got0 == halves[0] && got1 == halves[1], "the bundle holds halves %04x and %04x, the pool held %04x and %04x\n", got0, got1, halves[0], halves[1]);
 }
 
+// ---- sizes that wrap in 64 bits are refused by the reader: 2^62 values of four bytes make 0, and a row of the index with 2^62 + 1 makes 4
+static void case_sizes_that_overflow(const TempDir& d) {
+    Spec shape;
+    shape.tensor_shape = "[1152921504606846976,4]";
+    check_refused(d, shape, {"blk.0.attn_norm.weight", "overflow"});
+    Spec row;
+    row.dense_pool = true;
+    row.dense_data = std::string(16, '\0');
+    row.dense_index = "# dense index v3\nblk.0.wrapped.weight 0 2 0 4 0 4 4611686018427387905 1\n";
+    check_refused(d, row, {"blk.0.wrapped.weight", "overflow"});
+    Spec both = row;   // the two dimensions wrap before the bytes do
+    both.dense_index = "# dense index v3\nblk.0.wrapped.weight 0 0 0 4 0 4 4294967296 4294967296\n";
+    check_refused(d, both, {"blk.0.wrapped.weight", "overflow"});
+    Spec file = row;   // a tensor of another file than the pool
+    file.dense_index = "# dense index v3\nblk.0.elsewhere.weight 1 2 0 16 0 16 4 1\n";
+    check_refused(d, file, {"blk.0.elsewhere.weight", "file 1"});
+}
+
 // ---- a Q8_0 item behind another one: its span starts at its own bytes; an int8 tensor with fp16 scales is refused by name
 static void case_the_bundle_keeps_q8_blocks_whole(const TempDir& d) {
     Pack pack;
@@ -368,6 +386,7 @@ int main(int argc, char** argv) {
     case_every_section_is_read(d);
     case_a_pack_of_the_same(d);
     case_truncated_and_misaligned_sections(d);
+    case_sizes_that_overflow(d);
     case_the_layout_version_is_read(d);
     case_layout_text_refusals();
     case_overlapping_dense_i8(d);
