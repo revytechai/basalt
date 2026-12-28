@@ -174,7 +174,7 @@ struct Fixture {
     const PolicyTable& table = default_policy();
     HostFacts host;
     OpTable two_less = full_ops();
-    std::string full_t, none_t, full_n, two_less_t, two_less_n;
+    std::string full_t, none_t, noted_t, full_n, two_less_t, two_less_n;
     Fixture() {
         host.physical_cores = 20;
         host.isa = "neon";
@@ -186,6 +186,7 @@ struct Fixture {
         full_n = ops_count(account_ops(full_ops()));
         two_less_t = ops_text(account_ops(two_less));
         two_less_n = ops_count(account_ops(two_less));
+        noted_t = two_less_t.substr(0, two_less_t.find(", missing")) + " (its models run elsewhere)";
     }
 };
 
@@ -232,6 +233,18 @@ static void case_fixture_one(const Fixture& fx) {
                   "auto would pick: cuda (NVIDIA GB10)\n");
         CHECK(list_backends_exit_code(reports) == 0);
     }
+}
+
+// a backend whose models do not run on the table says so in place of the names it lacks
+static void case_ops_note(const Fixture& fx) {
+    OpTable two_less = full_ops();
+    two_less.matmul = nullptr;
+    two_less.matvec = nullptr;
+    std::vector<ProbeReport> reports = {rep("vulkan", ProbeState::Available, {lavapipe()}, two_less)};
+    const BackendChoice choice = choose_backend({}, reports, fx.table);
+    CHECK(list_backends_text(reports, choice, fx.table, HostFacts{}).find("ops: " + fx.two_less_t + "\n") != std::string::npos);
+    reports[0].ops.note = "its models run elsewhere";
+    CHECK(list_backends_text(reports, choice, fx.table, HostFacts{}).find("ops: " + fx.noted_t + "\n") != std::string::npos);
 }
 
 static void case_fixture_two(const Fixture& fx) {
@@ -406,6 +419,7 @@ int main() {
     const Fixture fx;
     case_ops_summary();
     case_fixture_one(fx);
+    case_ops_note(fx);
     case_fixture_two(fx);
     case_fixture_three(fx);
     case_laptop(fx);

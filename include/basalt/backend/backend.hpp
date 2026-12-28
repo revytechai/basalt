@@ -769,6 +769,7 @@ struct OpsSummary {
     int implemented = 0;
     int total = 0;
     std::vector<std::string> missing;   ///< the names of the null fields, in table order
+    std::string note;                   ///< Backend::ops_note: said in place of the missing names
 };
 OpsSummary summarize_ops(const OpTable& t);
 /// The names of every field of the op table, in table order: the vocabulary a workload names its ops in.
@@ -978,6 +979,8 @@ public:
     /// What a real model pack still needs on this backend beyond its ops, in words for the refusal that says no model runs
     /// on it yet; empty when the backend has nothing to add.
     virtual std::string real_pack_needs() const { return ""; }
+    /// Why the ops this backend lacks are no gap, where its models do not run on the table; empty: the list names them.
+    virtual std::string ops_note() const { return ""; }
 };
 
 }  // namespace basalt::backend

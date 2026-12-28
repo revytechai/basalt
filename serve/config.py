@@ -909,6 +909,8 @@ def engine_choice(key: str):
 
 def option_type(key: str, flag: dict):
     """The argparse type of one option, None when it takes the word as it is."""
+    if flag.get("action") == "on-off":         # a switch reads no word, and Python 3.14 takes no type for it
+        return None
     if "type" in flag:
         return sampling_option(key.replace("-", "_")) if flag["type"] == "sampling" else CONVERTERS[flag["type"]]
     if "choices" not in flag and key in ENGINE_FLAGS and flag_table.facts(ENGINE_FLAGS[key]).get("type") == "choice":

@@ -24,8 +24,8 @@ struct Workload {
 };
 
 /// The workload a model is known by: "toy" (the first synthetic decoder: f16 weights through matmul), "toy-q8" (the second: RoPE, an
-/// f16 KV cache, Q8_0 weights, the gather, argmax) and "dense-lite" (that plus the sampler). A model pack will declare its own needs
-/// once the model adapter exists; until then a name that is not here is refused with the names that are.
+/// f16 KV cache, Q8_0 weights, the gather, argmax) and "dense-lite" (that plus the sampler). These are for
+/// `--list-backends --model` and the tests; a real model states its own and checks them when it opens. A name that is not here is refused with the names that are.
 bool workload_named(const std::string& name, Workload& out, std::string& error);
 
 /// What `report`'s backend lacks for the workload on `device`: "missing ops: a, b; missing formats: c; device memory: needs 20 GiB,

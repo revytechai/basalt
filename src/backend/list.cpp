@@ -61,7 +61,8 @@ std::string report_line(const ProbeReport& r) {
     }
     if (r.ops.total != 0) {
         line += "; ops: " + std::to_string(r.ops.implemented) + "/" + std::to_string(r.ops.total);
-        if (!r.ops.missing.empty()) line += ", missing: " + join(r.ops.missing);
+        if (!r.ops.note.empty()) line += " (" + r.ops.note + ")";
+        else if (!r.ops.missing.empty()) line += ", missing: " + join(r.ops.missing);
     }
     return line;
 }

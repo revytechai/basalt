@@ -50,6 +50,7 @@ ProbeReport probe_backend(Backend& backend, int device, ProbeLevel level) {
     std::unique_ptr<Device> dev;
     if (!(o = backend.open(device, dev)).ok) return fail("open", o);
     r.ops = summarize_ops(dev->ops());
+    r.ops.note = backend.ops_note();
     if (dev->ops().scale == nullptr) return fail("scale", {false, "not implemented by this backend"});
     Buffer buf;
     if (!(o = dev->alloc(kProbeElements * sizeof(float), false, buf)).ok) return fail("alloc", o);

@@ -32,8 +32,8 @@ int run(int argc, char** argv) {
     if (!common.gpu_plan)
         if (const auto code = cli::select_backend(common, adapter != nullptr ? adapter->arch() : "")) return *code;
     // another backend than CUDA: no card is chosen or opened here, the model starts on the backend's device (generate/backend_start.cpp)
-    // --gpu-plan on another backend: its device answers (the bench and the quality suite ask before they start, and CUDA may be absent or hidden)
-    if (common.gpu_plan && adapter != nullptr)
+    // --gpu-plan on another backend: its device answers (the bench and the quality suite ask before they start, and CUDA may be absent). Not where the user hid every card: that is refused, as the start is
+    if (common.gpu_plan && adapter != nullptr && !gpus.hidden)
         if (const auto code = cli::plan_on_backend(common, adapter->arch(), "{\"supported\":[\"fp16\",\"int8\"],\"default\":\"fp16\",\"experimental\":[]}")) return *code;
     const bool on_cuda = common.backend_chosen.empty() || common.backend_chosen == "cuda";
     if (on_cuda)

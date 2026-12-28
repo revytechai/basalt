@@ -1,5 +1,6 @@
 #include "gpu.hpp"
 
+#include "basalt/backend/builder.hpp"
 #include "basalt/core/card_link.hpp"
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
@@ -49,6 +50,9 @@ std::optional<int> announce_and_apply(const CommonOptions&, GpuStart& st) {
     return std::nullopt;
 }
 
+// --backend names a backend other than CUDA
+bool names_other_backend(const CommonOptions& o) { return !o.backend.empty() && o.backend != basalt::backend::kBackendAuto && o.backend != basalt::backend::kBackendCuda; }
+
 }  // namespace
 
 std::optional<int> select_gpu_cards(CommonOptions& o, const model::ModelAdapter* adapter, GpuStart& st) {
@@ -67,7 +71,8 @@ std::optional<int> select_gpu_cards(CommonOptions& o, const model::ModelAdapter*
     // an empty or missing listing (a host without NVML, hidden cards) says why, and with no gpu setting the choice waits
     // for the backend instead of failing before it is chosen; the dry run keeps its own answer
     const bp::ListingVerdict verdict = bp::judge_card_listing(st.known, st.visible.size(), st.spec.kind == bp::GpuSpec::Kind::Unset,
-                                                              std::getenv("CUDA_VISIBLE_DEVICES") != nullptr);
+                                                              std::getenv("CUDA_VISIBLE_DEVICES") != nullptr, names_other_backend(o));
+    st.hidden = verdict.hidden;
     if (!o.gpu_plan) {
         if (!verdict.note.empty()) basalt::log::info("basalt", "%s", verdict.note.c_str());
         if (verdict.defer_choice) { st.deferred = true; return std::nullopt; }

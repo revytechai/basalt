@@ -334,6 +334,7 @@ namespace {
 class CudaBackend : public Backend {
 public:
     const char* name() const override { return kBackendCuda; }
+    std::string ops_note() const override { return "of the backend interface; models on CUDA run the engine's own kernels, not these"; }
 
     Outcome enumerate(std::vector<DeviceDesc>& out) override {
         int n = 0;

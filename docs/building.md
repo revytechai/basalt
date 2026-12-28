@@ -122,8 +122,8 @@ build` says which ones do.
 ## Without CUDA
 
 `-DBASALT_CUDA=OFF` builds on a host with no CUDA toolkit, FreeBSD included, and makes a `basalt` that needs no NVIDIA library to
-start. It runs Qwen4-35B-A3B on the Vulkan backend, through `basalt --model` and `basalt serve`, with the limits listed in
-[backends](backends.md); every other model is refused by name. The Vulkan backend needs the Vulkan headers and `glslc`, and the CPU expert
+start. It runs Qwen4-35B-A3B on the Vulkan backend, through `basalt --model` and `basalt serve`, with the limits listed on
+[its page](backends/vulkan.md); every other model is refused by name. The Vulkan backend needs the Vulkan headers and `glslc`, and the CPU expert
 kernels Qwen4 uses. Where a build without CUDA has none for the processor, the configure stops and says so:
 
 ```sh

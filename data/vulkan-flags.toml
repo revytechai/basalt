@@ -133,7 +133,7 @@ flags = ["adapter"]
 
 [[group]]
 class = "refused"
-why = "relaxed drafting accepts drafts the target gives probability, which changes the sampled text, and this backend drafts nothing"
+why = "relaxed drafting accepts drafts the target gives probability, which changes the sampled text; this backend takes a draft only when it is the token it would have picked"
 flags = ["relaxed-drafting"]
 
 [[group]]

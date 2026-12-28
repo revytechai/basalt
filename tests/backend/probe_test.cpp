@@ -30,6 +30,10 @@ int main() {
         CHECK(r.state == ProbeState::Available);
         CHECK(r.devices.size() == 1 && r.probed_device == 0 && r.name == "fake");
         CHECK(r.ops.implemented == 1 && r.ops.total == (int) op_table_names().size());   // the fake fills one op of the table
+        CHECK(r.ops.note.empty());
+        fake::FakeBackend noted;
+        noted.note = "its models run elsewhere";
+        CHECK(probe_backend(noted, 0, ProbeLevel::Full).ops.note == noted.note);   // the backend's word on the ops it lacks reaches the report
     }
     {   // listing alone makes no device: NotProbed, with the device
         const ProbeReport r = run({}, ProbeLevel::Enumerate);

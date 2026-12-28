@@ -110,7 +110,7 @@ BASALT_VK_FLAG("--yarn-beta-slow", Refused, None, "it changes how positions are 
 BASALT_VK_FLAG("--route-tail-skip", Refused, None, "it changes which experts a token takes, so the text would differ from the engine's: the backend does not run it")
 BASALT_VK_FLAG("--route-prior", Refused, None, "it changes which experts a token takes, so the text would differ from the engine's: the backend does not run it")
 BASALT_VK_FLAG("--adapter", Refused, None, "an adapter (a LoRA or a control vector) changes what the layers compute: the backend has no such step, so the text would differ")
-BASALT_VK_FLAG("--relaxed-drafting", Refused, None, "relaxed drafting accepts drafts the target gives probability, which changes the sampled text, and this backend drafts nothing")
+BASALT_VK_FLAG("--relaxed-drafting", Refused, None, "relaxed drafting accepts drafts the target gives probability, which changes the sampled text; this backend takes a draft only when it is the token it would have picked")
 BASALT_VK_FLAG("--kv-resident", Refused, None, "KV streaming (resident cells, a disk-backed cache) is not available on this backend: the cache is whole in device memory")
 BASALT_VK_FLAG("--kv-disk", Refused, None, "KV streaming (resident cells, a disk-backed cache) is not available on this backend: the cache is whole in device memory")
 BASALT_VK_FLAG("--vision", Refused, None, "images and video are not available on this backend yet")

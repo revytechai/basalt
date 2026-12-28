@@ -159,7 +159,7 @@ The server's own API reference is at `/openapi.json`, rendered as Swagger UI at 
 
 ### Backends
 
-`--backend auto|cuda|vulkan` (the `backend` key of a model entry) names the compute backend, `--list-backends` prints what each compiled-in backend found and which one `auto` would pick, and the vendor policy table in [backends](docs/backends.md) orders them: CUDA first on an NVIDIA device. A named backend that fails its probe is an error, never a fallback.
+`--backend auto|cuda|vulkan` (the `backend` key of a model entry) names the compute backend, `--list-backends` prints what each compiled-in backend found and which one `auto` would pick, and the vendor policy table in [backends](docs/backends.md) orders them: CUDA first on an NVIDIA device. A named backend that fails its probe is an error, never a fallback. CUDA runs every model; [Vulkan](docs/backends/vulkan.md) runs Qwen4-35B-A3B, slower, and needs no CUDA.
 
 ## Models
 

@@ -88,6 +88,8 @@ class FakeBackend : public Backend {
 public:
     explicit FakeBackend(Faults f = {}, const char* name = "fake") : faults_(f), name_(name) {}
     const char* name() const override { return name_; }
+    std::string ops_note() const override { return note; }
+    std::string note;   ///< Backend::ops_note
     Outcome enumerate(std::vector<DeviceDesc>& out) override {
         if (faults_.enumerate_fails) return {false, "loader: no driver found"};
         if (faults_.no_devices) return {};
