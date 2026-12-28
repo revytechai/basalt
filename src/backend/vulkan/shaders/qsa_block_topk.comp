@@ -1,7 +1,7 @@
 #version 450
 // The selection of a query: the `width` cells of the blocks with the largest scores, each block counting its cells (R, the tail block n_kv - n_bid * R), ties to
 // the lowest index, the cells written ASCENDING. One workgroup a query. A 4-pass radix select (8 bits a pass, a shared histogram weighted by cell counts, the
-// integer adds exact in any order) finds the largest key `thr` with at least `width` cells at or above it; every cell above is selected, and of the cells equal
+// integer adds exact in any order; the tail block has the largest key, whatever its score) finds the largest key `thr` with at least `width` cells at or above it; every cell above is selected, and of the cells equal
 // to it the lowest-index ones fill the rest; then each invocation, owning a contiguous run of blocks, writes its selected cells at the offset the counts before it
 // give, so the output is in block order whatever the order the invocations ran in. A query with n_kv <= width selects every cell.
 layout(local_size_x = 256) in;
@@ -20,6 +20,9 @@ uint order_key(float f) {   // the float's order as an unsigned integer's
     const uint k = floatBitsToUint(f);
     return (k & 0x80000000u) != 0u ? ~k : (k | 0x80000000u);
 }
+
+// the key of block b: the unfinished block n_bid is always selected
+uint block_key(uint at, bool unfinished) { return unfinished ? 0xFFFFFFFFu : order_key(scores[at]); }
 
 void main() {
     const uint qi = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -46,7 +49,7 @@ void main() {
         for (uint b = b0; b < b1; ++b) {
             const int w = b < uint(n_bid) ? int(R) : tail_w;
             if (w == 0) continue;
-            const uint k = order_key(scores[s0 + b]);
+            const uint k = block_key(s0 + b, b == uint(n_bid));
             if ((k & hi_mask) == (prefix & hi_mask)) atomicAdd(g_hist[(k >> uint(shift)) & 255u], w);
         }
         barrier();
@@ -70,7 +73,7 @@ void main() {
     for (uint b = b0; b < b1; ++b) {
         const int w = b < uint(n_bid) ? int(R) : tail_w;
         if (w == 0) continue;
-        const uint k = order_key(scores[s0 + b]);
+        const uint k = block_key(s0 + b, b == uint(n_bid));
         if (k > thr) gt += w;
         else if (k == thr) eq += w;
     }
@@ -109,7 +112,7 @@ void main() {
     for (uint b = b0; b < b1; ++b) {
         const int w = b < uint(n_bid) ? int(R) : tail_w;
         if (w == 0) continue;
-        const uint k = order_key(scores[s0 + b]);
+        const uint k = block_key(s0 + b, b == uint(n_bid));
         if (k > thr) {
             for (int c = 0; c < w; ++c) ids[out0 + wpos++] = int(b * R) + c;
         } else if (k == thr) {

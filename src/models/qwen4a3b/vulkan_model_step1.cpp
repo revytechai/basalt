@@ -237,7 +237,7 @@ bool OneStep::host_rows(int token, std::string& err) {
     tm1 = Clock::now();
     want_ops = trace != nullptr && trace->want_ops;
     if (trace != nullptr) { const std::string only = trace->only_op; const bool hidden = trace->want_experts_hidden; *trace = StepTrace{}; trace->want_ops = want_ops; trace->only_op = only; trace->want_experts_hidden = hidden; trace->ple_rows = emb16; }
-    steps_v[0] = pos; steps_v[1] = pos + 1; steps_v[2] = (pos + 1) / G.IBLK; steps_v[3] = std::min(pos + 1, G.WIDTH);
+    steps_v[0] = pos; steps_v[1] = pos + 1; steps_v[2] = (pos + 1) / G.IBLK; steps_v[3] = G.selected(pos + 1);
     const Outcome o = upload_inputs(token, emb16);
     if (!o.ok) { err = "the embedding: " + o.why; return false; }
     return true;

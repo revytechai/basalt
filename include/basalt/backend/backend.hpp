@@ -730,7 +730,7 @@ struct OpTable {
     /// `dead` key. score = sum over the heads of relu(dot(key, q_h)), and the tail block, when it has cells (n_kv % idx_block != 0), adds 1e9.
     Op<const QsaBlockScoresArgs&> qsa_block_scores = nullptr;
     /// The selection: for each query the `width` cells (steps[3]) of the blocks with the largest scores, each block counting its cells (idx_block, the tail
-    /// block n_kv - n_bid * idx_block), ties between blocks to the lowest index and the cells of the boundary block lowest first; the cells are written
+    /// block n_kv - n_bid * idx_block; it is always selected, whatever its score), ties between blocks to the lowest index and the cells of the boundary block lowest first; the cells are written
     /// ASCENDING into ids [nq][cap] (cap >= the largest width). A query with n_kv <= width selects every cell.
     /// `counts` (I32 [nq], or an empty span: not written) gets each query's number of selected cells, min(n_kv, width), which is the count the attention reads
     /// at the head of its selection row, so a step needs no write of it from the host (for one query, counts is the selection row's first word and ids the rest).

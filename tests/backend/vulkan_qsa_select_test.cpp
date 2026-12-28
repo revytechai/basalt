@@ -4,8 +4,8 @@
 // The references are written here, apart from the shaders, from the engine's semantics (qsa.hpp, kv_q8.hpp, native_qsa_indexer.hpp, qsa_select.hpp and the CUDA
 // kernels they describe). What is exact is asserted exact: the cache's bytes, the tail and the selected cell ids (the ids themselves, not their values: a
 // different selected cell is a different attention input); the pooled keys and the scores carry a named relative tolerance (f32 against double). Each rule the
-// layer must not break is a second reference the device must not match: descending output, ties to the highest index, the tail block not forced, an unweighted
-// select, an int8 scale per 32 values, a page table read one entry off, the block rotated at its last cell, an unweighted norm, a norm of the unrounded key.
+// layer must not break is a second reference the device must not match: descending output, ties to the highest index, the unfinished block ranked by its
+// score, a budget in cells, an int8 scale per 32 values, a page table read one entry off, the block rotated at its last cell, an unweighted norm, a norm of the unrounded key.
 //
 //   vulkan_qsa_select_test kv | idx | scores | topk | chain
 #include "vulkan_test_util.hpp"
@@ -420,39 +420,30 @@ int mode_idx(Device& dev) {
 struct Step { int32_t pos, n_kv, n_bid, width; };
 Step make_step(int64_t n_kv) { return {(int32_t) (n_kv - 1), (int32_t) n_kv, (int32_t) (n_kv / kS.idx_block), (int32_t) kS.selection_width(n_kv)}; }
 
-// the selection, written apart from the kernel: every cell takes its block's score, the first `width` cells by (score descending, cell ascending), ascending
-enum class SelVariant { Right, Descending, HighestTie, Unweighted };
+// the selection, written apart from the kernel and from the width it is given: the idx_top_k / idx_block complete blocks with the largest scores, ties to the lowest index, and every cell of the
+// unfinished block; ascending. The other rules are those the kernel must not follow: the cells in the order of the scores, ties to the highest index, the unfinished block ranked by its score among the
+// others, and a budget in cells (the unfinished block's missing cells filled from one more block).
+enum class SelVariant { Right, Descending, HighestTie, TailRanked, CellBudget };
 
 std::vector<int32_t> select_ref(const std::vector<float>& scores, const Step& st, SelVariant var) {
-    const int R = kS.idx_block;
-    const int64_t n_kv = st.n_kv;
+    const int R = kS.idx_block, tail = st.n_kv % R, budget = kS.idx_top_k / R;
+    const bool ranked = var == SelVariant::TailRanked && tail != 0;
+    std::vector<int> blocks((size_t) st.n_bid + (ranked ? 1 : 0));
+    std::iota(blocks.begin(), blocks.end(), 0);
+    if (var == SelVariant::HighestTie) std::reverse(blocks.begin(), blocks.end());
+    std::stable_sort(blocks.begin(), blocks.end(), [&](int a, int b) { return scores[(size_t) a] > scores[(size_t) b]; });
+    const bool cut = blocks.size() > (size_t) budget;
+    const int next = cut ? blocks[(size_t) budget] : 0;
+    if (cut) blocks.resize((size_t) budget);
+    if (var != SelVariant::Descending) std::sort(blocks.begin(), blocks.end());
     std::vector<int32_t> out;
-    if (n_kv <= st.width) {
-        for (int64_t c = 0; c < n_kv; ++c) out.push_back((int32_t) c);
-        return out;
-    }
-    if (var == SelVariant::Unweighted) {   // every block counted as R cells, the tail too: width / R blocks (rounded up)
-        std::vector<int> blocks(static_cast<size_t>(st.n_bid) + 1);
-        std::iota(blocks.begin(), blocks.end(), 0);
-        std::stable_sort(blocks.begin(), blocks.end(), [&](int a, int b) { return scores[(size_t) a] > scores[(size_t) b]; });
-        const int take = (st.width + R - 1) / R;
-        std::vector<int> chosen(blocks.begin(), blocks.begin() + std::min<size_t>((size_t) take, blocks.size()));
-        std::sort(chosen.begin(), chosen.end());
-        for (int b : chosen)
-            for (int c = 0; c < R && (int64_t) b * R + c < n_kv; ++c) out.push_back(b * R + c);
-        return out;
-    }
-    std::vector<int32_t> cells((size_t) n_kv);
-    std::iota(cells.begin(), cells.end(), 0);
-    const bool hi = var == SelVariant::HighestTie;
-    std::stable_sort(cells.begin(), cells.end(), [&](int32_t a, int32_t b) {
-        const float sa = scores[(size_t) a / R], sb = scores[(size_t) b / R];
-        if (sa != sb) return sa > sb;
-        return hi ? a > b : a < b;
-    });
-    out.assign(cells.begin(), cells.begin() + st.width);
+    if (!ranked)   // the unfinished block has the largest key: first in the order of the scores
+        for (int c = st.n_bid * R; c < st.n_kv; ++c) out.push_back(c);
+    for (int b : blocks)
+        for (int c = 0; c < R && b * R + c < st.n_kv; ++c) out.push_back(b * R + c);
+    if (var == SelVariant::CellBudget && cut)
+        for (int c = 0; c < R - 1 - tail; ++c) out.push_back(next * R + c);
     if (var != SelVariant::Descending) std::sort(out.begin(), out.end());
-    else std::stable_sort(out.begin(), out.end(), [&](int32_t a, int32_t b) { return scores[(size_t) a / R] > scores[(size_t) b / R]; });
     return out;
 }
 
@@ -551,18 +542,19 @@ int mode_scores(Device& dev) {
 int mode_topk(Device& dev) {
     if (!op_present(dev, dev.ops().qsa_block_topk != nullptr, "qsa_block_topk")) return 1;
     Lcg rng{94};
-    struct Case { const char* name; std::vector<int64_t> n_kv; int levels; };
+    struct Case { const char* name; std::vector<int64_t> n_kv; int levels; bool bonus = true; };   // bonus: the unfinished block's score has the scores kernel's addition
     const std::vector<Case> cases = {
-        {"short (n_kv below the width), at the width, one above", {1, 6, 100, 2051, 2052, 2053}, 7},
+        {"short, at the budget of complete blocks, one block above", {1, 6, 100, 2047, 2048, 2049, 2051, 2052, 2053, 2055, 2056}, 7},
         {"long, ties everywhere (a few distinct scores)", {2400, 5003, 20003, 100003}, 5},
         {"long, continuous scores", {8191, 30000, 100002}, 0},
+        {"the unfinished block without its addition", {2053, 2055, 5003, 8190}, 5, false},
     };
     for (const Case& c : cases) {
         const int nq = (int) c.n_kv.size();
         int max_blocks = 0;
         std::vector<Step> steps;
         for (int64_t n : c.n_kv) { steps.push_back(make_step(n)); max_blocks = std::max(max_blocks, (int) steps.back().n_bid + 1); }
-        const int cap = (int) kS.selection_width(1 << 30);
+        const int cap = (int) kS.selection_capacity();
         std::vector<float> all((size_t) nq * max_blocks, -5.0f);
         std::vector<std::vector<float>> per, per_untailed;
         std::vector<int32_t> stepv;
@@ -570,7 +562,8 @@ int mode_topk(Device& dev) {
             per.push_back(make_scores(steps[(size_t) qi], rng, c.levels, true));
             per_untailed.push_back(per.back());
             if (steps[(size_t) qi].n_kv % kS.idx_block != 0) per_untailed.back()[(size_t) steps[(size_t) qi].n_bid] -= q4::kQsaTailBonus;   // the tail not forced
-            std::copy(per.back().begin(), per.back().end(), all.begin() + (size_t) qi * max_blocks);
+            const std::vector<float>& given = c.bonus ? per.back() : per_untailed.back();
+            std::copy(given.begin(), given.end(), all.begin() + (size_t) qi * max_blocks);
             const Step& s = steps[(size_t) qi];
             stepv.insert(stepv.end(), {s.pos, s.n_kv, s.n_bid, s.width});
         }
@@ -595,8 +588,8 @@ int mode_topk(Device& dev) {
                 if (s.n_kv > s.width) {   // the falsifiers apply where a selection is made
                     told_apart[0] += select_ref(per[(size_t) qi], s, SelVariant::Descending) != have;
                     told_apart[1] += select_ref(per[(size_t) qi], s, SelVariant::HighestTie) != have;
-                    told_apart[2] += select_ref(per_untailed[(size_t) qi], s, SelVariant::Right) != have;
-                    told_apart[3] += select_ref(per[(size_t) qi], s, SelVariant::Unweighted) != have;
+                    told_apart[2] += select_ref(per_untailed[(size_t) qi], s, SelVariant::TailRanked) != have;
+                    told_apart[3] += select_ref(per[(size_t) qi], s, SelVariant::CellBudget) != have;
                 }
             }
             int selecting = 0;
@@ -604,10 +597,10 @@ int mode_topk(Device& dev) {
             if (selecting > 0) {
                 CHECK_MSG(told_apart[0] == selecting, "%s: descending order not told apart on %d of %d queries", c.name, told_apart[0], selecting);
                 CHECK_MSG(told_apart[1] > 0 || c.levels == 0, "%s: ties to the highest index not told apart", c.name);
-                CHECK_MSG(told_apart[2] > 0, "%s: the tail block not forced is not told apart", c.name);
-                CHECK_MSG(told_apart[3] > 0, "%s: an unweighted select is not told apart", c.name);
+                CHECK_MSG(told_apart[2] > 0, "%s: the unfinished block ranked by its score is not told apart", c.name);
+                CHECK_MSG(told_apart[3] > 0, "%s: a budget in cells is not told apart", c.name);
             }
-            std::printf("qsa_block_topk %s: %d queries, ids exact (%d differ); other rules differ on descending %d, highest-tie %d, tail not forced %d, unweighted %d of %d selecting queries\n", c.name, nq, bad,
+            std::printf("qsa_block_topk %s: %d queries, ids exact (%d differ); other rules differ on descending %d, highest-tie %d, tail ranked %d, budget in cells %d of %d selecting queries\n", c.name, nq, bad,
                         told_apart[0], told_apart[1], told_apart[2], told_apart[3], selecting);
         }
         for (Span* t : {&sc, &sst, &sids}) dev.free(t->buf);
@@ -626,7 +619,7 @@ int mode_topk(Device& dev) {
 int mode_sel(Device& dev) {
     if (!op_present(dev, dev.ops().qsa_topk_sel != nullptr && dev.ops().qsa_block_topk != nullptr, "qsa_topk_sel, qsa_block_topk")) return 1;
     Lcg rng{96};
-    const int cap = (int) kS.selection_width(1 << 30);
+    const int cap = (int) kS.selection_capacity();
     const auto sub = [](const Span& s, uint64_t at, uint64_t n) { Span r = s; r.offset += at; r.count = n; return r; };
     const std::vector<std::vector<int64_t>> sets = {{1}, {6, 2051, 2052}, {2053, 2400, 5003, 20003, 100003, 8191, 30000}, {1, 6, 100, 2051, 2052, 2053, 2400, 5003, 20003, 100003, 8191, 30000, 100002, 77, 4096, 4097}};
     for (const std::vector<int64_t>& n_kv : sets) {
