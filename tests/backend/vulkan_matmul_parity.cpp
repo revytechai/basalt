@@ -79,27 +79,27 @@ static void check_refusal(const Operand& op, const char* what) {   // every shap
 
 /// One shape of the matmul: the operands, the result and the row that is compared across M.
 static void matmul_shape(VulkanDevice& dev, const OpTable& t, bool f16, double tol, const Shape& s, std::vector<float>& row0_of_one) {
-char label[96];
-std::snprintf(label, sizeof label, "matmul %s M=%d N=%d K=%d", f16 ? "f16" : "f32", s.M, s.N, s.K);
-// the same A rows whatever M: the first M rows of one fixed matrix; B depends on N and K only
-Operand a = make_operand(dev, (size_t) s.M * s.K, f16, kSeed + s.K);
-Operand b = make_operand(dev, (size_t) s.N * s.K, f16, kSeed + 1000 + s.N);
-Operand c = make_operand(dev, (size_t) s.M * s.N, false, kSeed);
-if (!a.ok || !b.ok || !c.ok) {
-    check_refusal(!a.ok ? a : !b.ok ? b : c, label);
-    return;
-}
-// warm up (the pipeline is made on the first call), then time one
-CHECK(t.matmul(dev, dev.queue(), MatmulArgs{.a = a.span, .b = b.span, .c = c.span, .M = s.M, .N = s.N, .K = s.K, .acc = Dtype::F32}).ok);
-CHECK(dev.sync().ok);
-const auto start = std::chrono::steady_clock::now();
-Outcome o = t.matmul(dev, dev.queue(), MatmulArgs{.a = a.span, .b = b.span, .c = c.span, .M = s.M, .N = s.N, .K = s.K, .acc = Dtype::F32});
-if (o.ok) o = dev.sync();
-const double secs = seconds_since(start);
-CHECK_MSG(o.ok, "%s: %s", label, o.why.c_str());
-const std::vector<float> got = download_floats(dev, c.span);
-double worst = 0;
-for (int m = 0; m < s.M; ++m)
+    char label[96];
+    std::snprintf(label, sizeof label, "matmul %s M=%d N=%d K=%d", f16 ? "f16" : "f32", s.M, s.N, s.K);
+    // the same A rows whatever M: the first M rows of one fixed matrix; B depends on N and K only
+    Operand a = make_operand(dev, (size_t) s.M * s.K, f16, kSeed + s.K);
+    Operand b = make_operand(dev, (size_t) s.N * s.K, f16, kSeed + 1000 + s.N);
+    Operand c = make_operand(dev, (size_t) s.M * s.N, false, kSeed);
+    if (!a.ok || !b.ok || !c.ok) {
+        check_refusal(!a.ok ? a : !b.ok ? b : c, label);
+        return;
+    }
+    // warm up (the pipeline is made on the first call), then time one
+    CHECK(t.matmul(dev, dev.queue(), MatmulArgs{.a = a.span, .b = b.span, .c = c.span, .M = s.M, .N = s.N, .K = s.K, .acc = Dtype::F32}).ok);
+    CHECK(dev.sync().ok);
+    const auto start = std::chrono::steady_clock::now();
+    Outcome o = t.matmul(dev, dev.queue(), MatmulArgs{.a = a.span, .b = b.span, .c = c.span, .M = s.M, .N = s.N, .K = s.K, .acc = Dtype::F32});
+    if (o.ok) o = dev.sync();
+    const double secs = seconds_since(start);
+    CHECK_MSG(o.ok, "%s: %s", label, o.why.c_str());
+    const std::vector<float> got = download_floats(dev, c.span);
+    double worst = 0;
+    for (int m = 0; m < s.M; ++m)
     for (int n = 0; n < s.N; ++n) {
         double ref = 0, mag = 0;
         for (int k = 0; k < s.K; ++k) {
@@ -109,16 +109,16 @@ for (int m = 0; m < s.M; ++m)
         }
         worst = std::max(worst, std::fabs(got[(size_t) m * s.N + n] - ref) / std::max(mag, 1e-30));
     }
-CHECK_MSG(worst <= tol, "%s: max rel %.3g > %.3g", label, worst, tol);
-std::printf("%s: max rel %.3g (tolerance %.3g); %.0f us, %.2f GFLOP/s (not a benchmark)\n", label, worst, tol, secs * 1e6,
+    CHECK_MSG(worst <= tol, "%s: max rel %.3g > %.3g", label, worst, tol);
+    std::printf("%s: max rel %.3g (tolerance %.3g); %.0f us, %.2f GFLOP/s (not a benchmark)\n", label, worst, tol, secs * 1e6,
             kFlopsPerMac * s.M * s.N * s.K / secs / 1e9);
-if (s.M == 1 && s.N == 4096 && s.K == 4096) row0_of_one.assign(got.begin(), got.begin() + s.N);
-if (s.M == 16 && s.N == 4096 && s.K == 4096 && !row0_of_one.empty()) {
-    // row t does not depend on M: A's first row is the same values in both calls? No: A differs by seed only
-    // through K, so row 0 of A is the same in M=1 and M=16 (same generator, same first K values).
-    CHECK_MSG(std::memcmp(row0_of_one.data(), got.data(), (size_t) s.N * 4) == 0, "%s: row 0 differs between M=1 and M=16", label);
-}
-for (Operand* op : {&a, &b, &c}) dev.free(op->span.buf);
+    if (s.M == 1 && s.N == 4096 && s.K == 4096) row0_of_one.assign(got.begin(), got.begin() + s.N);
+    if (s.M == 16 && s.N == 4096 && s.K == 4096 && !row0_of_one.empty()) {
+        // row t does not depend on M: A's first row is the same values in both calls? No: A differs by seed only
+        // through K, so row 0 of A is the same in M=1 and M=16 (same generator, same first K values).
+        CHECK_MSG(std::memcmp(row0_of_one.data(), got.data(), (size_t) s.N * 4) == 0, "%s: row 0 differs between M=1 and M=16", label);
+    }
+    for (Operand* op : {&a, &b, &c}) dev.free(op->span.buf);
 }
 
 static void matmul_shapes(VulkanDevice& dev) {

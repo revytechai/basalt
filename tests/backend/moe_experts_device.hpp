@@ -63,6 +63,17 @@ struct Rig : mx::Runner {
         return b;
     }
 
+    /// The device's sync: a test can make it fail (the seam of the failure-injection check). A sync that fails is the run's failure: the outputs are not read.
+    virtual Outcome synchronize() { return dev.sync(); }
+
+    /// The values of a buffer, and the outcome of the download that fetched them: a failed download is a failure, not a vector of zeros.
+    virtual Outcome fetch(const Span& s, std::vector<float>& v) {
+        v.assign((size_t) s.count, 0.0f);
+        Outcome o = dev.sync();
+        if (o.ok) o = dev.download(s.buf, s.offset * sizeof(float), v.data(), (size_t) s.count * sizeof(float), dev.queue());
+        return o;
+    }
+
     /// The plain path: the experts' rows without the coding pass.
     Outcome plain(const mx::Layer& l, const ExpertBanks& banks, const Span& ids, const Span& x, const Span& h, const Span& y) {
         const OpTable& t = dev.ops();
@@ -71,10 +82,11 @@ struct Rig : mx::Runner {
         if (o.ok) o = t.moe_gate_up_banked(dev, dev.queue(), MoeGateUpBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = ids, .x = xr, .h = h, .pairs = l.pairs, .k = 1, .n_embd = l.n_embd, .n_ff = l.n_ff, .swiglu_limit = l.limit});
         if (o.ok) o = t.quantize_q8_0(dev, dev.queue(), h, Span{}, hr, l.pairs, l.n_ff);
         if (o.ok) o = t.moe_down_banked(dev, dev.queue(), MoeDownBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = ids, .h = hr, .y = y, .pairs = l.pairs, .n_embd = l.n_embd, .n_ff = l.n_ff});
-        (void) dev.sync();
+        const Outcome synced = synchronize();
         dev.free(xr.buf);
         dev.free(hr.buf);
-        return o;
+        if (!o.ok) return o;   // the dispatch's own failure comes first
+        return synced;         // a sync that failed is the run's failure, with its reason
     }
 
     /// The coded path: the coding pass and the coded kernels.
@@ -84,9 +96,10 @@ struct Rig : mx::Runner {
                          .codes_h = scratch(padded * F, Dtype::F16), .scales_h = scratch(P * F / 32, Dtype::F32),
                          .rows = l.rows, .pairs = l.pairs, .n_embd = l.n_embd, .n_ff = l.n_ff, .limit = l.limit};
         const Outcome o = dev.ops().moe_experts(dev, dev.queue(), a);
-        (void) dev.sync();
+        const Outcome synced = synchronize();
         for (Span* s : {&a.codes_x, &a.scales_x, &a.codes_h, &a.scales_h}) dev.free(s->buf);
-        return o;
+        if (!o.ok) return o;
+        return synced;
     }
 
     /// The layer in one path: every output buffer is filled with NaN before it.
@@ -100,13 +113,16 @@ struct Rig : mx::Runner {
         const Span x = upload_floats(dev, l.x), h = scratch((size_t) l.pairs * (size_t) l.n_ff, Dtype::F32), y = scratch((size_t) l.pairs * (size_t) l.n_embd, Dtype::F32);
         own.insert(own.end(), {x, h, y});
         const Outcome o = path == Path::Plain ? plain(l, banks, ids, x, h, y) : coded(l, banks, ids, x, h, y);
-        if (o.ok) {
-            out.h = download_floats(dev, h);
-            out.y = download_floats(dev, y);
-        }
+        bool ok = o.ok;
         why = o.why;
+        if (ok) {   // the outputs are read only when the run itself succeeded
+            Outcome d = fetch(h, out.h);
+            if (d.ok) d = fetch(y, out.y);
+            ok = d.ok;
+            if (!ok) why = d.why;
+        }
         for (Span& s : own) dev.free(s.buf);
-        return o.ok;
+        return ok;
     }
 
     /// The kernels a form needs before it runs: the device's own choice, the test picked them when it opened the device.
@@ -142,6 +158,28 @@ struct Rig : mx::Runner {
         return o.ok;
     }
 };
+
+/// The rig whose sync fails: the run must report that failure, with its reason, and not the dispatch's success.
+struct FailingSyncRig : Rig {
+    using Rig::Rig;
+    Outcome synchronize() override { return {false, "the device was lost (injected)"}; }
+};
+
+/// The rig's own failure: a sync that fails after a successful dispatch is the run's failure, with the sync's reason. The plain path needs no fp16 shape.
+inline int check_sync_failure(VulkanDevice& dev) {
+    const mx::Geometry g{512, 512};
+    const mx::Pool pool(g, 2, 11);
+    const mx::Rows rows(g.n_embd, 2, 13);
+    mx::Plan p;
+    const mx::Layer l = rows.window(pool, 0, 1, false, p);
+    FailingSyncRig run(dev);
+    mx::Result r;
+    std::string why;
+    const bool ok = run.run(mx::Form::Plain, l, r, why);
+    const bool good = !ok && has(why, "injected");
+    std::printf("%s sync: a sync that fails after a successful dispatch: %s\n", good ? "ok  " : "FAIL", good ? why.c_str() : (ok ? "the run reported success, with no reason" : why.c_str()));
+    return good ? 0 : 1;
+}
 
 /// The device's fp16 experts: 0 when the test goes on, the exit code otherwise (a skip with the reason when the device has no usable fp16
 /// cooperative-matrix shape).

@@ -43,8 +43,7 @@ Outcome VulkanDevice::profile_begin(uint32_t max_events) {
     }
     if (o.ok) o = drain();
     if (!o.ok) {
-        api_.DestroyQueryPool(device_, prof_pool_, nullptr);
-        prof_pool_ = VK_NULL_HANDLE;
+        let_go_of_queries();
         return o;
     }
     prof_events_ = 0;
@@ -78,6 +77,12 @@ void VulkanDevice::prof_close(VkCommandBuffer cb, uint32_t event) {
     api_.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, prof_pool_, 2 * event + 1);
 }
 
+void VulkanDevice::let_go_of_queries() {
+    if (anything_pending()) kept_.push_back({.queries = prof_pool_});   // the drain timed out
+    else api_.DestroyQueryPool(device_, prof_pool_, nullptr);
+    prof_pool_ = VK_NULL_HANDLE;
+}
+
 Outcome VulkanDevice::profile_end(ProfReport& out) {
     if (!profiling_) return {false, "profile_end: profile_begin first"};
     Outcome o = drain();
@@ -102,8 +107,7 @@ Outcome VulkanDevice::profile_end(ProfReport& out) {
         const VkResult r = api_.GetQueryPoolResults(device_, prof_pool_, 0, 2 * n, ts.size() * sizeof(uint64_t), ts.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
         if (r != VK_SUCCESS) o = fail("vkGetQueryPoolResults", r);
     }
-    api_.DestroyQueryPool(device_, prof_pool_, nullptr);
-    prof_pool_ = VK_NULL_HANDLE;
+    let_go_of_queries();
     if (!o.ok) return o;
     const uint32_t bits = pd_.families[pd_.queue_family].timestamp_bits;
     const uint64_t mask = bits >= 64 ? ~0ull : ((1ull << bits) - 1);

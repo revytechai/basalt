@@ -91,6 +91,7 @@ int main() {
     Env e;
     open_or_skip(e);
     VulkanDevice& dev = *e.dev;
+    CHECK(moe_experts_device::check_sync_failure(dev) == 0);   // the rig's own failure: the plain path needs no fp16 shape
     const int rc = moe_experts_device::open_fp16_experts(dev);
     if (rc != 0) return rc;
     if (g_fail != 0) return finish("vulkan_moe_experts_test");

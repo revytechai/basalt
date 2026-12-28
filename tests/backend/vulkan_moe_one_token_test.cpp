@@ -20,7 +20,7 @@ namespace mx = moe_experts_check;
 enum class Form { Plain, Coded, One };
 
 /// The rig the experts run on (moe_experts_device.hpp) and the kernels this test asks the device for.
-struct Runner final : moe_experts_device::Rig {
+struct Runner : moe_experts_device::Rig {
     using Rig::Rig;
 
     /// The device's kernels for a form: the one-token form rides on the coded path (the codes of moe_code.comp).
@@ -93,7 +93,9 @@ mx::Layer one_token_layer(const mx::Geometry& g, const mx::Pool& pool, const std
 }
 
 /// The values: the one-token kernel's error against double, beside the two present kernels' (the bound: at most twice the larger of theirs).
-int check_values(Runner& run, const mx::Geometry& g, int experts) {
+/// `failed` names the reference that could not be built: a reference that was never built keeps its default error (finite, and zero), which a bound of zero would accept.
+/// `quiet` leaves the failure line unprinted: the failure-injection check below runs the same path, and ctest reads a line that begins with FAIL as a failure of the test.
+int check_values(Runner& run, const mx::Geometry& g, int experts, std::string* failed = nullptr, bool quiet = false) {
     const mx::Pool pool = random_pool(g, 8, 17u + (uint32_t) experts);
     std::vector<int> ids((size_t) experts);
     for (int i = 0; i < experts; ++i) ids[(size_t) i] = i;   // the pool's blobs, one expert each
@@ -103,9 +105,15 @@ int check_values(Runner& run, const mx::Geometry& g, int experts) {
     std::string why;
     if (!run.run_form(Form::Plain, l, plain, why) || !run.run_form(Form::Coded, l, coded, why) || !run.run_form(Form::One, l, one, why)) return mx::fail("values", why);
     mx::Error ep, ec, eo;
-    mx::error_of(run, pool, l, p, plain, ep, why, mx::kOneTokenReference);
-    mx::error_of(run, pool, l, p, coded, ec, why, mx::kOneTokenReference);
-    mx::error_of(run, pool, l, p, one, eo, why, mx::kOneTokenReference);
+    const auto reference = [&](const char* which, const mx::Result& r, mx::Error& e) {
+        if (mx::error_of(run, pool, l, p, r, e, why, mx::kOneTokenReference)) return true;
+        if (failed != nullptr) *failed = std::string(which) + ": " + why;
+        if (!quiet) mx::fail("values", std::string(which) + ": " + why);
+        return false;
+    };
+    if (!reference("the plain form's reference", plain, ep)) return 1;
+    if (!reference("the fp16 form's reference", coded, ec)) return 1;
+    if (!reference("the one-token form's reference", one, eo)) return 1;
     const bool good = ep.finite && ec.finite && eo.finite;
     std::printf("%s values (%d x %d, %d experts): plain rms %.3e/%.3e worst %.3e/%.3e; fp16 rms %.3e/%.3e worst %.3e/%.3e; one token rms %.3e/%.3e worst %.3e/%.3e (gate and up, then down)\n",
                 good ? "ok  " : "FAIL", g.n_embd, g.n_ff, experts, ep.rms[0], ep.rms[1], ep.worst[0], ep.worst[1], ec.rms[0], ec.rms[1], ec.worst[0], ec.worst[1], eo.rms[0], eo.rms[1], eo.worst[0], eo.worst[1]);
@@ -118,6 +126,31 @@ int check_values(Runner& run, const mx::Geometry& g, int experts) {
         }
     }
     return bad;
+}
+
+/// The runner whose coding pass fails: the values check must report that failure, with its reason, and not the zero error of a reference that was never built.
+struct FailingCodingRunner final : Runner {
+    using Runner::Runner;
+    bool code(const std::vector<float>& in, int rows, int n, std::vector<float>& rounded, std::vector<float>& codes, std::vector<float>& scales, std::string& why) override {
+        (void) in;
+        (void) rows;
+        (void) n;
+        (void) rounded;
+        (void) codes;
+        (void) scales;
+        why = "the coding pass failed (injected)";
+        return false;
+    }
+};
+
+/// The coding pass's failure: the values check must report it, with its reason.
+int check_coding_failure(VulkanDevice& dev, const mx::Geometry& g) {
+    FailingCodingRunner run(dev);
+    std::string why;
+    const int bad = check_values(run, g, 3, &why, /*quiet=*/true);
+    const bool good = bad == 1 && has(why, "coding");
+    std::printf("%s coding failure: the reference's coding pass fails: %d failure(s), the reason: %s\n", good ? "ok  " : "FAIL", bad, why.c_str());
+    return good ? 0 : 1;
 }
 
 /// The plan's order: the same expert in another place, and with other experts beside it, gives the same bits.
@@ -318,6 +351,7 @@ int main() {
     bad += check_special(run, mx::Geometry{2048, 512});
     bad += check_faults(run, mx::Geometry{2048, 512});
     bad += check_not_taken(run, mx::Geometry{2048, 512});
+    bad += check_coding_failure(dev, mx::Geometry{2048, 512});
     std::printf("%s: %d failures\n", bad == 0 ? "PASS" : "FAILED", bad);
     return finish("vulkan_moe_one_token_test");
 }

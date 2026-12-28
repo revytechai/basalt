@@ -35,6 +35,21 @@ void check_gb10(VulkanDevice& dev) {
     std::printf("GB10 limits: every variant taken: %s\n", said.c_str());
 }
 
+/// The audit's list names every module of the plan, those of the matrix forms and of the one-token experts too.
+void check_the_list_is_the_plan(VulkanDevice& dev) {
+    KernelChoices c;
+    c.dense_matrix = c.expert_one_token = true;
+    c.expert_kernel = ExpertKernel::Auto;
+    std::string said;
+    CHECK_MSG(dev.select_kernels(c, &said).ok, "%s", said.c_str());
+    const VulkanDevice::KernelPlan& p = dev.kernel_plan();
+    const std::vector<ShaderId> list = dev.selected_variant_shaders();
+    const auto listed = [&](ShaderId id) { return id == ShaderId::Count || std::find(list.begin(), list.end(), id) != list.end(); };
+    CHECK_MSG(listed(p.gate_up) && listed(p.down) && listed(p.gate_up_one) && listed(p.down_one), "an expert module of the plan is not listed: %s", said.c_str());
+    CHECK_MSG(listed(p.dense_matrix_i8) && listed(p.dense_matrix_fp8) && listed(p.dense_matrix_bf16), "a matrix module of the plan is not listed: %s", said.c_str());
+    std::printf("the audit's list: %zu modules (%s)\n", list.size(), said.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -44,6 +59,7 @@ int main() {
     check_spec_minimum(dev);
     check_gb10(dev);
     set_device_limits(dev);   // the device's own again
+    check_the_list_is_the_plan(dev);
     CHECK(dev.select_kernels(KernelChoices{}).ok);
     return finish("vulkan_variant_limits_test");
 }

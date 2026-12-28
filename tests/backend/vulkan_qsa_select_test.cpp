@@ -348,8 +348,22 @@ std::vector<float> rope_table(int positions) {
     return t;
 }
 
+// The block's mean is over the four cells of the block: the tail's three and the incoming one. The known values 1, 2, 3 and 4 give the mean 2.5.
+void check_block_mean() {
+    IdxRef s;
+    for (int j = 0; j < kR - 1; ++j) s.tail[(size_t) j * kD] = (double) (j + 1);   // the tail's cells: 1, 2, 3
+    std::vector<double> incoming((size_t) kD, 0.0);   // the cell that completes the block, in the first dimension only
+    incoming[0] = 4.0;
+    const std::vector<float> gamma((size_t) kD, 1.0f);
+    const std::vector<double> values = idx_block_values(s, incoming, 3, gamma, IdxVariant::Right);
+    const double mean = 2.5, scale = 1.0 / std::sqrt(mean * mean / (double) kD + (double) kEps);
+    CHECK_MSG(std::fabs(values[0] - scale * mean) <= 1e-12 * std::fabs(scale * mean), "the block's mean is %.9g, not %.9g (the four cells' mean)", values[0] / scale, mean);
+    std::printf("the index key's block mean over the four cells (1, 2, 3, 4): %.9g\n", values[0] / scale);
+}
+
 int mode_idx(Device& dev) {
     if (!op_present(dev, dev.ops().idx_key_append_pool != nullptr, "idx_key_append_pool")) return 1;
+    check_block_mean();
     Lcg rng{92};
     const std::vector<float> table = rope_table(kPosBase + kMaxCells + 8);
     std::vector<float> gamma((size_t) kD);
@@ -574,8 +588,10 @@ int mode_topk(Device& dev) {
                 bad += !exact;
                 CHECK_MSG(exact, "%s: query %d (n_kv %d, width %d): the selected ids differ from the reference", c.name, qi, s.n_kv, s.width);
                 CHECK_MSG(static_cast<int64_t>(want.size()) == s.width && std::is_sorted(have.begin(), have.end()), "%s: query %d: %zu ids, ascending %d", c.name, qi, want.size(), (int) std::is_sorted(have.begin(), have.end()));
-                CHECK_MSG(want.size() >= (size_t) cap || got[(size_t) qi * cap + want.size()] == -1,   // a row that is full has no slot past it
- "%s: query %d wrote past its width", c.name, qi);
+                // nothing past the selection's width was written: every slot from the width to the end of the row is still the sentinel (a row that is full has no slot past it)
+                bool past = false;
+                for (size_t slot = want.size(); slot < (size_t) cap; ++slot) past = past || got[(size_t) qi * cap + slot] != -1;
+                CHECK_MSG(!past, "%s: query %d wrote past its width", c.name, qi);
                 if (s.n_kv > s.width) {   // the falsifiers apply where a selection is made
                     told_apart[0] += select_ref(per[(size_t) qi], s, SelVariant::Descending) != have;
                     told_apart[1] += select_ref(per[(size_t) qi], s, SelVariant::HighestTie) != have;

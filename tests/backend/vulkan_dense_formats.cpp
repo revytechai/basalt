@@ -95,91 +95,91 @@ static std::vector<float> quantize_input(int rows, int n) {
     std::vector<float> x = random_floats((size_t) rows * n, -3.0f, 3.0f, 40 + n);
     // a zero block (d = 0), a tiny and a huge block, and a block whose values sit on exact ties: amax = 127 * 2^-3 makes d = 2^-3
     // exactly, so (m + 0.5) * d / d is exactly m + 0.5, where ggml's rounding goes away from zero
-// a zero block (d = 0), a tiny and a huge block, and a block whose values sit on exact ties: amax = 127 * 2^-3 makes d = 2^-3
-// exactly, so (m + 0.5) * d / d is exactly m + 0.5, where ggml's rounding goes away from zero
-for (int j = 0; j < 32; ++j) x[j] = 0.0f;
-for (int j = 0; j < 32 && 64 <= (int) x.size(); ++j) x[32 + j] = (j % 2 ? -1.0f : 1.0f) * 1e-20f * (float) (j + 1);
-for (int j = 0; j < 32 && 96 <= (int) x.size(); ++j) x[64 + j] = (j % 2 ? -1.0f : 1.0f) * 1e4f * (float) (j + 1);
-if (n >= 128) {
-for (int j = 0; j < 32; ++j) x[96 + j] = ((float) (j * 4 % 126) + 0.5f) * 0.125f * (j % 3 == 0 ? -1.0f : 1.0f);
-x[96 + 5] = 127.0f * 0.125f;
-}
+    // a zero block (d = 0), a tiny and a huge block, and a block whose values sit on exact ties: amax = 127 * 2^-3 makes d = 2^-3
+    // exactly, so (m + 0.5) * d / d is exactly m + 0.5, where ggml's rounding goes away from zero
+    for (int j = 0; j < 32; ++j) x[j] = 0.0f;
+    for (int j = 0; j < 32 && 64 <= (int) x.size(); ++j) x[32 + j] = (j % 2 ? -1.0f : 1.0f) * 1e-20f * (float) (j + 1);
+    for (int j = 0; j < 32 && 96 <= (int) x.size(); ++j) x[64 + j] = (j % 2 ? -1.0f : 1.0f) * 1e4f * (float) (j + 1);
+    if (n >= 128) {
+        for (int j = 0; j < 32; ++j) x[96 + j] = ((float) (j * 4 % 126) + 0.5f) * 0.125f * (j % 3 == 0 ? -1.0f : 1.0f);
+        x[96 + 5] = 127.0f * 0.125f;
+    }
     return x;
 }
 
 /// The quantizer with each output alone: the codes, then the rounded values.
 static void quantize_each_output(Device& dev, Span& sx, Span& sr, const std::vector<float>& x, int rows, int n, size_t qbytes,
                                 const Q8Out& ref) {
-{
-Span none = sr;
-none.count = 0;
-Span sr2 = scratch_floats(dev, x.size());
-Span sq2 = upload_bytes(dev, std::vector<uint8_t>(qbytes, 0x22));
-Span q82 = sq2;
-q82.dtype = Dtype::Q8_0;
-q82.count = (uint64_t) rows * n;
-Span nq = q82;
-nq.count = 0;
-CHECK(dev.ops().quantize_q8_0(dev, dev.queue(), sx, q82, none, rows, n).ok);
-CHECK(dev.ops().quantize_q8_0(dev, dev.queue(), sx, nq, sr2, rows, n).ok);
-CHECK(download_bytes(dev, sq2.buf, qbytes) == ref.bytes);
-CHECK(same_bits(download_floats(dev, sr2).data(), ref.rounded.data(), x.size()));
-for (Span* t : {&sr2, &sq2}) dev.free(t->buf);
-}
+    {
+        Span none = sr;
+        none.count = 0;
+        Span sr2 = scratch_floats(dev, x.size());
+        Span sq2 = upload_bytes(dev, std::vector<uint8_t>(qbytes, 0x22));
+        Span q82 = sq2;
+        q82.dtype = Dtype::Q8_0;
+        q82.count = (uint64_t) rows * n;
+        Span nq = q82;
+        nq.count = 0;
+        CHECK(dev.ops().quantize_q8_0(dev, dev.queue(), sx, q82, none, rows, n).ok);
+        CHECK(dev.ops().quantize_q8_0(dev, dev.queue(), sx, nq, sr2, rows, n).ok);
+        CHECK(download_bytes(dev, sq2.buf, qbytes) == ref.bytes);
+        CHECK(same_bits(download_floats(dev, sr2).data(), ref.rounded.data(), x.size()));
+        for (Span* t : {&sr2, &sq2}) dev.free(t->buf);
+    }
 }
 
 /// The falsifiers: the other tie rule and an amax one ulp high give other bytes on the constructed blocks.
 static void quantize_falsifiers(const std::vector<float>& x, int rows, int n, const Q8Out& ref, const char* label) {
-if (n >= 128 && rows >= 3) {
-const std::vector<uint8_t> away = q8_wrong(x, false, false), ulp = q8_wrong(x, true, true);
-CHECK_MSG(away != ref.bytes, "%s: rounding halves away from zero is not told from the engine's on this input", label);
-CHECK_MSG(ulp != ref.bytes, "%s: an amax one ulp high is not told from the engine's on this input", label);
-CHECK(q8_wrong(x, true, false) == ref.bytes);   // the stand-in with nothing changed is the engine's
-}
+    if (n >= 128 && rows >= 3) {
+        const std::vector<uint8_t> away = q8_wrong(x, false, false), ulp = q8_wrong(x, true, true);
+        CHECK_MSG(away != ref.bytes, "%s: rounding halves away from zero is not told from the engine's on this input", label);
+        CHECK_MSG(ulp != ref.bytes, "%s: an amax one ulp high is not told from the engine's on this input", label);
+        CHECK(q8_wrong(x, true, false) == ref.bytes);   // the stand-in with nothing changed is the engine's
+    }
 }
 
 static void quantize_shape(Device& dev, int rows, int n) {
     const std::vector<float> x = quantize_input(rows, n);
-const Q8Out ref = q8_reference(x, rows, n);
-const size_t blocks = (size_t) rows * n / 32, qbytes = blocks * 34;
-char label[64];
-std::snprintf(label, sizeof label, "quantize_q8_0 rows=%d n=%d", rows, n);
-// the Q8_0 span sits inside a larger buffer: the bytes past it must stay as they were (an odd block count ends mid-word)
-bool ok = true;
-Span sx = upload_floats(dev, x, &ok), sr = scratch_floats(dev, x.size());
-Span sq = upload_padded_bytes(dev, std::vector<uint8_t>(qbytes, 0x11), qbytes + 64);
-Span q8 = sq;
-q8.dtype = Dtype::Q8_0;
-q8.count = (uint64_t) rows * n;
-Outcome o = dev.ops().quantize_q8_0(dev, dev.queue(), sx, q8, sr, rows, n);
-CHECK_MSG(o.ok, "%s: %s", label, o.why.c_str());
-if (o.ok) {
-const std::vector<uint8_t> got = download_bytes(dev, sq.buf, qbytes + 64);
-const size_t bad = (size_t) (std::mismatch(got.begin(), got.begin() + (std::ptrdiff_t) qbytes, ref.bytes.begin()).first - got.begin());
-CHECK_MSG(bad == qbytes, "%s: the Q8_0 bytes differ from the engine's CPU quantizer, first at byte %zu", label, bad);
-bool tail_ok = true;
-for (size_t i = qbytes; i < qbytes + 64; ++i) tail_ok = tail_ok && got[i] == 0xAB;
-CHECK_MSG(tail_ok, "%s: bytes past the span were written", label);
-const std::vector<float> r = download_floats(dev, sr);
-size_t first = 0;
-while (first < r.size() && same_bits(&r[first], &ref.rounded[first], 1)) ++first;
-CHECK_MSG(first == r.size(), "%s: the rounded f32 values differ from d * q, first at %zu (got %g, want %g)", label, first, first < r.size() ? r[first] : 0.0f,
-          first < r.size() ? ref.rounded[first] : 0.0f);
-std::printf("%s: bytes and rounded values identical to the engine's CPU quantizer\n", label);
-}
+    const Q8Out ref = q8_reference(x, rows, n);
+    const size_t blocks = (size_t) rows * n / 32, qbytes = blocks * 34;
+    char label[64];
+    std::snprintf(label, sizeof label, "quantize_q8_0 rows=%d n=%d", rows, n);
+    // the Q8_0 span sits inside a larger buffer: the bytes past it must stay as they were (an odd block count ends mid-word)
+    bool ok = true;
+    Span sx = upload_floats(dev, x, &ok), sr = scratch_floats(dev, x.size());
+    Span sq = upload_padded_bytes(dev, std::vector<uint8_t>(qbytes, 0x11), qbytes + 64);
+    Span q8 = sq;
+    q8.dtype = Dtype::Q8_0;
+    q8.count = (uint64_t) rows * n;
+    Outcome o = dev.ops().quantize_q8_0(dev, dev.queue(), sx, q8, sr, rows, n);
+    CHECK_MSG(o.ok, "%s: %s", label, o.why.c_str());
+    if (o.ok) {
+        const std::vector<uint8_t> got = download_bytes(dev, sq.buf, qbytes + 64);
+        const size_t bad = (size_t) (std::mismatch(got.begin(), got.begin() + (std::ptrdiff_t) qbytes, ref.bytes.begin()).first - got.begin());
+        CHECK_MSG(bad == qbytes, "%s: the Q8_0 bytes differ from the engine's CPU quantizer, first at byte %zu", label, bad);
+        bool tail_ok = true;
+        for (size_t i = qbytes; i < qbytes + 64; ++i) tail_ok = tail_ok && got[i] == 0xAB;
+        CHECK_MSG(tail_ok, "%s: bytes past the span were written", label);
+        const std::vector<float> r = download_floats(dev, sr);
+        size_t first = 0;
+        while (first < r.size() && same_bits(&r[first], &ref.rounded[first], 1)) ++first;
+        CHECK_MSG(first == r.size(), "%s: the rounded f32 values differ from d * q, first at %zu (got %g, want %g)", label, first, first < r.size() ? r[first] : 0.0f,
+              first < r.size() ? ref.rounded[first] : 0.0f);
+        std::printf("%s: bytes and rounded values identical to the engine's CPU quantizer\n", label);
+    }
     quantize_each_output(dev, sx, sr, x, rows, n, qbytes, ref);
     quantize_falsifiers(x, rows, n, ref, label);
-for (Span* t : {&sx, &sr, &sq}) dev.free(t->buf);
+    for (Span* t : {&sx, &sr, &sq}) dev.free(t->buf);
 }
 
 // the refusals of the quantizer: no output asked for, and a width that is not a multiple of 32
 static void quantize_refusals(Device& dev) {
-Span x = scratch_floats(dev, 64);
-Span none = x;
-none.count = 0;
-expect_refusal(dev.ops().quantize_q8_0(dev, dev.queue(), x, none, none, 1, 64), "output");
-expect_refusal(dev.ops().quantize_q8_0(dev, dev.queue(), x, none, x, 1, 40), "32");
-dev.free(x.buf);
+    Span x = scratch_floats(dev, 64);
+    Span none = x;
+    none.count = 0;
+    expect_refusal(dev.ops().quantize_q8_0(dev, dev.queue(), x, none, none, 1, 64), "output");
+    expect_refusal(dev.ops().quantize_q8_0(dev, dev.queue(), x, none, x, 1, 40), "32");
+    dev.free(x.buf);
 }
 
 static int mode_quantize(Device& dev) {
@@ -285,11 +285,11 @@ struct Windowed {
 // the output of a matvec over a windowed matrix: a failure of the op, else its worst relative error against the dot products in double
 template <class W, class S>
 static void report_windowed(const Windowed& w, W weight, S scale) {
-CHECK_MSG(w.o.ok, "windowed %s: %s", w.op, w.o.why.c_str());
-if (!w.o.ok) return;
-const double worst = worst_rows(download_floats(w.dev, w.sy), w.rows, w.K, w.x, weight, scale);
-CHECK_MSG(worst <= kDenseRelTol, "windowed %s: worst rel %.3g > %.3g", w.op, worst, kDenseRelTol);
-std::printf("%s over %d rows: worst rel %.3g\n", w.op, w.rows, worst);
+    CHECK_MSG(w.o.ok, "windowed %s: %s", w.op, w.o.why.c_str());
+    if (!w.o.ok) return;
+    const double worst = worst_rows(download_floats(w.dev, w.sy), w.rows, w.K, w.x, weight, scale);
+    CHECK_MSG(worst <= kDenseRelTol, "windowed %s: worst rel %.3g > %.3g", w.op, worst, kDenseRelTol);
+    std::printf("%s over %d rows: worst rel %.3g\n", w.op, w.rows, worst);
 }
 
 static int mode_i8(Device& dev) {
@@ -510,55 +510,55 @@ static int mode_tokens(Device& dev) {
 }
 
 static void head_case(Device& dev, int rows, int n_in, int ncols) {
-std::mt19937 rng(51 + rows);
-std::vector<int8_t> codes((size_t) rows * n_in);
-std::normal_distribution<float> nd(0.0f, 1.0f);
-for (int r = 0; r < rows; ++r) {
-    const float spread = (0.25f + (float) (r % 7)) * 15.0f;
-    for (int k = 0; k < n_in; ++k) codes[(size_t) r * n_in + k] = (int8_t) std::max(-127, std::min(127, (int) std::lrint(nd(rng) * spread)));
-    if (r % 97 == 0) codes[(size_t) r * n_in + (r * 7) % n_in] = (r & 1) ? 127 : -127;
-}
-std::vector<float> sw(rows);
-std::uniform_real_distribution<float> ud(0.25f, 2.0f);
-for (float& v : sw) v = ud(rng) / 127.0f;
-std::vector<float> x = random_floats((size_t) ncols * n_in, -4.0f, 4.0f, 15);
-// column 0: values on exact ties of the rounding (amax = 127 * 2^-3, so s = 2^-3 and x / s is m + 0.5) for the falsifiers
-if (n_in >= 256) {
-    for (int k = 0; k < n_in; ++k) x[k] = ((float) (k % 120) + 0.5f) * 0.125f * (k % 3 == 0 ? -1.0f : 1.0f);
-    x[7] = 127.0f * 0.125f;
-}
-// the last column of a multi-column call is all zeros: a zero scale, and every logit +-0
-if (ncols >= 3) std::fill(x.begin() + (size_t) (ncols - 1) * n_in, x.end(), 0.0f);
-std::vector<uint8_t> w(codes.size() + (size_t) rows * 4);
-std::memcpy(w.data(), codes.data(), codes.size());
-std::memcpy(w.data() + codes.size(), sw.data(), (size_t) rows * 4);
-Span sW = upload_bytes(dev, w), sx = upload_floats(dev, x), sy = scratch_floats(dev, (size_t) ncols * rows);
-char label[80];
-std::snprintf(label, sizeof label, "head_i8_w8a8 rows=%d n_in=%d ncols=%d", rows, n_in, ncols);
-const Outcome o = dev.ops().head_i8_w8a8(dev, dev.queue(), sW, sx, sy, rows, n_in, ncols);
-CHECK_MSG(o.ok, "%s: %s", label, o.why.c_str());
-if (o.ok) {
-    const std::vector<float> got = download_floats(dev, sy);
-    const std::vector<float> ref = head_reference(codes, sw, x, rows, n_in, ncols);
-    size_t bad = 0;
-    for (size_t i = 0; i < ref.size(); ++i) bad += !same_bits(&got[i], &ref[i], 1);
-    CHECK_MSG(bad == 0, "%s: %zu of %zu logits differ from the host int32 reference bit for bit", label, bad, ref.size());
-    std::printf("%s: %zu logits bit-exact against the host int32 reference\n", label, ref.size());
-    if (n_in >= 256 && ncols >= 1) {   // the falsifiers on column 0, the constructed ties
-        size_t ulp = 0, away = 0, order = 0;
-        const std::vector<float> a = head_reference(codes, sw, x, rows, n_in, ncols, {false, true, false}),
+    std::mt19937 rng(51 + rows);
+    std::vector<int8_t> codes((size_t) rows * n_in);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    for (int r = 0; r < rows; ++r) {
+        const float spread = (0.25f + (float) (r % 7)) * 15.0f;
+        for (int k = 0; k < n_in; ++k) codes[(size_t) r * n_in + k] = (int8_t) std::max(-127, std::min(127, (int) std::lrint(nd(rng) * spread)));
+        if (r % 97 == 0) codes[(size_t) r * n_in + (r * 7) % n_in] = (r & 1) ? 127 : -127;
+    }
+    std::vector<float> sw(rows);
+    std::uniform_real_distribution<float> ud(0.25f, 2.0f);
+    for (float& v : sw) v = ud(rng) / 127.0f;
+    std::vector<float> x = random_floats((size_t) ncols * n_in, -4.0f, 4.0f, 15);
+    // column 0: values on exact ties of the rounding (amax = 127 * 2^-3, so s = 2^-3 and x / s is m + 0.5) for the falsifiers
+    if (n_in >= 256) {
+        for (int k = 0; k < n_in; ++k) x[k] = ((float) (k % 120) + 0.5f) * 0.125f * (k % 3 == 0 ? -1.0f : 1.0f);
+        x[7] = 127.0f * 0.125f;
+    }
+    // the last column of a multi-column call is all zeros: a zero scale, and every logit +-0
+    if (ncols >= 3) std::fill(x.begin() + (size_t) (ncols - 1) * n_in, x.end(), 0.0f);
+    std::vector<uint8_t> w(codes.size() + (size_t) rows * 4);
+    std::memcpy(w.data(), codes.data(), codes.size());
+    std::memcpy(w.data() + codes.size(), sw.data(), (size_t) rows * 4);
+    Span sW = upload_bytes(dev, w), sx = upload_floats(dev, x), sy = scratch_floats(dev, (size_t) ncols * rows);
+    char label[80];
+    std::snprintf(label, sizeof label, "head_i8_w8a8 rows=%d n_in=%d ncols=%d", rows, n_in, ncols);
+    const Outcome o = dev.ops().head_i8_w8a8(dev, dev.queue(), sW, sx, sy, rows, n_in, ncols);
+    CHECK_MSG(o.ok, "%s: %s", label, o.why.c_str());
+    if (o.ok) {
+        const std::vector<float> got = download_floats(dev, sy);
+        const std::vector<float> ref = head_reference(codes, sw, x, rows, n_in, ncols);
+        size_t bad = 0;
+        for (size_t i = 0; i < ref.size(); ++i) bad += !same_bits(&got[i], &ref[i], 1);
+        CHECK_MSG(bad == 0, "%s: %zu of %zu logits differ from the host int32 reference bit for bit", label, bad, ref.size());
+        std::printf("%s: %zu logits bit-exact against the host int32 reference\n", label, ref.size());
+        if (n_in >= 256 && ncols >= 1) {   // the falsifiers on column 0, the constructed ties
+            size_t ulp = 0, away = 0, order = 0;
+            const std::vector<float> a = head_reference(codes, sw, x, rows, n_in, ncols, {false, true, false}),
                                  b = head_reference(codes, sw, x, rows, n_in, ncols, {true, false, false}),
                                  c = head_reference(codes, sw, x, rows, n_in, ncols, {false, false, true});
-        for (int r = 0; r < rows; ++r) {   // column 0 is the constructed ties (its scale is a power of two, so the product order cannot show there)
-            ulp += !same_bits(&a[r], &ref[r], 1);
-            away += !same_bits(&b[r], &ref[r], 1);
+            for (int r = 0; r < rows; ++r) {   // column 0 is the constructed ties (its scale is a power of two, so the product order cannot show there)
+                ulp += !same_bits(&a[r], &ref[r], 1);
+                away += !same_bits(&b[r], &ref[r], 1);
+            }
+            for (size_t i = (size_t) rows; i < ref.size(); ++i) order += !same_bits(&c[i], &ref[i], 1);   // the random columns
+            CHECK_MSG(ulp > 0 && away > 0 && (ncols < 2 || order > 0), "%s: a falsifier is not told apart (scale one ulp %zu, the other tie rule %zu, the other product order %zu)", label, ulp, away, order);
+            std::printf("%s: other readings differ: scale one ulp off %zu and tie away from zero %zu of %d logits of column 0, other product order %zu of the other columns\n", label, ulp, away, rows, order);
         }
-        for (size_t i = (size_t) rows; i < ref.size(); ++i) order += !same_bits(&c[i], &ref[i], 1);   // the random columns
-        CHECK_MSG(ulp > 0 && away > 0 && (ncols < 2 || order > 0), "%s: a falsifier is not told apart (scale one ulp %zu, the other tie rule %zu, the other product order %zu)", label, ulp, away, order);
-        std::printf("%s: other readings differ: scale one ulp off %zu and tie away from zero %zu of %d logits of column 0, other product order %zu of the other columns\n", label, ulp, away, rows, order);
     }
-}
-for (Span* t : {&sW, &sx, &sy}) dev.free(t->buf);
+    for (Span* t : {&sW, &sx, &sy}) dev.free(t->buf);
 }
 
 static int mode_head(Device& dev) {
@@ -654,88 +654,88 @@ static constexpr int kHeadRows = 151936;
 
 /// The i8 and the head forms of a windowed matrix: the codes and the row scales they share.
 static int windows_i8_head(Device& dev, const std::string& which, int rows, int K, const std::vector<float>& x, std::mt19937& rng) {
-std::vector<uint8_t> w((size_t) rows * K + (size_t) rows * 4);
-std::vector<float> sw(rows);
-for (size_t i = 0; i < (size_t) rows * K; ++i) w[i] = (uint8_t) (int8_t) ((int) (rng() % 255) - 127);
-for (float& v : sw) v = (0.001f + (float) (rng() % 1000) * 1e-5f);
-std::memcpy(w.data() + (size_t) rows * K, sw.data(), (size_t) rows * 4);
-Span sW = upload_bytes(dev, w), sx = upload_floats(dev, x), sy = scratch_floats(dev, rows);
-const int8_t* codes = reinterpret_cast<const int8_t*>(w.data());
-if (which == "i8") {
-    if (!op_present(dev, dev.ops().matvec_i8_rows != nullptr, "matvec_i8_rows")) return 1;
-    const Outcome o = dev.ops().matvec_i8_rows(dev, dev.queue(), sW, sx, sy, rows, K);
-    report_windowed(Windowed{dev, "matvec_i8_rows", rows, K, o, sy, x}, [&](int r, int k) { return (double) codes[(size_t) r * K + k]; }, [&](int r) { return (double) sw[r]; });
-} else {
-    if (!op_present(dev, dev.ops().head_i8_w8a8 != nullptr, "head_i8_w8a8")) return 1;
-    const Outcome o = dev.ops().head_i8_w8a8(dev, dev.queue(), sW, sx, sy, rows, K, 1);
-    CHECK_MSG(o.ok, "windowed head_i8_w8a8: %s", o.why.c_str());
-    if (o.ok) {
-        const std::vector<float> got = download_floats(dev, sy);
-        const std::vector<float> ref = head_reference(std::vector<int8_t>(codes, codes + (size_t) rows * K), sw, x, rows, K, 1);
-        size_t bad = 0;
-        for (int r = 0; r < rows; ++r) bad += !same_bits(&got[r], &ref[r], 1);
-        CHECK_MSG(bad == 0, "windowed head_i8_w8a8: %zu of %d logits differ from the host int32 reference", bad, rows);
-        std::printf("head_i8_w8a8 over %d rows: %d logits bit-exact\n", rows, rows - (int) bad);
+    std::vector<uint8_t> w((size_t) rows * K + (size_t) rows * 4);
+    std::vector<float> sw(rows);
+    for (size_t i = 0; i < (size_t) rows * K; ++i) w[i] = (uint8_t) (int8_t) ((int) (rng() % 255) - 127);
+    for (float& v : sw) v = (0.001f + (float) (rng() % 1000) * 1e-5f);
+    std::memcpy(w.data() + (size_t) rows * K, sw.data(), (size_t) rows * 4);
+    Span sW = upload_bytes(dev, w), sx = upload_floats(dev, x), sy = scratch_floats(dev, rows);
+    const int8_t* codes = reinterpret_cast<const int8_t*>(w.data());
+    if (which == "i8") {
+        if (!op_present(dev, dev.ops().matvec_i8_rows != nullptr, "matvec_i8_rows")) return 1;
+        const Outcome o = dev.ops().matvec_i8_rows(dev, dev.queue(), sW, sx, sy, rows, K);
+        report_windowed(Windowed{dev, "matvec_i8_rows", rows, K, o, sy, x}, [&](int r, int k) { return (double) codes[(size_t) r * K + k]; }, [&](int r) { return (double) sw[r]; });
+    } else {
+        if (!op_present(dev, dev.ops().head_i8_w8a8 != nullptr, "head_i8_w8a8")) return 1;
+        const Outcome o = dev.ops().head_i8_w8a8(dev, dev.queue(), sW, sx, sy, rows, K, 1);
+        CHECK_MSG(o.ok, "windowed head_i8_w8a8: %s", o.why.c_str());
+        if (o.ok) {
+            const std::vector<float> got = download_floats(dev, sy);
+            const std::vector<float> ref = head_reference(std::vector<int8_t>(codes, codes + (size_t) rows * K), sw, x, rows, K, 1);
+            size_t bad = 0;
+            for (int r = 0; r < rows; ++r) bad += !same_bits(&got[r], &ref[r], 1);
+            CHECK_MSG(bad == 0, "windowed head_i8_w8a8: %zu of %d logits differ from the host int32 reference", bad, rows);
+            std::printf("head_i8_w8a8 over %d rows: %d logits bit-exact\n", rows, rows - (int) bad);
+        }
     }
-}
-for (Span* t : {&sW, &sx, &sy}) dev.free(t->buf);
+    for (Span* t : {&sW, &sx, &sy}) dev.free(t->buf);
     return 0;
 }
 
 /// The FP8 form of a windowed matrix: the codes and their bf16 row scales.
 static int windows_fp8(Device& dev, int rows, int K, const std::vector<float>& x, std::mt19937& rng) {
-if (!op_present(dev, dev.ops().matvec_fp8_rows != nullptr, "matvec_fp8_rows")) return 1;
-std::vector<uint8_t> codes((size_t) rows * K);
-for (uint8_t& c : codes) c = (uint8_t) rng();
-std::vector<uint16_t> scales(rows);
-std::vector<float> sf(rows);
-for (int r = 0; r < rows; ++r) {
-    const float v = 0.002f + 0.0001f * (float) (r % 37);
-    scales[r] = bf16_truncated(v);
-    sf[r] = bf16_to_f32(scales[r]);
-}
-std::vector<uint8_t> sb(scales.size() * 2);
-std::memcpy(sb.data(), scales.data(), sb.size());
-Span sc = upload_bytes(dev, codes), ss = upload_bytes(dev, sb), sx = upload_floats(dev, x), sy = scratch_floats(dev, rows);
-ss.dtype = Dtype::BF16;
-ss.count = scales.size();
-const Outcome o = dev.ops().matvec_fp8_rows(dev, dev.queue(), sc, ss, sx, sy, rows, K);
-CHECK_MSG(o.ok, "windowed matvec_fp8_rows: %s", o.why.c_str());
-if (o.ok) {
-    const std::vector<float> got = download_floats(dev, sy);
-    std::vector<double> table(256);
-    for (int c = 0; c < 256; ++c) table[c] = e4m3_ref((uint8_t) c);
-    double worst = 0;
+    if (!op_present(dev, dev.ops().matvec_fp8_rows != nullptr, "matvec_fp8_rows")) return 1;
+    std::vector<uint8_t> codes((size_t) rows * K);
+    for (uint8_t& c : codes) c = (uint8_t) rng();
+    std::vector<uint16_t> scales(rows);
+    std::vector<float> sf(rows);
     for (int r = 0; r < rows; ++r) {
-        double a = 0, m = 0;
-        for (int k = 0; k < K; ++k) { const double t = table[codes[(size_t) r * K + k]] * x[k]; a += t; m += std::fabs(t); }
-        worst = std::max(worst, std::fabs((double) got[r] - a * sf[r]) / std::max(m * sf[r], 1e-30));
+        const float v = 0.002f + 0.0001f * (float) (r % 37);
+        scales[r] = bf16_truncated(v);
+        sf[r] = bf16_to_f32(scales[r]);
     }
-    CHECK_MSG(worst <= kDenseRelTol, "windowed matvec_fp8_rows: worst rel %.3g > %.3g", worst, kDenseRelTol);
-    std::printf("matvec_fp8_rows over %d rows: worst rel %.3g\n", rows, worst);
-}
-for (Span* t : {&sc, &ss, &sx, &sy}) dev.free(t->buf);
+    std::vector<uint8_t> sb(scales.size() * 2);
+    std::memcpy(sb.data(), scales.data(), sb.size());
+    Span sc = upload_bytes(dev, codes), ss = upload_bytes(dev, sb), sx = upload_floats(dev, x), sy = scratch_floats(dev, rows);
+    ss.dtype = Dtype::BF16;
+    ss.count = scales.size();
+    const Outcome o = dev.ops().matvec_fp8_rows(dev, dev.queue(), sc, ss, sx, sy, rows, K);
+    CHECK_MSG(o.ok, "windowed matvec_fp8_rows: %s", o.why.c_str());
+    if (o.ok) {
+        const std::vector<float> got = download_floats(dev, sy);
+        std::vector<double> table(256);
+        for (int c = 0; c < 256; ++c) table[c] = e4m3_ref((uint8_t) c);
+        double worst = 0;
+        for (int r = 0; r < rows; ++r) {
+            double a = 0, m = 0;
+            for (int k = 0; k < K; ++k) { const double t = table[codes[(size_t) r * K + k]] * x[k]; a += t; m += std::fabs(t); }
+            worst = std::max(worst, std::fabs((double) got[r] - a * sf[r]) / std::max(m * sf[r], 1e-30));
+        }
+        CHECK_MSG(worst <= kDenseRelTol, "windowed matvec_fp8_rows: worst rel %.3g > %.3g", worst, kDenseRelTol);
+        std::printf("matvec_fp8_rows over %d rows: worst rel %.3g\n", rows, worst);
+    }
+    for (Span* t : {&sc, &ss, &sx, &sy}) dev.free(t->buf);
     return 0;
 }
 
 /// The BF16 form of a windowed matrix: the rows of values.
 static int windows_bf16(Device& dev, int rows, int K, const std::vector<float>& x, std::mt19937& rng) {
-if (!op_present(dev, dev.ops().matvec_bf16 != nullptr, "matvec_bf16")) return 1;
-std::vector<uint16_t> h((size_t) rows * K);
-std::vector<float> wf(h.size());
-for (size_t i = 0; i < h.size(); ++i) {
-    const float v = ((int) (rng() % 2001) - 1000) * 1e-3f;
-    h[i] = bf16_truncated(v);
-    wf[i] = bf16_to_f32(h[i]);
-}
-std::vector<uint8_t> bytes(h.size() * 2);
-std::memcpy(bytes.data(), h.data(), bytes.size());
-Span sw = upload_bytes(dev, bytes), sx = upload_floats(dev, x), sy = scratch_floats(dev, rows);
-sw.dtype = Dtype::BF16;
-sw.count = h.size();
-const Outcome o = dev.ops().matvec_bf16(dev, dev.queue(), sw, sx, sy, rows, K);
-report_windowed(Windowed{dev, "matvec_bf16", rows, K, o, sy, x}, [&](int r, int k) { return (double) wf[(size_t) r * K + k]; }, [](int) { return 1.0; });
-for (Span* t : {&sw, &sx, &sy}) dev.free(t->buf);
+    if (!op_present(dev, dev.ops().matvec_bf16 != nullptr, "matvec_bf16")) return 1;
+    std::vector<uint16_t> h((size_t) rows * K);
+    std::vector<float> wf(h.size());
+    for (size_t i = 0; i < h.size(); ++i) {
+        const float v = ((int) (rng() % 2001) - 1000) * 1e-3f;
+        h[i] = bf16_truncated(v);
+        wf[i] = bf16_to_f32(h[i]);
+    }
+    std::vector<uint8_t> bytes(h.size() * 2);
+    std::memcpy(bytes.data(), h.data(), bytes.size());
+    Span sw = upload_bytes(dev, bytes), sx = upload_floats(dev, x), sy = scratch_floats(dev, rows);
+    sw.dtype = Dtype::BF16;
+    sw.count = h.size();
+    const Outcome o = dev.ops().matvec_bf16(dev, dev.queue(), sw, sx, sy, rows, K);
+    report_windowed(Windowed{dev, "matvec_bf16", rows, K, o, sy, x}, [&](int r, int k) { return (double) wf[(size_t) r * K + k]; }, [](int) { return 1.0; });
+    for (Span* t : {&sw, &sx, &sy}) dev.free(t->buf);
     return 0;
 }
 

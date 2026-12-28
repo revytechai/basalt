@@ -63,10 +63,10 @@ int main() {
     // what the refusal of a real model says a real pack still needs, from the backend itself
     const std::string needs = e.backend->real_pack_needs();
     std::printf("real pack needs: %s\n", needs.c_str());
-    for (const char* word : {"readable pack from the converter", "model adapter", "Qwen4"}) CHECK_MSG(has(needs, word), "the list lacks '%s'", word);
+    for (const char* word : {"an adapter that drives", "the ops they use", "Qwen4-35B-A3B, the one model with a start"}) CHECK_MSG(has(needs, word), "the list lacks '%s'", word);
     CHECK_MSG(!has(needs, "recording") && !has(needs, "embedding table") && !has(needs, "wide path"), "what exists is no longer listed as missing: %s", needs.c_str());
     const std::string refusal = no_model_text("vulkan", report.ops, needs);
     std::printf("%s\n", refusal.c_str());
-    CHECK(has(refusal, ("ops implemented: " + ops_count(have)).c_str()) && has(refusal, "a real pack still needs: a readable pack"));
+    CHECK(has(refusal, ("ops implemented: " + ops_count(have)).c_str()) && has(refusal, "a real pack still needs: an adapter"));
     return finish("vulkan_list_test");
 }

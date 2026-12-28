@@ -18,6 +18,23 @@ bool refusal_names(const VulkanDevice& dev, const char* op, const char* needs, c
     return false;
 }
 
+/// What a device's own storage-buffer limit says: the attend shader binds 14 storage buffers, so it is in the table when the limit takes them and gone (with the reason naming the limit) when it
+/// does not; and no other op is dropped for the storage limit itself (a refusal for the workgroup memory or the push constants is another limit's business, and does not fail this test).
+static void check_own_limit(VulkanDevice& dev, uint32_t real) {
+    const bool fits = real >= 14;
+    if (fits) {
+        CHECK_MSG(dev.ops().qsa_attend_splitk != nullptr, "limit %u: the attend shader was dropped though it fits", real);
+        CHECK_MSG(!refusal_names(dev, "qsa_attend_splitk", "storage buffers", std::to_string(real).c_str()), "limit %u: the attend shader was refused for the storage limit", real);
+    } else {
+        CHECK_MSG(dev.ops().qsa_attend_splitk == nullptr, "limit %u: the attend shader is still in the op table", real);
+        CHECK_MSG(refusal_names(dev, "qsa_attend_splitk", "storage buffers", std::to_string(real).c_str()), "limit %u: no reason names the attend shader, what it needs and the limit", real);
+    }
+    for (const std::string& r : dev.binding_refusals()) {
+        if (!fits && has(r, "qsa_attend_splitk")) continue;   // the attend's own refusal, checked above
+        CHECK_MSG(!has(r, "storage buffers"), "an op was dropped for the storage limit: %s", r.c_str());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -30,8 +47,8 @@ int main() {
     CHECK_MSG(dev.desc().caps.max_storage_buffers == real && real >= 4, "caps %u, the smaller of the device's two limits %u", dev.desc().caps.max_storage_buffers, real);
     CHECK(dev.storage_buffer_limit() == real);
     std::printf("storage buffers per shader: %u (per stage %u, per set %u)\n", real, lim.maxPerStageDescriptorStorageBuffers, lim.maxDescriptorSetStorageBuffers);
-    // a device with room has every op, the banked attention among them, and no refusal
-    CHECK(dev.ops().qsa_attend_splitk != nullptr && dev.binding_refusals().empty());
+    // the device's own limit: the attend shader is there when the limit takes its 14 storage buffers, and gone with the reason when it does not
+    check_own_limit(dev, real);
     if (real < 14) std::printf("this device allows fewer than 14: the attend is already dropped\n");
 
     const struct { uint32_t limit; const char* dropped[6]; const char* kept; } cases[] = {
@@ -43,7 +60,7 @@ int main() {
         dev.limit_storage_buffers(c.limit);
         CHECK(dev.storage_buffer_limit() == c.limit);
         const OpsSummary s = summarize_ops(dev.ops());
-        for (const char* const* n = c.dropped; *n != nullptr && n < c.dropped + 6; ++n) {
+        for (const char* const* n = c.dropped; n < c.dropped + 6 && *n != nullptr; ++n) {
             CHECK_MSG(listed(s.missing, *n), "limit %u: %s is still in the op table", c.limit, *n);
             CHECK_MSG(refusal_names(dev, *n, "storage buffers", std::to_string(c.limit).c_str()), "limit %u: no reason names %s, what it needs and the limit", c.limit, *n);
         }
@@ -60,6 +77,6 @@ int main() {
     // the device's own limit again: nothing dropped for it
     dev.limit_storage_buffers(0);
     CHECK(dev.storage_buffer_limit() == real);
-    CHECK(real < 14 || (dev.ops().qsa_attend_splitk != nullptr && dev.binding_refusals().empty()));
+    check_own_limit(dev, real);
     return finish("vulkan_binding_limit_test");
 }

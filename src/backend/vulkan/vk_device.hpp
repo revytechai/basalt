@@ -320,6 +320,7 @@ public:
     uint64_t dispatch_workgroups() const { return dispatch_workgroups_; }
     /// The same of one shader (the module that ran, as shader_dispatches counts it).
     uint64_t shader_workgroups(ShaderId id) const { return id == ShaderId::Count ? 0 : shader_groups_[(size_t) id]; }
+    /// The copies asked for with copy_async; an upload's and a download's own copies are not counted.
     uint64_t copy_commands() const { return copy_commands_; }
     /// Barriers to the host stage recorded so far (one a record() event), and the flags of the last: a test reads them, the driver cannot be asked.
     struct HostBarrier { uint64_t stage_src = 0, stage_dst = 0, access_src = 0, access_dst = 0; };
@@ -338,7 +339,7 @@ public:
     /// What happened between profile_begin and profile_end.
     struct ProfReport {
         std::vector<ProfSample> samples;   ///< in the order the commands were recorded
-        uint64_t submits = 0, dispatches = 0, copies = 0;   ///< queue submissions, and the shader dispatches and copy commands among them
+        uint64_t submits = 0, dispatches = 0, copies = 0;   ///< queue submissions, and the shader dispatches and the copies of copy_async among them
         uint64_t fence_waits = 0, sem_waits = 0, readbacks = 0;   ///< waits for the queue's fences (that waited for work), waits on a semaphore, downloads
         uint64_t dropped = 0;              ///< commands past the query pool's room: counted, not timed
         double host_dispatch_ms = 0, host_submit_ms = 0, host_wait_ms = 0, host_readback_ms = 0;   ///< the host's time inside dispatch(), vkQueueSubmit, the waits, download()
@@ -402,6 +403,7 @@ public:
     struct HostQueuePeak { uint64_t submits = 0, commands = 0; int events = 0; };
     const HostQueuePeak& host_queue_peak() const { return host_peak_; }
     /// TEST HOOK: the most submissions that may queue behind an open host event (default kMaxQueuedBehindHost), so a test reaches the refusal without making thousands.
+    /// It is looked at from kMaxPendingSubmits on: a smaller number acts as that one.
     void set_queued_behind_host_limit(uint32_t n) { behind_host_limit_ = n; }
     /// A test hook: the next n looks at whether a parked semaphore has reached its value say "not yet", as a driver does when the fence of the work is
     /// signalled before the semaphore's counter shows it (the spec does not promise the order).
@@ -589,6 +591,8 @@ private:
     void reap_retired();
     void reap_queues();   // the library's own staging: freed under queued work by design
     void release_deferred();
+    void destroy_kept();
+    void let_go_of_queries();   // the profiler's query pool: destroyed, or kept while submitted work may still write it
     bool anything_pending() const;
     void fill_sharing(VkBufferCreateInfo& bi);
     VulkanQueue& as_queue(Queue& q) { return static_cast<VulkanQueue&>(q); }
@@ -616,6 +620,12 @@ private:
     std::unordered_map<uint64_t, BufferInfo> buffers_;
     std::map<const void*, uint64_t> host_ids_;    ///< host buffers handed out, by pointer, to their buffer id
     std::vector<BufferInfo> deferred_;            ///< freed while work was in flight: released after the next drain
+    struct Kept {
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkDescriptorPool sets = VK_NULL_HANDLE;
+        VkQueryPool queries = VK_NULL_HANDLE;
+    };
+    std::vector<Kept> kept_;                      ///< let go after a wait that timed out: destroyed after the next drain that succeeds
     uint64_t next_id_ = 1;
     uint64_t submit_count_ = 0;
     VkPipelineCache cache_ = VK_NULL_HANDLE;

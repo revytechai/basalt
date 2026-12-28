@@ -10,6 +10,7 @@
 #include "microbench_shared.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -175,12 +176,63 @@ struct DenseCase {
     Span x, y;
 };
 
-/// The working set of a matvec's weights: `copies` copies of the rows, filled with random bytes, so a measurement reads them from memory as a step does.
+/// The weights' first words, decoded: none of them may be an infinity or a NaN, and the signs and the exponents must vary (a generator that always wrote the same bytes
+/// would measure nothing).
+static void check_bf16_weights(VulkanDevice& dev, const Span& w) {
+    const size_t bytes = (size_t) std::min<uint64_t>(w.buf.bytes, 64 * 1024);
+    std::vector<uint16_t> words(bytes / 2);
+    (void) dev.sync();
+    const Outcome o = dev.download(w.buf, 0, words.data(), words.size() * 2, dev.queue());
+    if (!o.ok) {
+        std::printf("FAIL: the bf16 weights do not download: %s\n", o.why.c_str());
+        ++g_fail;
+        return;
+    }
+    size_t bad = 0, negative = 0;
+    std::vector<size_t> seen(256, 0);
+    for (const uint16_t h : words) {
+        const uint32_t bits = (uint32_t) h << 16;   // a bf16 word is the high half of a f32
+        float v;
+        std::memcpy(&v, &bits, 4);
+        bad += !std::isfinite(v);
+        negative += (h >> 15) & 1u;
+        ++seen[(h >> 7) & 0xffu];
+    }
+    size_t exponents = 0;
+    for (const size_t c : seen) exponents += c != 0;
+    CHECK_MSG(bad == 0, "the bf16 weights: %zu of %zu words are not finite (an infinity or a NaN)", bad, words.size());
+    CHECK_MSG(negative > 0 && negative < words.size(), "the bf16 weights: %zu of %zu words are negative (the signs do not vary)", negative, words.size());
+    CHECK_MSG(exponents >= 2, "the bf16 weights: every word has the same exponent");
+}
+
+/// True when the host writes the low byte of a word first: the order the device's bf16 words are in.
+static constexpr bool kLittleEndian = __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__;
+
+/// A bf16 word with a random sign, one of eight finite exponents (0x70..0x77: the reserved 0xff, an infinity or a NaN, is never used) and a random mantissa.
+static uint16_t bf16_word(uint32_t r) {
+    const uint16_t sign = (r & 1u) ? 0x8000u : 0u;
+    const uint16_t exponent = (uint16_t) (0x70u + ((r >> 1) % 8u));
+    const uint16_t mantissa = (uint16_t) ((r >> 8) & 0x7fu);
+    return (uint16_t) (sign | (exponent << 7) | mantissa);
+}
+
+/// The working set of a matvec's weights: `copies` copies of the rows, filled with bf16 words, so a measurement reads them from memory as a step does.
+/// The words are built a byte at a time, in the host's order of the bytes of a word.
 static Span weight_copies(VulkanDevice& dev, int rows, int K, int copies) {
     const uint64_t row_bytes = (uint64_t) rows * K * 2;
     Span w = alloc_span(dev, row_bytes * copies, Dtype::BF16, (uint64_t) rows * K * copies);
-    // bf16 values in a sane range: random sign and a few exponents
-    fill_random(dev, w, row_bytes * copies, [](uint32_t r) { return (uint8_t) r; });
+    // bf16 values in a sane range: a random sign, one of eight finite exponents (0x70..0x77: the reserved 0xff, an infinity or a NaN, is never used) and a random mantissa
+    uint32_t word = 0;
+    int byte = 0;
+    fill_random(dev, w, row_bytes * copies, [&](uint32_t r) {
+        if (byte == 0) word = r;
+        const uint16_t h = bf16_word(word);
+        const uint8_t low = (uint8_t) (h & 0xffu), high = (uint8_t) (h >> 8);
+        const uint8_t b = kLittleEndian ? (byte == 0 ? low : high) : (byte == 0 ? high : low);
+        byte = (byte + 1) & 1;
+        return b;
+    });
+    check_bf16_weights(dev, w);
     return w;
 }
 

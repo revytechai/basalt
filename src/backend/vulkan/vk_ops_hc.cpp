@@ -74,8 +74,10 @@ Outcome rounded_copy(Device& d, Queue& q, const Span& src, uint64_t count, size_
     e4m3_groups(v, group);
     Buffer b;
     o = d.alloc(count * 4, false, b);
-    if (o.ok) o = d.upload(b, 0, v.data(), count * 4, q);
-    out = Span{b, 0, count, Dtype::F32};
+    if (!o.ok) return o;
+    o = d.upload(b, 0, v.data(), count * 4, q);
+    if (o.ok) out = Span{b, 0, count, Dtype::F32};
+    else d.free(b);   // the caller frees only what it was given
     return o;
 }
 

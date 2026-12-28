@@ -98,13 +98,28 @@ static Caches fill_caches(VulkanDevice& dev, const Config& cfg) {
     return {row_elems, q_elems, group, k, v, kb, vb, kc, vc};
 }
 
-// the host's attention in double over the half-rounded K and V: the largest absolute difference from `got`
-static double worst_against_host(const Config& cfg, const Caches& c, const std::vector<float>& q, const std::vector<int32_t>& pos, int rows, float scale,
-                                 const std::vector<float>& got) {
+// the host's attention in double over the half-rounded K and V: the largest absolute difference from `got`, and the outputs that are not finite
+struct Diff {
+    double worst = 0;   ///< the largest difference between two finite outputs
+    size_t nonfinite = 0;   ///< the outputs that are not finite: a NaN is not a difference of zero
+};
+
+/// One output against its reference: the largest difference so far, and the outputs that are not finite. A NaN is counted, never folded into the maximum: the maximum of
+/// std::max(worst, NaN) is the finite worst, so the old form could not see a NaN at all.
+static void diff_add(Diff& d, float got, double want) {
+    if (!std::isfinite(got)) {
+        ++d.nonfinite;
+        return;
+    }
+    d.worst = std::max(d.worst, std::fabs((double) got - want));
+}
+
+static Diff worst_against_host(const Config& cfg, const Caches& c, const std::vector<float>& q, const std::vector<int32_t>& pos, int rows, float scale,
+                               const std::vector<float>& got) {
     const int row_elems = c.row_elems, q_elems = c.q_elems, group = c.group;
     const std::vector<float>& k = c.k;
     const std::vector<float>& v = c.v;
-    double worst = 0;
+    Diff diff;
     for (int r = 0; r < rows; ++r)
         for (int h = 0; h < cfg.n_head; ++h) {
             const int kvh = h / group, last = pos[r];
@@ -121,10 +136,22 @@ static double worst_against_host(const Config& cfg, const Caches& c, const std::
             for (int d = 0; d < cfg.head_dim; ++d) {
                 double acc = 0;
                 for (int j = 0; j <= last; ++j) acc += p[j] * v[(size_t) j * row_elems + kvh * cfg.head_dim + d];
-                worst = std::max(worst, std::fabs(got[(size_t) r * q_elems + h * cfg.head_dim + d] - acc / sum));
+                diff_add(diff, got[(size_t) r * q_elems + h * cfg.head_dim + d], acc / sum);
             }
         }
-    return worst;
+    return diff;
+}
+
+/// The comparison sees a NaN: the form it replaces (the maximum of the differences) kept the finite maximum and passed a vector with a NaN in it.
+static void check_comparison_sees_nan() {
+    Diff d;
+    diff_add(d, 0.5f, 0.5);
+    diff_add(d, std::nanf(""), 0.5);
+    diff_add(d, 0.5f, 0.5);
+    double old = 0;   // the old form: std::max(worst, std::fabs(got - want))
+    old = std::max(old, std::fabs((double) std::nanf("") - 0.5));
+    CHECK_MSG(d.nonfinite == 1 && d.worst == 0.0, "the comparison: %zu non-finite outputs, the largest finite difference %g", d.nonfinite, d.worst);
+    CHECK_MSG(old == 0.0, "the form the comparison replaces: its maximum on a vector with a NaN is %g, so it passed", old);
 }
 
 // one context length and row count of one configuration against the host
@@ -143,9 +170,10 @@ static void attention_case(VulkanDevice& dev, const Config& cfg, const Caches& c
     CHECK_MSG(o.ok, "%s: %s", label, o.why.c_str());
     if (!o.ok) return;
     const std::vector<float> got = download_floats(dev, so);
-    const double worst = worst_against_host(cfg, c, q, pos, rows, scale, got);
-    CHECK_MSG(worst <= kAttnAbsTol, "%s: max abs %.3g > %.3g", label, worst, kAttnAbsTol);
-    std::printf("%s: max abs %.3g\n", label, worst);
+    const Diff diff = worst_against_host(cfg, c, q, pos, rows, scale, got);
+    CHECK_MSG(diff.nonfinite == 0, "%s: %zu outputs are not finite (a NaN or an infinity)", label, diff.nonfinite);
+    CHECK_MSG(diff.worst <= kAttnAbsTol, "%s: max abs %.3g > %.3g", label, diff.worst, kAttnAbsTol);
+    std::printf("%s: max abs %.3g\n", label, diff.worst);
     for (Span* s : {&sq, &sp, &so}) dev.free(s->buf);
 }
 
@@ -153,6 +181,7 @@ int main() {
     Env e;
     open_or_skip(e);
     VulkanDevice& dev = *e.dev;
+    check_comparison_sees_nan();
     scatter_test(dev);
     if (!op_present(dev, dev.ops().attention != nullptr, "attention") || !op_present(dev, dev.ops().kv_write != nullptr, "kv_write"))
         return finish("vulkan_attention_test");

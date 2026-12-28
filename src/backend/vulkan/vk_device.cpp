@@ -270,6 +270,7 @@ VulkanDevice::~VulkanDevice() {
     }
     retire_queue(queue_);
     queue_.owner = nullptr;   // the member is destroyed with the device, after the device is gone
+    destroy_kept();
     for (const BufferInfo& b : deferred_) release_info(b);
     deferred_.clear();
     std::vector<BufferInfo> rest;
@@ -495,8 +496,18 @@ void VulkanDevice::free_unchecked(Buffer& b, bool hold) {
 
 void VulkanDevice::release_deferred() {
     if (!retired_queues_.empty()) return;   // work of a queue that was let go may still use them: kept
+    destroy_kept();
     for (const BufferInfo& b : deferred_) release_info(b);
     deferred_.clear();
+}
+
+void VulkanDevice::destroy_kept() {
+    for (const Kept& k : kept_) {
+        if (k.sets != VK_NULL_HANDLE) api_.DestroyDescriptorPool(device_, k.sets, nullptr);
+        if (k.pool != VK_NULL_HANDLE) api_.DestroyCommandPool(device_, k.pool, nullptr);
+        if (k.queries != VK_NULL_HANDLE) api_.DestroyQueryPool(device_, k.queries, nullptr);
+    }
+    kept_.clear();
 }
 
 Outcome VulkanDevice::binding_of(const Buffer& b, Binding& out) const {
@@ -668,6 +679,7 @@ Outcome VulkanDevice::copy_async(Queue& queue, const Buffer& dst, uint64_t off, 
     Outcome o = binding_of(src, a);
     if (o.ok) o = binding_of(dst, b);
     if (!o.ok) return {false, "copy_async: " + o.why};
+    if (bytes == 0) return {};   // Vulkan takes no copy of nothing
     ++copy_commands_;
     return copy_cmd(as_queue(queue), a, src_off, b, off, bytes, false);
 }

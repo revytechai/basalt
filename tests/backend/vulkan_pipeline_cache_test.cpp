@@ -108,6 +108,18 @@ int main() {
         for (const auto& f : fs::directory_iterator(kDir)) files += f.is_regular_file() ? 1 : 0;
         CHECK_MSG(files == 1, "%d files in the cache directory, not the cache alone", files);
     }
+    {   // a file over the bound (256 MiB; a hole, it takes no room on the disk) is ignored for its size, before it is read
+        const std::string good = path + ".good";
+        fs::rename(path, good);
+        { std::ofstream make(path, std::ios::binary); }
+        fs::resize_file(path, (256ull << 20) + 1);
+        {
+            Opened c;
+            open(c, kDir);
+            CHECK_MSG(c.dev->pipeline_cache_ignored().find("larger") != std::string::npos, "a file over the bound: '%s'", c.dev->pipeline_cache_ignored().c_str());
+        }
+        fs::rename(good, path);
+    }
     // damaged files: each is ignored with a reason, the device still works and writes a good cache back
     const struct { const char* name; int kind; } damage[] = {{"garbage", 0}, {"truncated", 1}, {"one flipped byte", 2}, {"empty", 3}};
     for (const auto& d : damage) {

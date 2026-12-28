@@ -132,6 +132,49 @@ static void a_long_wait_is_cut_into_slices(SyncCase& c) {
     }
 }
 
+static int g_destroyed = 0;   // the pools destroyed, counted before the driver's own call
+static PFN_vkDestroyCommandPool g_real_commands = nullptr;
+static PFN_vkDestroyQueryPool g_real_queries = nullptr;
+static void count_commands(VkDevice d, VkCommandPool p, const VkAllocationCallbacks* a) { ++g_destroyed; g_real_commands(d, p, a); }
+static void count_queries(VkDevice d, VkQueryPool p, const VkAllocationCallbacks* a) { ++g_destroyed; g_real_queries(d, p, a); }
+
+// 1c. what is let go while the work may still use it is kept until a wait succeeds: a buffer of a gathered batch, a replayed recording, the profiler's queries
+static void what_is_let_go_early_is_kept(SyncCase& c) {
+    VulkanDevice& dev = c.dev;
+    dev.set_sync_timeout_ns(2'500'000'000);
+    CHECK(dev.sync().ok && dev.deferred_buffers() == 0);
+    Span gone = upload_floats(dev, std::vector<float>(64, 1.0f));
+    CHECK(dev.set_batching(true).ok && dev.deferred_buffers() == 0);
+    CHECK(queue_one_scale(dev, gone).ok);
+    dev.free(gone.buf);
+    CHECK_MSG(dev.deferred_buffers() == 1, "a buffer of an open batch was given back at once (%llu held)", (unsigned long long) dev.deferred_buffers());
+    CHECK(dev.set_batching(false).ok && dev.sync().ok && dev.deferred_buffers() == 0);
+
+    g_real_commands = dev.api().DestroyCommandPool;
+    g_real_queries = dev.api().DestroyQueryPool;
+    dev.api().DestroyCommandPool = count_commands;
+    dev.api().DestroyQueryPool = count_queries;
+    std::unique_ptr<Recording> rec;
+    CHECK(dev.record_begin(dev.queue()).ok && queue_one_scale(dev, c.x).ok && dev.record_end(dev.queue(), rec).ok && dev.replay(dev.queue(), *rec).ok);
+    dev.api().WaitForFences = wait_times_out;
+    rec.reset();
+    CHECK_MSG(g_destroyed == 0, "a recording's command pool was destroyed after a timeout");
+    dev.api().WaitForFences = c.real;
+    CHECK(dev.sync().ok && g_destroyed == 1);
+
+    if (dev.profile_begin(16).ok) {   // a device without timestamps has no queries
+        VulkanDevice::ProfReport rep;
+        CHECK(queue_one_scale(dev, c.x).ok);
+        dev.api().WaitForFences = wait_times_out;
+        CHECK(!dev.profile_end(rep).ok);
+        CHECK_MSG(g_destroyed == 1, "the query pool was destroyed after a timeout");
+        dev.api().WaitForFences = c.real;
+        CHECK(dev.sync().ok && g_destroyed == 2);
+    }
+    dev.api().DestroyCommandPool = g_real_commands;
+    dev.api().DestroyQueryPool = g_real_queries;
+}
+
 // 2. a lost device: named, marked, and every later call refuses with the reason
 static void a_lost_device_is_named(SyncCase& c) {
     VulkanDevice& dev = c.dev;
@@ -163,6 +206,7 @@ int main() {
     the_bound_a_device_opens_with(e);
     a_timeout_is_named(c);
     a_long_wait_is_cut_into_slices(c);
+    what_is_let_go_early_is_kept(c);
     a_lost_device_is_named(c);
     return finish("vulkan_sync_test");
 }

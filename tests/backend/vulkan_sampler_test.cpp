@@ -198,7 +198,7 @@ static void big_vocabulary_wide(VulkanDevice& dev) {
 static void edges(VulkanDevice& dev) {
     constexpr int kN = 100;
     const float none = std::nanf("");
-    std::vector<float> far(kN, -1000.0f), holes(kN, none), empty(kN, none);
+    std::vector<float> far(kN, -1000.0f), holes(kN, none), empty(kN, none), lowest(kN, -std::numeric_limits<float>::max());
     far[7] = 0.0f;
     holes[3] = 1.0f; holes[50] = 2.0f; holes[99] = 1.5f;
     SamplerParams usual; usual.top_k = 40; usual.top_p = 0.9f; usual.temperature = 0.8f;
@@ -211,7 +211,7 @@ static void edges(VulkanDevice& dev) {
     const struct { const char* name; const std::vector<float>* row; SamplerParams p; } cases[] = {
         {"NaNs, greedy", &holes, greedy}, {"NaNs, top_k 40", &holes, usual}, {"NaNs, wide", &holes, wide}, {"no number, greedy", &empty, greedy}, {"no number, top_k 40", &empty, usual},
         {"no number, wide", &empty, wide}, {"tfs that keeps nothing", &far, tfs}, {"top_a that keeps nothing", &far, top_a}, {"dynamic temperature over a 0", &far, dynamic},
-        {"typical over a 0", &far, typical}};
+        {"typical over a 0", &far, typical}, {"the lowest number, all equal", &lowest, usual}, {"dynamic temperature, fewer numbers than top_k", &holes, dynamic}};
     for (const auto& c : cases)
         for (uint64_t seed = 1; seed <= 20; ++seed) {
             SamplerParams p = c.p;

@@ -19,11 +19,9 @@ Outcome VulkanBackend::runtime(std::shared_ptr<Runtime>& out) {
 const char* VulkanBackend::name() const { return kBackendVulkan; }
 
 namespace {
-/// What a real pack still needs on this backend now that the ops of a decoder step, recording, the whole sampler and the pipeline cache
-/// exist (the first model on it is the P3d work).
+/// What the pack of another model still needs on this backend: one model has a start on it.
 constexpr const char* kRealPackNeeds =
-    "a readable pack from the converter (a dense F16 and Q8_0 pack), a model adapter that declares it, and the ops of the model itself "
-    "(Qwen4-35B-A3B: GDN, QSA, HC, PLE, STQ, MoE routing)";
+    "an adapter that drives the model's layers, and the ops they use beyond those of Qwen4-35B-A3B, the one model with a start here";
 }  // namespace
 
 std::string VulkanBackend::real_pack_needs() const { return kRealPackNeeds; }

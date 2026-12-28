@@ -190,8 +190,12 @@ std::vector<float> compare(VulkanDevice& dev, const std::string& what, const Cas
         const size_t at = kGuard + row * block, edge[4] = {at, at + values, at + values + marks, at + block};
         for (int part = 0; part < 3; ++part) apart[part] += bits_apart(want, got, edge[part], edge[part + 1], first == 0 ? &first : nullptr);
     }
-    const bool guards = bits_apart(got, std::vector<float>(got.size(), kFill), 0, kGuard) == 0 && bits_apart(got, std::vector<float>(got.size(), kFill), got.size() - kGuard, got.size()) == 0;
-    CHECK_MSG(guards, "%s: a float outside the partials was written", what.c_str());
+    // the guards: no shader may write outside the partials, the engine's nor the lanes'
+    const std::vector<float> fill(want.size(), kFill);
+    const bool lanes_guards = bits_apart(got, fill, 0, kGuard) == 0 && bits_apart(got, fill, got.size() - kGuard, got.size()) == 0;
+    const bool engine_guards = bits_apart(want, fill, 0, kGuard) == 0 && bits_apart(want, fill, want.size() - kGuard, want.size()) == 0;
+    CHECK_MSG(lanes_guards, "%s: a float outside the partials was written (the lanes')", what.c_str());
+    CHECK_MSG(engine_guards, "%s: a float outside the partials was written (the engine's)", what.c_str());
     CHECK_MSG(apart[0] + apart[1] + apart[2] == 0, "%s: %zu of %zu floats differ (values %zu, maxima %zu, sums %zu); the first, at %zu: %.9g for the engine's %.9g", what.c_str(),
               apart[0] + apart[1] + apart[2], want.size() - 2 * kGuard, apart[0], apart[1], apart[2], first - kGuard, got[first], want[first]);
     return want;

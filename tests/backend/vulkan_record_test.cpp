@@ -8,11 +8,25 @@ using namespace vkt;
 static constexpr int kCount = 4099;   // odd, past one workgroup
 static constexpr float kFactor = 3.0f;
 
-/// (a * kFactor + z) * w, with the same single roundings the shaders make
+/// (a * kFactor + z) * w, with the same single roundings the shaders make. The multiply is materialized in a volatile temporary, so the compiler cannot contract it with the
+/// add into one fma: the shaders cannot either (the scale, the add and the mul are three dispatches, each with its own rounding). The oracle does not rely on a global
+/// compiler flag for that.
 static std::vector<float> expected(const std::vector<float>& a, const std::vector<float>& z, const std::vector<float>& w) {
     std::vector<float> r(a.size());
-    for (size_t i = 0; i < a.size(); ++i) { const float t = a[i] * kFactor; const float u = t + z[i]; r[i] = u * w[i]; }
+    for (size_t i = 0; i < a.size(); ++i) {
+        volatile float t = a[i] * kFactor;   // the multiply's own rounding, kept
+        const float u = t + z[i];
+        r[i] = u * w[i];
+    }
     return r;
+}
+
+/// The oracle rounds the multiply before the add: 0.1f * 3 - 0.3f is zero, and the fused form (one rounding) is -7.45e-09.
+static void check_oracle_rounds_separately() {
+    const std::vector<float> got = expected({0.1f}, {-0.3f}, {1.0f});
+    const float fused = std::fma(0.1f, kFactor, -0.3f);
+    CHECK_MSG(got.size() == 1 && got[0] == 0.0f, "the oracle's rounding: 0.1f * 3 + (-0.3f) is %g, not zero (the fused form is %g)", got[0], fused);
+    std::printf("the oracle: 0.1f * 3 + (-0.3f) = %g (the fused form would be %g)\n", got[0], fused);
 }
 
 static bool same(const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * 4) == 0; }
@@ -24,6 +38,7 @@ int main() {
     Queue& q = dev.queue();
     CHECK_MSG(dev.can_record(), "the device does not record");
     if (!dev.can_record()) return finish("vulkan_record_test");
+    check_oracle_rounds_separately();
     std::vector<float> a = random_floats(kCount, -2.0f, 2.0f, 1), z = random_floats(kCount, -2.0f, 2.0f, 2), w = random_floats(kCount, 0.5f, 1.5f, 3);
     bool ok = true;
     Span sa = upload_floats(dev, a, &ok), sz = upload_floats(dev, z, &ok), sw = upload_floats(dev, w, &ok);

@@ -136,7 +136,9 @@ std::vector<uint32_t> VulkanDevice::specialization_of(ShaderId id, uint32_t via_
 Outcome VulkanDevice::shader_fits(ShaderId id, const ShaderBlob& blob) const {
     const std::string who = std::string("dispatch: shader ") + blob.name;
     if (matrix_shader(id) && !coded_experts()) return {false, who + " needs the fp16 expert kernel selected (KernelChoices::expert_kernel)"};
-    if (dense_matrix_shader(id) && kernel_plan_.dense_matrix_i8 == ShaderId::Count) return {false, who + " needs the dense matrix kernel selected (KernelChoices::dense_matrix)"};
+    const KernelPlan& p = kernel_plan_;
+    if (dense_matrix_shader(id) && id != p.dense_matrix_i8 && id != p.dense_matrix_fp8 && id != p.dense_matrix_bf16)
+        return {false, who + " needs the dense matrix kernel selected (KernelChoices::dense_matrix)"};
     if (blob.bindings > storage_buffer_limit())
         return {false, who + " binds " + std::to_string(blob.bindings) + " storage buffers, this device allows " + std::to_string(storage_buffer_limit()) +
                            " to one shader (maxPerStageDescriptorStorageBuffers " + std::to_string(pd_.limits.maxPerStageDescriptorStorageBuffers) + ", maxDescriptorSetStorageBuffers " +

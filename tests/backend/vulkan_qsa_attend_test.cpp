@@ -39,6 +39,7 @@ Span zeros(Device& d, size_t n, float fill = -7.0f) { return upload_floats(d, st
 
 struct Cache {
     std::vector<int32_t> table;                 // logical page -> physical page
+    std::vector<int32_t> owner;                 // physical page -> logical page (the table's inverse)
     std::vector<float> k, v;                    // the values a read must give, [cell][kv head][head_dim], as f16 rounds them (decoded, for int8)
     std::vector<uint8_t> k_raw, v_raw, k_scale_raw, v_scale_raw;   // the pools as bytes: f16 halves, or int8 codes and f16 scales
     bool int8 = false;
@@ -55,6 +56,8 @@ Cache make_cache(bool int8, uint32_t seed) {
     std::mt19937 rng(seed);
     std::shuffle(perm.begin(), perm.end(), rng);
     c.table = perm;
+    c.owner.assign((size_t) kPages, -1);   // the table's inverse: the logical page that holds a physical page
+    for (int p = 0; p < kPages; ++p) c.owner[(size_t) perm[(size_t) p]] = p;
     const size_t rows = (size_t) kPages * kKvHeads * kPage;
     c.k.assign((size_t) kCells * kKvHeads * kHd, 0.0f);
     c.v = c.k;
@@ -121,28 +124,43 @@ DevCache upload_cache(Device& dev, const Cache& c) {
     return d;
 }
 
+// The cell a table off by one would read: the physical page before the one the table names, and the logical cell that holds it. A physical page before the first is not resident: the device reads zeros there.
+int wrong_page_cell(const Cache& c, int cell) {
+    const int phys = c.table[(size_t) (cell / kPage)] - 1;
+    if (phys < 0) return -1;
+    return c.owner[(size_t) phys] * kPage + (cell % kPage);
+}
+
 // the reference: softmax attention over the selected cells, in double, with the cells read through `table` (the right one, or a wrong one)
 enum class Ref { Right, WrongPage };
 std::vector<double> attend_ref(const Cache& c, const std::vector<float>& q, const std::vector<int32_t>& cells, Ref how) {
     std::vector<double> out((size_t) kHeads * kHd, 0.0);
     if (cells.empty()) return out;
+    // the cells the read is of: the logical ones, or the ones a table off by one would read (a physical page read, not a logical cell)
+    std::vector<int> read(cells.size());
+    for (size_t j = 0; j < cells.size(); ++j) read[j] = how == Ref::WrongPage ? wrong_page_cell(c, cells[j]) : cells[j];
     for (int qh = 0; qh < kHeads; ++qh) {
         const int h = qh / kGroup;
         std::vector<double> s(cells.size());
         double m = -1e300;
         for (size_t j = 0; j < cells.size(); ++j) {
-            // WrongPage reads the cell the page table would NOT send us to: the same logical cell in the next physical page's place
-            const int cell = how == Ref::WrongPage ? (cells[j] + kPage) % kCells : cells[j];
+            const int cell = read[j];   // -1: the page is not resident, the read is of zeros
             double dot = 0;
-            for (int d = 0; d < kHd; ++d) dot += (double) q[(size_t) qh * kHd + d] * c.k[((size_t) cell * kKvHeads + h) * kHd + d];
+            for (int d = 0; d < kHd; ++d) {
+                const double kv = cell < 0 ? 0.0 : (double) c.k[((size_t) cell * kKvHeads + h) * kHd + d];
+                dot += (double) q[(size_t) qh * kHd + d] * kv;
+            }
             s[j] = dot * (double) kScale;
             m = std::max(m, s[j]);
         }
         double l = 0;
         for (double& x : s) { x = std::exp(x - m); l += x; }
         for (size_t j = 0; j < cells.size(); ++j) {
-            const int cell = how == Ref::WrongPage ? (cells[j] + kPage) % kCells : cells[j];
-            for (int d = 0; d < kHd; ++d) out[(size_t) qh * kHd + d] += s[j] / l * (double) c.v[((size_t) cell * kKvHeads + h) * kHd + d];
+            const int cell = read[j];
+            for (int d = 0; d < kHd; ++d) {
+                const double vv = cell < 0 ? 0.0 : (double) c.v[((size_t) cell * kKvHeads + h) * kHd + d];
+                out[(size_t) qh * kHd + d] += s[j] / l * vv;
+            }
         }
     }
     return out;

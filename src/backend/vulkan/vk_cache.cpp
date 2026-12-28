@@ -69,11 +69,16 @@ void VulkanDevice::load_pipeline_cache(const std::string& cache_dir) {
         cache_path_ = dir + "/" + pipeline_cache_file_name(pd_.desc.vendor_id, pd_.device_id, pd_.driver_version, pd_.cache_uuid);
         std::error_code ec;
         if (fs::exists(cache_path_, ec)) {
+            const uint64_t size = fs::file_size(cache_path_, ec);   // looked at before a byte is read: a file of any size may lie there
+            const bool too_large = !ec && size > kMaxCacheBytes;
+            std::vector<uint8_t> all(ec || too_large ? 0 : (size_t) size);
             std::ifstream in(cache_path_, std::ios::binary);
-            std::vector<uint8_t> all((std::istreambuf_iterator<char>(in)), {});
+            if (!all.empty()) in.read(reinterpret_cast<char*>(all.data()), (std::streamsize) all.size());
+            all.resize((size_t) std::max<std::streamsize>(in.gcount(), 0));
             FileHeader h{};
-            if (all.empty()) cache_ignored_ = "the file is empty";
-            else if (all.size() < sizeof h || all.size() > kMaxCacheBytes) cache_ignored_ = "the file is truncated or not a cache of ours";
+            if (too_large) cache_ignored_ = "the file is larger than a cache of ours can be";
+            else if (all.empty()) cache_ignored_ = "the file is empty";
+            else if (all.size() < sizeof h) cache_ignored_ = "the file is truncated or not a cache of ours";
             else {
                 std::memcpy(&h, all.data(), sizeof h);
                 if (std::memcmp(h.magic, kMagic, sizeof kMagic) != 0) cache_ignored_ = "the file does not begin with the cache's magic";

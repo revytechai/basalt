@@ -34,6 +34,13 @@ float bits_to_float(uint32_t u) {
 /// The f32 of a BF16 value: the high half of an f32.
 float bf16_value(uint16_t h) { return bits_to_float((uint32_t) h << 16u); }
 
+/// The BF16 of an f32 value: its high half (the pack's form: the FP8 row's scale is a bf16, as the shaders read it).
+uint16_t bf16_of(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    return (uint16_t) (u >> 16);
+}
+
 /// A random BF16 value: a random sign, a random exponent over eight powers of ten (1 to 2^23), and seven bits of mantissa.
 uint16_t random_bf16(std::mt19937& rng) {
     static const uint32_t kExponents[8] = {127, 130, 133, 137, 140, 143, 146, 150};   // eight powers of ten
@@ -88,11 +95,18 @@ Plane make_plane(Device& dev, MatvecKind kind, int rows, int K, uint32_t seed) {
         for (uint8_t& c : p.plane) c = (uint8_t) rng();
         p.scale_bytes.resize((size_t) rows * 2);
         for (int r = 0; r < rows; ++r) {
-            const uint16_t h = to_half(0.002f + 0.0001f * (float) (r % 37));
+            const uint16_t h = bf16_of(0.002f + 0.0001f * (float) (r % 37));   // the scale as a bf16: the high half of its f32 bits
             std::memcpy(&p.scale_bytes[2 * (size_t) r], &h, 2);
-            p.row_scales[r] = from_half(h);
+            p.row_scales[r] = bf16_value(h);   // the oracle's scale: what the device reads
         }
         p.scales = upload_raw(dev, p.scale_bytes, Dtype::BF16, (uint64_t) rows);
+        // the scales the device reads: the uploaded bytes as a bf16 must be the scale the plane means (the truncation of an f32 keeps seven bits of the mantissa: 2^-7)
+        for (int r = 0; r < rows; ++r) {
+            uint16_t h;
+            std::memcpy(&h, &p.scale_bytes[2 * (size_t) r], 2);
+            const float want = 0.002f + 0.0001f * (float) (r % 37), got = bf16_value(h);
+            CHECK_MSG(std::fabs(got - want) <= want * (1.0f / 128.0f), "the fp8 row scale %d: the uploaded bytes decode to %.9g, not %.9g", r, (double) got, (double) want);
+        }
         p.w = upload_raw(dev, p.plane, Dtype::U8, p.plane.size());
         for (size_t i = 0; i < p.weights.size(); ++i) p.weights[i] = e4m3_value(p.plane[i]);
     } else {
@@ -155,6 +169,18 @@ std::vector<double> oracle(const Plane& p, const std::vector<float>& x, int toke
     return y;
 }
 
+/// The size of a sum's terms: the magnitudes added, times the row's scale. A sum in f32 is off by a few roundings of THIS, however small the result is when the terms cancel.
+std::vector<double> terms_size(const Plane& p, const std::vector<float>& x, int tokens) {
+    std::vector<double> y((size_t) p.rows * tokens);
+    for (int t = 0; t < tokens; ++t)
+        for (int r = 0; r < p.rows; ++r) {
+            double s = 0.0;
+            for (int k = 0; k < p.K; ++k) s += std::fabs((double) p.weights[(size_t) r * p.K + k] * (double) x[(size_t) t * p.K + k]);
+            y[(size_t) t * p.rows + r] = std::fabs((double) p.row_scales[r]) * s;
+        }
+    return y;
+}
+
 /// The options that run the form, and the least rows it runs for: one row here, so that every window of the tests takes it.
 KernelChoices matrix_choices(bool on, int min_rows = 1) {
     KernelChoices c;
@@ -208,12 +234,15 @@ struct Case {
     bool inside = true;
 };
 
-Case compare_case(const Plane& p, const std::vector<double>& ref, const std::vector<float>& plain, const std::vector<float>& matrix, int tokens) {
+/// With `terms` (terms_size) a row's bound is also at least eight roundings of its terms' size: for a form whose sum is not exact in f32 and whose order is the hardware's.
+Case compare_case(const Plane& p, const std::vector<double>& ref, const std::vector<float>& plain, const std::vector<float>& matrix, int tokens, const std::vector<double>* terms = nullptr) {
     Case c;
     for (int r = 0; r < p.rows; ++r) {
         const Errors a = row_errors(matrix, ref, p.rows, tokens, r);
         const Errors b = row_errors(plain, ref, p.rows, tokens, r);
-        const double bound = bound_of(b, a);
+        double bound = bound_of(b, a);
+        if (terms != nullptr)
+            for (int t = 0; t < tokens; ++t) bound = std::max(bound, 8.0 * 0x1p-24 * (*terms)[(size_t) t * p.rows + r]);
         c.rms_matrix = std::max(c.rms_matrix, a.rms);
         c.rms_plain = std::max(c.rms_plain, b.rms);
         c.max_matrix = std::max(c.max_matrix, a.largest);
@@ -241,7 +270,15 @@ void values_case(VulkanDevice& dev, const Plane& p, int tokens) {
     CHECK_MSG(tail, "%s rows=%d K=%d T=%d: something wrote after the last result", kind_name(p.kind), p.rows, p.K, tokens);
     size_t apart = 0;
     for (size_t i = 0; i < matrix.size(); ++i) apart += matrix[i] != plain[i];
-    const Case c = compare_case(p, ref, plain, matrix, tokens);
+    // the int8 form's sums are exact in f32; the FP8 form's are not, and its values span many binades, so a row may cancel to a thousandth of its terms
+    const bool rounded = p.kind == MatvecKind::Fp8;
+    const std::vector<double> terms = rounded ? terms_size(p, x, tokens) : std::vector<double>();
+    const Case c = compare_case(p, ref, plain, matrix, tokens, rounded ? &terms : nullptr);
+    if (rounded && !matrix.empty()) {   // the bound is still a sharp one: an error of one average term in one result is over it
+        std::vector<float> planted = matrix;
+        planted[0] += (float) (terms[0] / p.K);
+        CHECK_MSG(!compare_case(p, ref, plain, planted, tokens, &terms).inside, "%s rows=%d K=%d T=%d: an error of one term is not seen", kind_name(p.kind), p.rows, p.K, tokens);
+    }
     CHECK_MSG(c.inside, "%s rows=%d K=%d T=%d: the worst row's rms %.6g is over the bound %.6g (the plain form's %.6g)", kind_name(p.kind), p.rows, p.K, tokens, c.rms_matrix, c.bound,
               c.rms_plain);
     std::printf("VALUES %s rows=%d K=%d T=%d: rms matrix %.9g plain %.9g (ratio %.4f), largest error matrix %.9g plain %.9g, bound %.9g, %zu of %zu bits apart\n", kind_name(p.kind), p.rows, p.K, tokens,

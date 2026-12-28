@@ -168,6 +168,7 @@ Outcome check_stq_args(VulkanDevice& dev, const StqExpertsArgs& a, StqShape& s) 
     const int H = a.n_embd, F = a.n_ff;
     if (H <= 0 || F <= 0 || H % kStqBlock != 0 || F % kStqBlock != 0)
         return {false, "stq_experts: n_embd and n_ff must be positive multiples of " + std::to_string(kStqBlock) + " (the Hadamard block)"};
+    if (!(a.limit >= 0.0f)) return {false, "stq_experts: limit must be zero (none) or positive"};   // before the first stage runs
     const ExpertBanks& eb = a.banks;
     if (eb.addresses) return {false, "stq_experts: the experts are read by bank, not by address"};
     if (eb.banks.empty() || eb.n_experts <= 0) return {false, "stq_experts: no banks"};

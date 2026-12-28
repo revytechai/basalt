@@ -43,7 +43,9 @@ inline const char* dtype_name(Dtype t) {
 /// Bytes of `elements` of a dtype (Q8_0: whole blocks).
 inline uint64_t bytes_of(Dtype t, uint64_t elements) {
     switch (t) {
-    case Dtype::F16: return elements * kBytesPerF16;
+    case Dtype::U8: return elements;
+    case Dtype::F16:
+    case Dtype::BF16: return elements * kBytesPerF16;
     case Dtype::Q8_0: return elements / kQ8BlockElems * kQ8BlockBytes;
     default: return elements * kBytesPerF32;
     }
@@ -52,6 +54,20 @@ inline uint64_t bytes_of(Dtype t, uint64_t elements) {
 inline VulkanDevice& vk(Device& d) { return static_cast<VulkanDevice&>(d); }
 inline VulkanQueue& vq(Queue& q) { return static_cast<VulkanQueue&>(q); }
 inline uint32_t ceil_div(uint64_t a, uint64_t b) { return (uint32_t) ((a + b - 1) / b); }
+
+/// `need` elements from the span's offset on do not end inside the buffer. An element takes a byte or more, so neither number may be above the bytes; the sums made of them afterwards cannot wrap.
+inline bool past_buffer(const Span& s, uint64_t need) {
+    return s.offset > s.buf.bytes || need > s.buf.bytes || bytes_of(s.dtype, s.offset + need) > s.buf.bytes;
+}
+
+/// The span holds `need` elements, they lie inside its buffer, and the buffer is a live one of this device: its binding.
+inline Outcome bind_inside(VulkanDevice& dev, const char* op, const char* arg, const Span& s, uint64_t need, Binding& out) {
+    const std::string who = std::string(op) + ": " + arg;
+    if (s.count < need) return {false, who + " holds " + std::to_string(s.count) + (s.dtype == Dtype::U8 ? " bytes, needs " : " elements, needs ") + std::to_string(need)};
+    if (past_buffer(s, need)) return {false, who + " reaches past its buffer"};
+    const Outcome o = dev.binding_of(s.buf, out);
+    return o.ok ? o : Outcome{false, who + ": " + o.why};
+}
 
 /// A span must be of an allowed dtype, inside its buffer, and a live buffer of this device that one binding can hold (a tensor
 /// above maxStorageBufferRange is only taken by the ops that bind it in windows); the reason names the op and the argument.
@@ -65,10 +81,7 @@ inline Outcome check_span(VulkanDevice& dev, const char* op, const char* arg, co
     }
     if (s.dtype == Dtype::Q8_0 && (s.offset % kQ8BlockElems != 0 || need_count % kQ8BlockElems != 0))
         return {false, std::string(op) + ": " + arg + " is Q8_0: its offset and length must be multiples of 32"};
-    if (s.count < need_count) return {false, std::string(op) + ": " + arg + " holds " + std::to_string(s.count) + " elements, needs " + std::to_string(need_count)};
-    if (bytes_of(s.dtype, s.offset + need_count) > s.buf.bytes) return {false, std::string(op) + ": " + arg + " reaches past its buffer"};
-    Outcome o = dev.binding_of(s.buf, out);
-    if (!o.ok) return {false, std::string(op) + ": " + arg + ": " + o.why};
+    if (Outcome o = bind_inside(dev, op, arg, s, need_count, out); !o.ok) return o;
     if (!windowed) {
         if (s.offset + need_count > UINT32_MAX) return {false, std::string(op) + ": " + arg + " is past the 32-bit element index of the shaders"};
         if (bytes_of(s.dtype, s.offset + need_count) > dev.limits().maxStorageBufferRange)
@@ -82,10 +95,7 @@ inline Outcome check_span(VulkanDevice& dev, const char* op, const char* arg, co
 inline Outcome check_bytes(VulkanDevice& dev, const char* op, const char* arg, const Span& s, uint64_t need, Binding& out) {
     if (s.dtype != Dtype::U8) return {false, std::string(op) + ": " + arg + " is " + dtype_name(s.dtype) + ", not u8"};
     if (s.offset % kWordBytes != 0) return {false, std::string(op) + ": " + arg + " must start on a multiple of 4 bytes"};
-    if (s.count < need) return {false, std::string(op) + ": " + arg + " holds " + std::to_string(s.count) + " bytes, needs " + std::to_string(need)};
-    if (s.offset + need > s.buf.bytes) return {false, std::string(op) + ": " + arg + " reaches past its buffer"};
-    Outcome o = dev.binding_of(s.buf, out);
-    if (!o.ok) return {false, std::string(op) + ": " + arg + ": " + o.why};
+    if (Outcome o = bind_inside(dev, op, arg, s, need, out); !o.ok) return o;
     if (s.offset + need > dev.limits().maxStorageBufferRange || s.offset + need > UINT32_MAX)
         return {false, std::string(op) + ": " + arg + " is above one binding's range (" + std::to_string(dev.limits().maxStorageBufferRange) +
                            " bytes): hand the op a bank of fewer blobs"};
@@ -112,11 +122,8 @@ inline Outcome check_banks(const char* op, const KvBanks& kb, uint64_t page_vals
 /// A BF16 span (16-bit halves the shaders read out of 32-bit words, an element offset of any parity): inside its buffer, one binding.
 inline Outcome check_bf16(VulkanDevice& dev, const char* op, const char* arg, const Span& s, uint64_t need, Binding& out) {
     if (s.dtype != Dtype::BF16) return {false, std::string(op) + ": " + arg + " is " + dtype_name(s.dtype) + ", not bf16"};
-    if (s.count < need) return {false, std::string(op) + ": " + arg + " holds " + std::to_string(s.count) + " elements, needs " + std::to_string(need)};
+    if (Outcome o = bind_inside(dev, op, arg, s, need, out); !o.ok) return o;
     const uint64_t end_bytes = (s.offset + need) * 2;
-    if (end_bytes > s.buf.bytes) return {false, std::string(op) + ": " + arg + " reaches past its buffer"};
-    Outcome o = dev.binding_of(s.buf, out);
-    if (!o.ok) return {false, std::string(op) + ": " + arg + ": " + o.why};
     if (end_bytes > dev.limits().maxStorageBufferRange || s.offset + need > UINT32_MAX)
         return {false, std::string(op) + ": " + arg + " is above one binding's range (" + std::to_string(dev.limits().maxStorageBufferRange) + " bytes)"};
     return {};

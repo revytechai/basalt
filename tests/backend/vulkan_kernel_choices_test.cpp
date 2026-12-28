@@ -61,6 +61,7 @@ struct Experts {
 };
 
 /// Runs gate/up then down for `ids` (pair = row * k + j, `rows` activation rows) with the selection active; returns both outputs.
+/// The down op runs a second time over an h changed after the gate/up: the two results must differ, for the down op reads what the gate/up wrote.
 bool run_experts(VulkanDevice& dev, Experts& ex, const std::vector<int32_t>& ids, int rows, int k, std::vector<float>& h_out, std::vector<float>& y_out, std::string& why) {
     const int P = (int) ids.size();
     const OpTable& t = dev.ops();
@@ -83,15 +84,28 @@ bool run_experts(VulkanDevice& dev, Experts& ex, const std::vector<int32_t>& ids
     Span sorted = plan;
     sorted.count = (uint64_t) P;
     Span x = upload_floats(dev, random_floats((size_t) rows * Experts::kN, -1.0f, 1.0f, 51));
-    Span hq = upload_floats(dev, random_floats((size_t) P * Experts::kFf, -1.0f, 1.0f, 52));
     Span h = upload_floats(dev, std::vector<float>((size_t) P * Experts::kFf, -7.0f)), y = upload_floats(dev, std::vector<float>((size_t) P * Experts::kN, -7.0f));
     o = t.moe_gate_up_banked(dev, dev.queue(), MoeGateUpBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = sorted, .x = x, .h = h, .pairs = P, .k = 1, .n_embd = Experts::kN, .n_ff = Experts::kFf, .swiglu_limit = 7.0f});
-    if (o.ok) o = t.moe_down_banked(dev, dev.queue(), MoeDownBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = sorted, .h = hq, .y = y, .pairs = P, .n_embd = Experts::kN, .n_ff = Experts::kFf});
+    if (o.ok) o = t.moe_down_banked(dev, dev.queue(), MoeDownBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = sorted, .h = h, .y = y, .pairs = P, .n_embd = Experts::kN, .n_ff = Experts::kFf});
     if (!o.ok) { why = o.why; return false; }
     (void) dev.sync();
     h_out = download_floats(dev, h);
     y_out = download_floats(dev, y);
-    for (Span* s : {&ids_dev, &plan, &x, &hq, &h, &y}) dev.free(s->buf);
+    {
+        // the control: the down op reads the gate/up's output. The h is changed after the gate/up, and the down op must give another y.
+        std::vector<float> other((size_t) P * Experts::kFf);
+        for (size_t i = 0; i < other.size(); ++i) other[i] = 1.5f + 0.25f * (float) (i % 5);
+        CHECK(dev.upload(h.buf, 0, other.data(), other.size() * sizeof(float), dev.queue()).ok);
+        Span y2 = upload_floats(dev, std::vector<float>((size_t) P * Experts::kN, -7.0f));
+        const Outcome o2 = t.moe_down_banked(dev, dev.queue(), MoeDownBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = sorted, .h = h, .y = y2, .pairs = P, .n_embd = Experts::kN, .n_ff = Experts::kFf});
+        CHECK_MSG(o2.ok, "the control's down: %s", o2.why.c_str());
+        std::vector<float> got2;
+        if (o2.ok) got2 = download_floats(dev, y2);
+        CHECK_MSG(got2.size() == y_out.size() && (got2.empty() || std::memcmp(got2.data(), y_out.data(), got2.size() * 4) != 0),
+                  "the down op does not read the gate/up's output: the same y came from another h");
+        dev.free(y2.buf);
+    }
+    for (Span* s : {&ids_dev, &plan, &x, &h, &y}) dev.free(s->buf);
     return true;
 }
 
@@ -131,7 +145,7 @@ static void case_experts(VulkanDevice& dev, Experts& ex, const std::vector<Kerne
         for (const ExpertRouting& r : routings) {
             std::vector<float> h, y;
             std::string why;
-            const bool ok = run_experts(dev, ex, r.ids, r.rows, r.k, h, y, why);
+            const bool ok = run_experts(dev, ex, r.ids, r.rows, r.k, h, y, why);   // the control runs with it: the down op follows the gate/up
             CHECK_MSG(ok, "plain experts (%s): %s", r.what, why.c_str());
             CHECK_MSG(ok && !any_nan(h) && !any_nan(y), "plain experts (%s): NaN in the output", r.what);
             base_h.push_back(h);
@@ -192,6 +206,24 @@ static void case_bf16(VulkanDevice& dev, const std::vector<KernelSelection>& sel
     }
 }
 
+/// The lanes kernel needs workgroups of 512 invocations: below that the fallback runs, and the explanation names it.
+static void case_attention_fallback(VulkanDevice& dev) {
+    KernelChoices kc;
+    kc.attend_lanes = true;
+    std::string said;
+    CHECK(dev.select_kernels(kc, &said).ok);
+    const bool lanes = dev.kernel_plan().attend_lanes;
+    CHECK_MSG(lanes != has(said, "the plain attention runs"), "the lane form is %s the plan and the explanation says: %s", lanes ? "in" : "not in", said.c_str());
+    dev.limit_workgroup_invocations(256);
+    std::string said_min;
+    CHECK(dev.select_kernels(kc, &said_min).ok);
+    CHECK_MSG(!dev.kernel_plan().attend_lanes, "the lane form is in the plan on a device with 256 invocations a workgroup");
+    CHECK_MSG(has(said_min, "the plain attention runs"), "the fallback is not named: %s", said_min.c_str());
+    std::printf("attention lanes below 512 invocations: %s\n", said_min.c_str());
+    dev.limit_workgroup_invocations(0);
+    CHECK(dev.select_kernels(kc, &said).ok);
+}
+
 /// Decode attention: the plain partials and the lane-a-(cell, query head) form, merged: the same output bits.
 static void case_attention(VulkanDevice& dev, const OpTable& t) {
     if (t.qsa_attend_splitk != nullptr && t.qsa_merge != nullptr) {
@@ -220,7 +252,12 @@ static void case_attention(VulkanDevice& dev, const OpTable& t) {
         kc.attend_lanes = pass == 1;
         std::string said;
         CHECK(dev.select_kernels(kc, &said).ok);
-        if (pass == 1) std::printf("attention lanes: %s\n", said.c_str());
+        const bool lanes = dev.kernel_plan().attend_lanes;
+        if (pass == 1) {
+            // the lane form is the plan's, or the explanation names the fallback: the selector never keeps the plain shader in silence
+            CHECK_MSG(lanes != has(said, "the plain attention runs"), "the lane form is %s the plan and the explanation says: %s", lanes ? "in" : "not in", said.c_str());
+            std::printf("attention lanes: %s (the plan's lane form: %s)\n", said.c_str(), lanes ? "yes" : "no, the fallback is named");
+        }
         for (const int count : {1, 70, 299}) {
             std::vector<int32_t> sel((size_t) (1 + kCap), 0);
             sel[0] = count;
@@ -234,11 +271,18 @@ static void case_attention(VulkanDevice& dev, const OpTable& t) {
             std::vector<float> got;
             if (o.ok) { (void) dev.sync(); got = download_floats(dev, out); }
             CHECK_MSG(!any_nan(got), "attention (%d cells, lanes %d): NaN in the output", count, pass);
+            if (pass == 1 && lanes) {
+                // the lane form is in the plan, so it ran: the device's report of what ran names it
+                const std::string ran = dev.kernels_ran();
+                CHECK_MSG(ran.find("qsa_attend_lanes_f16") != std::string::npos, "the lane form is in the plan but did not run: %s", ran.c_str());
+            }
             if (pass == 0) plain_attend.push_back(got);
             else CHECK_MSG(same_bits(got, plain_attend[count == 1 ? 0 : count == 70 ? 1 : 2]), "attention (%d cells): the lanes form is not the plain kernel's bits", count);
             for (Span* s : {&ss, &part, &out}) dev.free(s->buf);
         }
     }
+    // the lanes kernel needs workgroups of 512 invocations: below that the fallback runs, and the explanation names it
+    case_attention_fallback(dev);
     for (Span* s : {&k, &v, &tab, &q}) dev.free(s->buf);
     }
 }

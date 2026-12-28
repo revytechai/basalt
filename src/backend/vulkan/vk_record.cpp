@@ -21,14 +21,19 @@ VulkanRecording::~VulkanRecording() {
 
 void VulkanDevice::retire_recording(VulkanRecording& r) {
     if (device_ == VK_NULL_HANDLE) return;
+    bool done = true;
     if (r.in_flight) {   // bounded: what is queued must finish before its command buffer and sets go
         std::vector<VulkanQueue*> all = {&queue_};
         all.insert(all.end(), queues_.begin(), queues_.end());
         for (VulkanQueue* q : all)
-            if (q->fences_used != 0) api_.WaitForFences(device_, q->fences_used, q->fences.data(), VK_TRUE, sync_timeout_ns_);
+            if (q->fences_used != 0 && api_.WaitForFences(device_, q->fences_used, q->fences.data(), VK_TRUE, sync_timeout_ns_) == VK_TIMEOUT) done = false;
     }
-    if (r.sets != VK_NULL_HANDLE) api_.DestroyDescriptorPool(device_, r.sets, nullptr);
-    if (r.pool != VK_NULL_HANDLE) api_.DestroyCommandPool(device_, r.pool, nullptr);
+    if (!done) {
+        kept_.push_back({.pool = r.pool, .sets = r.sets});   // the replay may still run: kept until a drain succeeds (its scratch is held back by free)
+    } else {
+        if (r.sets != VK_NULL_HANDLE) api_.DestroyDescriptorPool(device_, r.sets, nullptr);
+        if (r.pool != VK_NULL_HANDLE) api_.DestroyCommandPool(device_, r.pool, nullptr);
+    }
     for (Buffer& b : r.scratch) free(b);
     recordings_.erase(std::remove(recordings_.begin(), recordings_.end(), &r), recordings_.end());
     if (active_recording_ == &r) active_recording_ = nullptr;

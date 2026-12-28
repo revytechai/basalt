@@ -47,5 +47,20 @@ int main() {
             for (Span* x : {&sa, &sb, &sc}) dev.free(x->buf);
         }
     }
+    // The oracle multiplies what the device reads: the half operand is rounded before the product. A = 1 + 2^-12 is 1 in half, so the device gives 1, and the reference (the rounded values) gives 1 too.
+    {
+        std::vector<float> a = {1.0f + 0x1p-12f}, b = {1.0f};
+        bool ok = true, ok2 = true, ok3 = true;
+        Span sa = upload_halves(dev, a, &ok), sb = upload_halves(dev, b, &ok2), sc = upload_floats(dev, std::vector<float>(1, 0.0f), &ok3);
+        CHECK(ok && ok2 && ok3);
+        const Outcome o = dev.ops().matmul(dev, dev.queue(), MatmulArgs{.a = sa, .b = sb, .c = sc, .M = 1, .N = 1, .K = 1, .acc = Dtype::F32});
+        CHECK_MSG(o.ok, "the one-element case: %s", o.why.c_str());
+        if (o.ok) {
+            const std::vector<float> got = download_floats(dev, sc);
+            CHECK_MSG(got[0] == 1.0f, "the one-element case: the device gave %.9g, not 1 (the half operand is rounded before the product)", (double) got[0]);
+            std::printf("the one-element case (A = 1 + 2^-12, B = 1): the device gives %.9g, the half-rounded A is %.9g\n", (double) got[0], (double) a[0]);
+        }
+        for (Span* x : {&sa, &sb, &sc}) dev.free(x->buf);
+    }
     return finish("vulkan_matmul_mixed_test");
 }

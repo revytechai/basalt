@@ -57,12 +57,23 @@ static void the_samples_of_the_run(const VulkanDevice::ProfReport& rep, uint64_t
     CHECK(rep.dispatches == 6);                       // 3 + 2 + 1 (a dispatch each: scale, add, silu are one op one dispatch)
     CHECK(rep.copies == 1);                           // copy_async (the download's staging copy goes through the lower-level path, not copy_async)
     CHECK(count["copy"] == 2);                        // the copy_async, and the download's staging copy: both are timed
+    // the label of every dispatch is the shader's own: the counts are the sequence's (3 scale, 2 add, 1 silu), not only their number (a profiler that called every dispatch "scale" passes a count alone)
+    const auto n_of = [&count](const char* label) {
+        const auto it = count.find(label);
+        return it == count.end() ? 0 : it->second;
+    };
+    CHECK_MSG(n_of("scale") == 3, "the run made %d scale dispatch(es), not 3", n_of("scale"));
+    CHECK_MSG(n_of("add") == 2, "the run made %d add dispatch(es), not 2", n_of("add"));
+    CHECK_MSG(n_of("silu") == 1, "the run made %d silu dispatch(es), not 1", n_of("silu"));
+    for (const auto& [label, n] : count) {
+        CHECK_MSG(label == "scale" || label == "add" || label == "silu" || label == "copy", "an unexpected label: %s", label.c_str());
+        CHECK(!label.empty() && n > 0);
+    }
     int named = 0;
     for (const auto& [label, n] : count)
         if (label != "copy") named += n;
     CHECK(named == 6);                                // each dispatch has a label that is its shader's, no label is empty
-    for (const auto& [label, n] : count) CHECK(!label.empty() && n > 0);
-    CHECK(rep.samples.size() == (size_t) named + (size_t) count["copy"]);
+    CHECK_MSG(rep.samples.size() == 8, "the run made %zu samples, not 8 (the six dispatches and the two copies)", rep.samples.size());
     CHECK(rep.submits == submits_made);               // each command is one queue submission
     CHECK(rep.readbacks == 1 && rep.fence_waits >= 1);   // the download drained the queue
     CHECK(rep.dropped == 0);

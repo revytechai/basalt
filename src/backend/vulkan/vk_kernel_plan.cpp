@@ -178,10 +178,11 @@ std::string VulkanDevice::describe_plan() const {
 std::vector<ShaderId> VulkanDevice::selected_variant_shaders() const {
     const KernelPlan& p = kernel_plan_;
     std::vector<ShaderId> out;
-    for (const ShaderId id : {p.gate_up, p.down, p.bf16, p.dense_tok_i8, p.dense_tok_fp8, p.dense_tok_bf16, p.dense_tok_head})
+    for (const ShaderId id : {p.gate_up, p.down, p.gate_up_one, p.down_one, p.bf16, p.dense_tok_i8, p.dense_tok_fp8, p.dense_tok_bf16, p.dense_tok_head, p.dense_matrix_i8, p.dense_matrix_fp8,
+                              p.dense_matrix_bf16})
         if (id != ShaderId::Count) out.push_back(id);
     if (coded_experts()) out.push_back(ShaderId::MoeCode);
-    if (p.dense_matrix_i8 != ShaderId::Count) out.push_back(ShaderId::DenseCode);
+    if (dense_matrix_on(p)) out.push_back(ShaderId::DenseCode);
     if (p.attend_lanes) out.insert(out.end(), {ShaderId::QsaAttendLanesF16, ShaderId::QsaAttendLanesQ8});
     return out;
 }

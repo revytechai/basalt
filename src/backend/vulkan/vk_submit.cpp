@@ -60,7 +60,7 @@ Outcome VulkanDevice::fail(const char* call, VkResult r) {
 
 bool VulkanDevice::anything_pending() const {
     if (!retired_queues_.empty()) return true;
-    if (queue_.fences_used != 0) return true;
+    if (queue_.fences_used != 0 || queue_.batch_open()) return true;   // a gathered batch is work too: it is submitted later
     for (const VulkanQueue* q : queues_)
         if (q->fences_used != 0) return true;
     return false;

@@ -3,6 +3,9 @@
 #   cmake -DMANIFEST=<name|source|options lines> -DSHADERS=<dir> -DGLSLC=<glslc> [-DGLSLANG=<glslangValidator>] -DWORK=<dir>
 #         -P vulkan_shader_compile_test.cmake
 #
+# WORK is the caller's directory: it is never removed. The script works in a directory of its own below it (tests/cmake/own_work_dir.cmake), and only that directory is removed and made, so
+# a path wrong by one character does not take a project with it. What is in WORK beside the script's own directory stays where it is.
+#
 # glslc is what the build uses. glslangValidator is another front end: a GB10 host found `const float k = uintBitsToFloat(...)` at global
 # scope refused by shaderc 2023.8 and by glslang 16.0 ("global const initializers must be constant") while the glslc of the other host
 # folded it. Every line of the manifest (the options of cmake/vulkan_backend.cmake) is compiled with both, and stq_prep's SPIR-V must
@@ -13,8 +16,8 @@ foreach(_var MANIFEST SHADERS GLSLC WORK)
     message(FATAL_ERROR "vulkan_shader_compile_test: -D${_var}= is required")
   endif()
 endforeach()
-file(REMOVE_RECURSE "${WORK}")
-file(MAKE_DIRECTORY "${WORK}")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/own_work_dir.cmake")
+own_work_dir("${WORK}" "vulkan_shader_compile_test" _work)
 file(STRINGS "${MANIFEST}" _lines)
 set(_tools glslc)
 if(GLSLANG AND EXISTS "${GLSLANG}")
@@ -49,7 +52,7 @@ foreach(_line IN LISTS _lines)
     endif()
   endforeach()
   foreach(_tool IN LISTS _tools)
-    set(_spv "${WORK}/${_name}.${_tool}.spv")
+    set(_spv "${_work}/${_name}.${_tool}.spv")
     if(_tool STREQUAL "glslc")
       execute_process(COMMAND "${GLSLC}" -fshader-stage=compute --target-env=${_env} ${_level} -I "${SHADERS}" ${_defs}
                       -o "${_spv}" "${SHADERS}/${_source}" RESULT_VARIABLE _rc ERROR_VARIABLE _err OUTPUT_VARIABLE _out)
@@ -62,7 +65,7 @@ foreach(_line IN LISTS _lines)
       string(SUBSTRING "${_text}" 0 ${_nl} _first)
       string(SUBSTRING "${_text}" ${_nl} -1 _rest)
       set(_text "${_first}#extension GL_GOOGLE_include_directive : enable\n${_rest}")
-      set(_copy "${WORK}/${_name}.comp")
+      set(_copy "${_work}/${_name}.comp")
       file(WRITE "${_copy}" "${_text}")
       execute_process(COMMAND "${GLSLANG}" -V -S comp --target-env ${_env} -I${SHADERS} ${_defs}
                       -o "${_spv}" "${_copy}" RESULT_VARIABLE _rc ERROR_VARIABLE _err OUTPUT_VARIABLE _out)

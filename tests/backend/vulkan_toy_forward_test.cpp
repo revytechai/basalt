@@ -415,6 +415,30 @@ static std::vector<double> ref_matvec(const Q8Rows& w, const std::vector<double>
         for (int k = 0; k < w.K; ++k) y[r] += (double) w.dequant[(size_t) r * w.K + k] * x[k];
     return y;
 }
+/// The activation of the integer-dot path, quantised the way quantize_act.comp does: per 32 values d = amax / 127 in f32, q = round-half-even(x / d). The values the device's dot
+/// multiplies are d * q, so a value the block's scale rounds away is multiplied by zero. The plain path multiplies the activation as it is.
+static std::vector<double> ref_quantize_activation(const std::vector<double>& x) {
+    std::vector<double> out(x.size());
+    for (size_t b = 0; b * kQ8Block < x.size(); ++b) {
+        float amax = 0;
+        for (int j = 0; j < kQ8Block; ++j) amax = std::fmax(amax, std::fabs((float) x[b * kQ8Block + j]));
+        const float d = amax / 127.0f;
+        const float id = d != 0.0f ? 1.0f / d : 0.0f;
+        for (int j = 0; j < kQ8Block; ++j) {
+            const int q = (int) std::nearbyint((float) x[b * kQ8Block + j] * id);
+            out[b * kQ8Block + j] = (double) (d * (float) q);
+        }
+    }
+    return out;
+}
+/// The integer-dot path's matvec: the activation is quantised first (as the device does), then the dequantised weights multiply it.
+static std::vector<double> ref_matvec_dot(const Q8Rows& w, const std::vector<double>& x) {
+    const std::vector<double> xq = ref_quantize_activation(x);
+    std::vector<double> y(w.rows, 0.0);
+    for (int r = 0; r < w.rows; ++r)
+        for (int k = 0; k < w.K; ++k) y[r] += (double) w.dequant[(size_t) r * w.K + k] * xq[k];
+    return y;
+}
 static void ref_rope(std::vector<double>& v, int heads, const std::vector<float>& table, int position) {
     const int half = kRot / 2;
     const float* tr = &table[(size_t) position * kRot];
@@ -427,13 +451,14 @@ static void ref_rope(std::vector<double>& v, int heads, const std::vector<float>
         }
 }
 
-static std::vector<double> ref_step(Model& m, int token, int position) {
+static std::vector<double> ref_step(Model& m, int token, int position, bool dot) {
     std::vector<double> x(kEmbd);
     for (int i = 0; i < kEmbd; ++i) x[i] = m.embed.dequant[(size_t) token * kEmbd + i];
+    const auto matvec = [&](const Q8Rows& w, const std::vector<double>& v) { return dot ? ref_matvec_dot(w, v) : ref_matvec(w, v); };
     for (Layer& l : m.layer) {
         std::vector<double> xn = x;
         ref_norm(xn, l.attn_norm);
-        std::vector<double> qv = ref_matvec(l.wq, xn), kv = ref_matvec(l.wk, xn), vv = ref_matvec(l.wv, xn);
+        std::vector<double> qv = matvec(l.wq, xn), kv = matvec(l.wk, xn), vv = matvec(l.wv, xn);
         ref_rope(qv, kHeads, m.table, position);
         ref_rope(kv, kKvHeads, m.table, position);
         for (double& e : kv) e = from_half(to_half((float) e));   // the device's cache holds halves
@@ -450,14 +475,42 @@ static std::vector<double> ref_step(Model& m, int token, int position) {
         for (int i = 0; i < kEmbd; ++i) x[i] += o[i];
         xn = x;
         ref_norm(xn, l.ffn_norm);
-        std::vector<double> g = ref_matvec(l.gate, xn);
-        const std::vector<double> u = ref_matvec(l.up, xn);
+        std::vector<double> g = matvec(l.gate, xn);
+        const std::vector<double> u = matvec(l.up, xn);
         for (int i = 0; i < kFf; ++i) g[i] = g[i] / (1.0 + std::exp(-g[i])) * u[i];
-        const std::vector<double> dn = ref_matvec(l.down, g);
+        const std::vector<double> dn = matvec(l.down, g);
         for (int i = 0; i < kEmbd; ++i) x[i] += dn[i];
     }
     ref_norm(x, m.final_norm);
-    return ref_matvec(m.head, x);
+    return matvec(m.head, x);
+}
+
+/// The dot path's boundary: an activation whose first block holds a large value and small ones. The block's scale is the large one's, so the small ones round to zero and the device's dot multiplies
+/// them by zero: the reference that does not quantise the activation is a different number. The case says which of the two the device gives.
+static void dot_quantization_boundary(VulkanDevice& dev) {
+    constexpr int kRows = 1, kK = 64;
+    std::vector<float> x((size_t) kK, 0.2f);
+    x[0] = 100.0f;   // the block's scale: the small values of that block round to zero
+    // the weights: the big activation's own place is empty (so its value shows in neither reference), one weight on a small value of the first block and one in the second block
+    std::vector<float> wf((size_t) kRows * kK, 0.0f);
+    wf[1] = 1.0f;
+    wf[kQ8Block] = 1.0f;   // the second block's first value
+    const Q8Rows w = quantize_q8_0(wf, kRows, kK);
+    bool ok = true;
+    Span sw = upload_q8(dev, w, &ok), sx = upload_floats(dev, x, &ok);
+    Span sy = upload_floats(dev, std::vector<float>((size_t) kRows, -7.0f), &ok);
+    CHECK(ok);
+    const Outcome o = dev.ops().matvec_q8_0(dev, dev.queue(), sw, sx, sy, kRows, kK);
+    CHECK_MSG(o.ok, "the dot matvec: %s", o.why.c_str());
+    std::vector<float> got;
+    if (o.ok) got = download_floats(dev, sy);
+    const std::vector<double> in(x.begin(), x.end());
+    const std::vector<double> quantised = ref_matvec_dot(w, in);
+    const std::vector<double> plain = ref_matvec(w, in);
+    std::printf("dot boundary: the device %.6g, the reference that quantises the activation %.6g, the one that does not %.6g\n", got.empty() ? 0.0 : (double) got[0], quantised[0], plain[0]);
+    CHECK_MSG(rel_err(got, quantised) <= 1e-4, "the dot path does not give the reference that quantises the activation: the error is %.3g", rel_err(got, quantised));
+    CHECK_MSG(rel_err(got, plain) > 0.05, "the case is not telling: the device agrees with the reference that does not quantise the activation");
+    for (Span* s : {&sw, &sx, &sy}) dev.free(s->buf);
 }
 
 static void run(bool dot) {
@@ -480,7 +533,7 @@ static void run(bool dot) {
     int distinct = 0;
     for (int step = 0; step < kSteps; ++step) {
         const Step got = device_step(dev, m, token, step);
-        const std::vector<double> want = ref_step(m, token, step);
+        const std::vector<double> want = ref_step(m, token, step, dot);
         if (!got.ok) { std::printf("FAIL: step %d: the device step failed\n", step); ++g_fail; break; }
         double scale = 0, worst = 0;
         for (double v : want) scale = std::max(scale, std::fabs(v));
@@ -502,6 +555,7 @@ static void run(bool dot) {
     std::printf("%s path: greedy agreement %d of %d steps (%d of them required), %d distinct tokens\n", dot ? "integer-dot" : "plain", agreed, kSteps,
                 forced_agree, distinct);
     CHECK(distinct >= 4);   // the sequence moves: the model is not stuck on one token
+    if (dot) dot_quantization_boundary(dev);
 }
 
 /// The same step as ONE recorded submission: bit-identical logits and tokens to the per-op path on its own copy of the model, one

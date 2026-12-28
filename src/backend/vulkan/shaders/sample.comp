@@ -1,7 +1,7 @@
 #version 450
 // The sampler chain for one row of logits per workgroup, in the engine's order: penalties, top_k, top_a, tfs, typical, top_p, min_p, the
 // temperature stage (dynamic temperature, smoothing), xtc, the pick. It does what src/backend/sampler_reference.cpp does, float
-// operation for float operation, so a seed names the same token on both. Single precision throughout: the sums are in list order.
+// operation for float operation, so a seed names the same token on both, as far as the driver's exp and log agree with the host's. Single precision throughout: the sums are in list order.
 //  1. penalties: each token seen in the last `window` of the history: the repeat penalty (a logit above 0 divided, below 0 multiplied),
 //     then count * frequency + presence subtracted. Temperature <= 0 is greedy: the largest, the lowest index among equals.
 //  2. top_k 1..64 (the narrow path): k rounds of a workgroup argmax over the row, ties to the lowest index, each winner struck out; the list
@@ -22,7 +22,7 @@ layout(push_constant) uniform Push {
 
 const uint kNone = 0xFFFFFFFFu;
 const uint kMaxList = 64u;
-const float kStruckOut = -3.4028235e38;
+const uint kStruckOut = 0xFFFFFFFFu;   // a NaN's bits: no logit that counts has them
 const float kFarScore = 1e30;   // the typical stage's score of a token whose probability is 0 in f32: behind every other
 const uint kNoNumberKey = 0xFFFFFFFFu;   // sort_key of a NaN
 const uint kPurposePick = 0u, kPurposeXtc = 3u;
@@ -337,21 +337,26 @@ void main() {
     }
     // 2. top_k rounds
     const uint k = min(pc.top_k, pc.n_vocab);
+    uint found = 0u;   // a row with fewer numbers than k gives a shorter list (invocation 0 counts)
     for (uint r = 0u; r < k; ++r) {
         float lv = 0.0;
         uint li = kNone;
         for (uint v = tid; v < pc.n_vocab; v += 256u) {
-            const float l = uintBitsToFloat(work[work_at + v]);
-            if (!isnan(l) && (li == kNone || l > lv)) { lv = l; li = v; }
+            const uint bits = work[work_at + v];
+            const float l = uintBitsToFloat(bits);
+            if (bits != kStruckOut && !isnan(l) && (li == kNone || l > lv)) { lv = l; li = v; }
         }
         g_val[tid] = lv; g_idx[tid] = li;
         tree_best();
         if (tid == 0u) {
             g_x[r] = g_val[0];
             g_id[r] = g_idx[0];
-            if (g_idx[0] != kNone) work[work_at + g_idx[0]] = floatBitsToUint(kStruckOut);
+            if (g_idx[0] != kNone) {
+                work[work_at + g_idx[0]] = kStruckOut;
+                found = r + 1u;
+            }
         }
         barrier();
     }
-    if (tid == 0u) result[pc.out_offset + row] = int(g_id[0] == kNone ? 0u : narrow_tail(k, row));   // a row without a number: token 0, as the engine's sampler
+    if (tid == 0u) result[pc.out_offset + row] = int(found == 0u ? 0u : narrow_tail(found, row));   // a row without a number: token 0, as the engine's sampler
 }

@@ -48,10 +48,25 @@ static void gather(VulkanDevice& dev) {
         Span st = upload_q8(dev, q, &ok);
         check_gather(dev, "q8_0", st, sids, ids, q.dequant);
     }
-    // an id outside the table is refused, not read
-    const Outcome o = dev.ops().embed_gather(dev, dev.queue(), sids, sids, sids, 0, 0);
-    CHECK(!o.ok || true);   // a zero-length gather is allowed to be empty; the range rule is for the ids the host can see
     dev.free(sids.buf);
+}
+
+/// An id outside the table gives a row of zeros (the ids are the device's: the host cannot refuse one), never what lies behind the table.
+static void gather_outside(VulkanDevice& dev) {
+    if (!op_present(dev, dev.ops().embed_gather != nullptr, "embed_gather")) return;
+    bool ok = true;
+    std::vector<float> table = random_floats((size_t) kTableRows * kDim, -1.0f, 1.0f, 63);
+    Span st = upload_halves(dev, table, &ok);
+    Span sids = upload_ints(dev, {kTableRows}, &ok);   // the id just past the last row of the table
+    Span out = upload_floats(dev, std::vector<float>((size_t) kDim, -1.0f), &ok);   // a marker: the row is written, or it is not
+    CHECK(ok);
+    const Outcome o = dev.ops().embed_gather(dev, dev.queue(), st, sids, out, 1, kDim);
+    CHECK_MSG(o.ok, "embed_gather, an id outside the table: %s", o.why.c_str());
+    const std::vector<float> got = download_floats(dev, out);
+    size_t read = 0;
+    for (const float v : got) read += v != 0.0f;
+    CHECK_MSG(got.size() == (size_t) kDim && read == 0, "embed_gather: the id %d outside the table of %d rows: %zu of %d values are not the zero row", kTableRows, kTableRows, read, kDim);
+    for (Span* s : {&st, &sids, &out}) dev.free(s->buf);
 }
 
 static void add_norm(VulkanDevice& dev) {
@@ -165,11 +180,43 @@ static void argmax(VulkanDevice& dev) {
     std::printf("argmax over %d: random, edges, ties, negatives and NaN checked\n", kVocab);
 }
 
+/// Spans no buffer holds are refused by name before a dispatch: an offset whose end wraps in 64 bits, a table without a row, a limit no SwiGLU has.
+static void refused_before_a_dispatch(VulkanDevice& dev) {
+    bool ok = true;
+    std::vector<float> table(64, 1.0f);
+    Span x = upload_floats(dev, std::vector<float>(64, 1.0f), &ok), ids = upload_ints(dev, {0}, &ok), halves = upload_halves(dev, table, &ok);
+    CHECK(ok && dev.sync().ok);
+    const uint64_t before = dev.dispatch_workgroups();
+    for (const uint64_t far : {UINT64_MAX, UINT64_MAX / 4 + 1, UINT64_MAX - 3}) {
+        Span past = x;
+        past.offset = far;
+        past.count = 1;
+        const Outcome o = dev.ops().scale(dev, dev.queue(), past, 2.0f);
+        CHECK_MSG(!o.ok && has(o.why, "past its buffer"), "an offset of %llu: %s", (unsigned long long) far, o.ok ? "taken" : o.why.c_str());
+    }
+    Span no_row = halves;
+    no_row.count = 16;   // less than one row of 32
+    const Outcome e = dev.ops().embed_gather(dev, dev.queue(), no_row, ids, x, 1, 32);
+    CHECK_MSG(!e.ok && has(e.why, "no row"), "a table without a row: %s", e.ok ? "taken" : e.why.c_str());
+    if (dev.ops().stq_experts) {
+        StqExpertsArgs a{};
+        a.pairs = 1;
+        a.n_embd = a.n_ff = 128;
+        a.limit = -1.0f;
+        const Outcome s = dev.ops().stq_experts(dev, dev.queue(), a);
+        CHECK_MSG(!s.ok && has(s.why, "limit"), "stq_experts with a limit below 0: %s", s.ok ? "taken" : s.why.c_str());
+    }
+    CHECK_MSG(dev.dispatch_workgroups() == before, "a refused call ran a dispatch");
+    for (Span* s : {&x, &ids, &halves}) dev.free(s->buf);
+}
+
 int main() {
     Env e;
     open_or_skip(e);
     VulkanDevice& dev = *e.dev;
     gather(dev);
+    gather_outside(dev);
+    refused_before_a_dispatch(dev);
     add_norm(dev);
     swiglu(dev);
     argmax(dev);

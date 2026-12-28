@@ -261,10 +261,7 @@ shader works without cooperative matrix, which is only ever a probed fast path (
 converted by a 16-bit shift, with no bf16 extension needed; and nothing assumes device 0 or a fixed PCI id: the pipeline cache file is
 named from the vendor id, device id, driver version and pipelineCacheUUID, and every capability is read from the device at run time.
 
-What is left before a real pack runs on Vulkan, in order: the converter writes a dense F16 and Q8_0 pack the backend can read
-(P3d), a model adapter declares which pack and ops a model needs and drives the steps (it does not exist), the ops of the first model, Qwen4-35B-A3B (GDN, QSA, HC, PLE, STQ and MoE routing),
-which wait for the re-plan. A forced `--backend vulkan` with
-a real model says so: it lists these as what the pack still needs.
+One model runs on Vulkan today, Qwen4-35B-A3B (above). A forced `--backend vulkan` with any other model is refused, and the refusal says what is missing for it.
 
 Host memory, copy queues, events and large tensors (the foundation of the expert tier and layer streaming):
 
