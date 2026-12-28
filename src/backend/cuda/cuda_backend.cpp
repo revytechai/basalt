@@ -371,7 +371,8 @@ public:
             if (cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, i) != cudaSuccess) (void) cudaGetLastError();
             d.caps.unified_memory = integrated != 0;
             d.kind = integrated != 0 ? DeviceKind::Integrated : DeviceKind::Discrete;
-            d.caps.f16_arith = p.major >= 6;
+            constexpr int kF16Major = 6;   // the first compute capability with f16 arithmetic
+            d.caps.f16_arith = p.major >= kF16Major;
             d.caps.f16_storage = true;
             constexpr int kInt8DotMajor = 6, kInt8DotMinor = 1;   // the first compute capability with the four-wide int8 dot product
             d.caps.int8_dot = p.major > kInt8DotMajor || (p.major == kInt8DotMajor && p.minor >= kInt8DotMinor);

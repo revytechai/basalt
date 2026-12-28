@@ -14,7 +14,7 @@ A backend runs a model on a device through one GPU interface. Two are built toda
 | `--backend auto\|cuda\|vulkan`, or `backend` in the server's config | `auto` (the default) takes the first backend in the vendor's order that works. A named backend is used or refused (exit code 2), never replaced. |
 | `--device WORD`, or `device` | The device, for every backend: its number, the start of its UUID (four or more hex digits) or its PCI address. |
 | `--backend-allow-unpaired` | Lets a fallback use the device of the same number when it cannot tell whether that is the same card. |
-| `--list-backends` | Prints every backend, its devices, and what `auto` would pick. Exit code 0 when one works, else 1. |
+| `--list-backends` | Prints every backend, its devices, and what `auto` would pick or why it refuses. Exit code 0 when some device works, also a CPU one that `auto` does not take, else 1. |
 
 The vendor's order:
 

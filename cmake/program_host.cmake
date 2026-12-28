@@ -67,9 +67,11 @@ target_link_libraries(program_no_cuda PUBLIC program_host backend PRIVATE warnin
 target_link_libraries(program_host PUBLIC program_no_cuda)
 
 # Qwen4's adapter without its engine: what the pack is, its flags, its tokens and its chat form
-add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwen4exp/flags.cpp)
-target_include_directories(model_qwen4exp PUBLIC src PRIVATE src/program/tokenizer)
-target_link_libraries(model_qwen4exp PUBLIC program_host PRIVATE warnings)
+if(BASALT_MODEL_QWEN4EXP)
+  add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwen4exp/flags.cpp)
+  target_include_directories(model_qwen4exp PUBLIC src PRIVATE src/program/tokenizer)
+  target_link_libraries(model_qwen4exp PUBLIC program_host PRIVATE warnings)
+endif()
 
 # the composition root, a target of its own as in cmake/model_libs.cmake (tools/check_model_layering.sh)
 add_library(models STATIC src/models/builtin.cpp src/models/registry_table.cpp)

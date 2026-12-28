@@ -83,13 +83,14 @@ struct Server {   // a session as the serve loop uses it
         core::RunningState rs;
         const md::Result r = s->running_state(pos, true, rs);
         CHECK_MSG(r.ok(), "running_state(%lld): %s", (long long) pos, r.message.c_str());
+        CHECK(rs.host_only);   // the server locks no page and asks no CUDA device for it (session_pool.cpp)
         CHECK_MSG(rs.regions.empty() && rs.peer_regions.empty() && rs.further.empty() && rs.bytes() == s->running_bytes(), "a checkpoint must be host bytes alone: a region is a CUDA pointer");
         return rs.head;
     }
     md::Result mount(int64_t pos, const std::vector<uint8_t>& bytes) {   // SessionRuntime::restore_running_from
         core::RunningState rs;
         if (const md::Result r = s->running_state(pos, false, rs); !r.ok()) return r;
-        CHECK(rs.bytes() == bytes.size());
+        CHECK(rs.host_only && rs.bytes() == bytes.size());
         return s->running_restored(pos, bytes.data());
     }
 };

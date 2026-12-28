@@ -36,15 +36,6 @@ basalt::model::Result SessionRuntime::restore_running_from(const basalt::core::C
     return session().running_restored(pos, from.data());
 }
 
-/// Where the session's running state lives. One on another backend gives it as host bytes alone (every region empty): no CUDA copy moves them, so no block is locked for one, no spare is
-/// held on the card and CUDA is not asked for anything, for there may be no CUDA device.
-static SessionRuntime::StateHome state_home(basalt::model::ModelSession& session) {
-    SessionRuntime::StateHome h;
-    h.probed = session.running_state(0, false, h.state).ok();
-    h.on_host = h.probed && h.state.regions_bytes() == 0 && h.state.peer_regions.empty() && h.state.further.empty();
-    return h;
-}
-
 /// The pool every chain's checkpoints share (page-locked host blocks, their pages written: what --checkpoint-pool-mib
 /// fits and the RAM left for the load) and the device buffer a save is snapshotted into, held before the models' RAM
 /// and VRAM tiers are sized so they plan beside them.  False when the device or the asked pool fails the load.

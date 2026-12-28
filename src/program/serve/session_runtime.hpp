@@ -9,6 +9,7 @@
 #include "prompt_parts.hpp"
 #include "prompt_window.hpp"
 #include "sfx_sync_task.hpp"
+#include "state_home.hpp"
 #include "decode_loop.hpp"
 #include "basalt_version.h"
 #include "basalt/core/checkpoint_transfer.hpp"
@@ -171,7 +172,6 @@ public:
     // session_pool.cpp
     basalt::model::Result restore_running_from(const basalt::core::CheckpointBytes& from, int64_t pos);
     bool reserve_checkpoints();
-    struct StateHome { basalt::core::RunningState state; bool probed = false, on_host = false; };
     bool reserve_card_spares(size_t bytes, const StateHome& home, size_t pinned, uint64_t free_ram);
     std::vector<std::pair<double, int>> pool_idle(int keep, bool solo) const;
     /// True when idle conversation `b` (a batch slot, -1: the solo session's) stayed in VRAM in its current idle spell because

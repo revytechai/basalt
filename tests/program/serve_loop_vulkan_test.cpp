@@ -738,6 +738,7 @@ void restart() {
         const Ids r = p.ask(what, h, least);
         (void) s.quit();   // every conversation the process holds goes to the disk
         CHECK_MSG(has(s.log(), logged), "%s: the log does not say \"%s\"", what, logged);
+        CHECK_MSG(has(s.log(), "MiB of RAM") && !has(s.log(), "page-locked"), "%s: the checkpoints of a session on this backend are not in plain RAM", what);
         h = h + r + turn(10, (uint32_t) h.size()) + kReplyHeader;
     };
     run("fp16", 0, -1, "");

@@ -29,8 +29,9 @@ if("all" IN_LIST BASALT_MODELS)
 endif()
 # A build without CUDA holds only the models whose adapter compiles without it. A model joins this list with its other backend.
 # qwen4exp: its adapter describes the pack, and Qwen4-35B-A3B starts on the Vulkan backend (src/models/qwen4a3b).
+# (DEFINED: a script that asks this file for the models of a list, as tools/test_release_models.py does, has no such option and gets the whole list.)
 set(BASALT_MODELS_WITHOUT_CUDA qwen4exp)
-if(NOT BASALT_CUDA)
+if(DEFINED BASALT_CUDA AND NOT BASALT_CUDA)
   foreach(_m IN LISTS BASALT_MODELS)
     if(NOT "$CACHE{BASALT_MODELS}" STREQUAL "all" AND NOT _m IN_LIST BASALT_MODELS_WITHOUT_CUDA)
       message(FATAL_ERROR "BASALT_MODELS names '${_m}', which needs CUDA, and this build has none (BASALT_CUDA=OFF). "

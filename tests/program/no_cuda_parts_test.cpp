@@ -3,6 +3,7 @@
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/locked_shared_ptr.hpp"
 #include "basalt/model/adapter.hpp"
+#include "../../src/program/serve/state_home.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -90,8 +91,33 @@ static void the_checkpoint_copies() {
     }
 }
 
+// a session that answers with the state it is given
+struct StateSession final : basalt::model::ModelSession {
+    basalt::core::RunningState state;
+    basalt::model::Status status = basalt::model::Status::Ok;
+    basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
+    basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
+    basalt::model::Result running_state(int64_t, bool, basalt::core::RunningState& s) override { s = state; return {status, ""}; }
+};
+
+// a session is of another backend when it says so, and not when its regions happen to hold no byte: a ring model's do at position 0, on CUDA, and its checkpoints stay page-locked
+static void the_home_of_a_state() {
+    namespace serve = basalt::program::serve;
+    StateSession s;
+    CHECK(!serve::state_home(s).on_host);   // no region at all
+    s.state.head.resize(16);
+    s.state.regions = {{nullptr, 0}, {nullptr, 0}};
+    CHECK(serve::state_home(s).probed && !serve::state_home(s).on_host);   // rings of no cell yet
+    s.state.regions.clear();
+    s.state.host_only = true;
+    CHECK(serve::state_home(s).on_host);
+    s.status = basalt::model::Status::NotImplemented;
+    CHECK(!serve::state_home(s).probed && !serve::state_home(s).on_host);
+}
+
 int main() {
     a_model_left_out();
+    the_home_of_a_state();
     no_model_at_all();
     the_shared_pointer();
     a_reader_beside_a_writer();

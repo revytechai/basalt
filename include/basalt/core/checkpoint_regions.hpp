@@ -39,6 +39,8 @@ using RestoreSegment = Segment<const uint8_t>;
 /// Each card after the second is one `LaterCard`, on its own device, and its bytes follow `peer_regions`.
 struct RunningState {
     std::vector<uint8_t> head;
+    /// The whole state is `head`, and no CUDA device has a part in it: a session on another backend says so. Not to be read off the regions, which may be of no bytes at position 0.
+    bool host_only = false;
     std::vector<DeviceRegion> regions;
     void* stream = nullptr;
     std::vector<DeviceRegion> peer_regions;

@@ -12,6 +12,8 @@ namespace basalt::backend::vulkan_detail {
 
 namespace {
 
+constexpr float kE4M3Max = 448.0f;   // the largest finite value of the E4M3 format
+
 using namespace ops_detail;
 
 struct HcMixPush { uint32_t n, hc, xn_offset, gate_offset, mixed_offset, tokens; };
@@ -42,7 +44,7 @@ Outcome need_ops(Device& d, const char* op, bool ok) {
 float e4m3_round(float v) {
     if (!(v == v)) return v;
     const float m = std::fabs(v);
-    if (m >= 448.0f) return v < 0 ? -448.0f : 448.0f;
+    if (m >= kE4M3Max) return v < 0 ? -kE4M3Max : kE4M3Max;
     if (m == 0.0f) return v;
     int e = 0;
     std::frexp(m, &e);          // m = f * 2^e, f in [0.5, 1)
@@ -50,7 +52,7 @@ float e4m3_round(float v) {
     if (e < -6) e = -6;         // the subnormal step is 2^-9 whatever the exponent
     const float step = std::ldexp(1.0f, e - 3);
     float r = std::nearbyint(m / step) * step;
-    if (r > 448.0f) r = 448.0f;
+    if (r > kE4M3Max) r = kE4M3Max;
     return v < 0 ? -r : r;
 }
 
@@ -60,7 +62,7 @@ void e4m3_groups(std::vector<float>& x, size_t group) {
         const size_t n = std::min(group, x.size() - at);
         float mx = 0;
         for (size_t i = 0; i < n; ++i) mx = std::max(mx, std::fabs(x[at + i]));
-        const float scale = mx > 0 ? mx / 448.0f : 0.0f, inv = scale > 0 ? 1.0f / scale : 0.0f;
+        const float scale = mx > 0 ? mx / kE4M3Max : 0.0f, inv = scale > 0 ? 1.0f / scale : 0.0f;
         for (size_t i = 0; i < n; ++i) x[at + i] = e4m3_round(x[at + i] * inv) * scale;
     }
 }

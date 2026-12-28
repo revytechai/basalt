@@ -340,6 +340,7 @@ Result OpSession::running_state(int64_t pos, bool save, core::RunningState& s) {
     const uint64_t bytes = model_.running_bytes();
     if (bytes == 0) return {Status::NotImplemented, label_ + ": this model keeps no checkpoint"};
     s = core::RunningState{};
+    s.host_only = true;
     if (!save) {
         s.head.resize((size_t) bytes);
         return {};
