@@ -579,6 +579,8 @@ class EveryOption(unittest.TestCase):
             return 7
         if act.dest == "answer_room":
             return 7
+        if act.dest == "backend":                           # auto, cuda or vulkan: the table's own choice check
+            return "vulkan"
         if act.type is vision_setting:                      # --vision: a GPU number is a valid sample
             return "1"
         if act.type is video_tokens:
@@ -669,15 +671,15 @@ class ApiKey(unittest.TestCase):
                 load_config_file(conf({"models": [{"model": "m", key: "k"}]}), build_parser())
 
     def test_a_network_host_from_the_config_starts_without_a_key(self):
-        cfg = {"server": {"host": "0.0.0.0"}}
-        self.assertEqual(parse([], cfg)[0].host, "0.0.0.0")
+        cfg = {"server": {"host": "0.0.0.0"}}  # nosec B104 -- an address read from a setting, nothing is bound here
+        self.assertEqual(parse([], cfg)[0].host, "0.0.0.0")  # nosec B104 -- an address read from a setting, nothing is bound here
         a = parse(["--api-key", "k"], cfg)[0]
-        self.assertEqual((a.host, a.api_key), ("0.0.0.0", "k"))
+        self.assertEqual((a.host, a.api_key), ("0.0.0.0", "k"))  # nosec B104 -- an address read from a setting, nothing is bound here
         self.assertEqual(parse([], {"server": {"host": "127.0.0.1"}})[0].host, "127.0.0.1")
 
     def test_exposed_without_key(self):
-        self.assertTrue(exposed_without_key("0.0.0.0", ""))
-        self.assertFalse(exposed_without_key("0.0.0.0", "k"))
+        self.assertTrue(exposed_without_key("0.0.0.0", ""))  # nosec B104 -- an address read from a setting, nothing is bound here
+        self.assertFalse(exposed_without_key("0.0.0.0", "k"))  # nosec B104 -- an address read from a setting, nothing is bound here
         self.assertFalse(exposed_without_key("127.0.0.1", ""))
 
 

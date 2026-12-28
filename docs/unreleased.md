@@ -83,6 +83,14 @@ Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
   (`-DBASALT_MODELS=all`) no longer contains it, and its error names the option; `"-DBASALT_MODELS=all;qwen35moe"` builds it too. The model is deprecated,
   and its successor is Qwen4-35B-A3B. Qwen3.6-27B and Qwen3.8-27B are not concerned.
 
+## Backends other than CUDA
+
+- **Drafting is on by default on Vulkan.** `basalt --serve --backend vulkan` without `--spec` drafts with verify windows of up to 4
+  rows where the device is a GPU, the pack has a DFlash 2 drafter that runs on this backend, and the card holds the drafter beside
+  the model without changing the placement (the same experts on the card, the same resident layers, no fewer positions, no shorter
+  prompt chunk). Where one of those does not hold, the start is as before (one row a window) and the line at the start says which
+  condition failed. `--spec N` is the user's own, 0 and 1 included, and `basalt generate` drafts nothing.
+
 ## Expert worker
 
 - **What a worker reads is checked.** A worker (`expert-worker`) refuses a launch with a layer, an expert or an entry kind it does not

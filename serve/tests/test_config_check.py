@@ -82,6 +82,45 @@ class ConfigCheck(unittest.TestCase):
         self.assertEqual(self.check({"version": 2, "engine": {"ram-reserve-mib": 0, "conversation-cache-slots": 4},
                                      "models": [{"model": "m"}]}), [])
 
+    def test_a_choice_with_another_value_is_refused_with_the_tables_words(self):
+        # `basalt config check` took "backend": "metal" with exit 0; the table says auto, cuda or vulkan
+        for doc in ({"engine": {"backend": "metal"}, "models": [{"model": "m"}]},
+                    {"models": [{"model": "m", "backend": "metal"}]}):
+            self.assertEqual(self.check({"version": 2, **doc}),
+                             [{"path": "--backend", "message": "auto, cuda or vulkan, got 'metal'"}])
+        for good in ("auto", "cuda", "vulkan"):
+            self.assertEqual(self.check({"version": 2, "engine": {"backend": good}, "models": [{"model": "m"}]}), [], good)
+        path = self.write({"version": 2, "engine": {"backend": "metal"}, "models": [{"model": "m"}]})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(config_check.main([path]), 1)
+        self.assertEqual(err.getvalue().splitlines(), [f"{path}: --backend: auto, cuda or vulkan, got 'metal'"])
+
+    def test_every_choice_flag_is_enforced(self):
+        from serve import flag_table
+        table = flag_table.load()
+        choices = {key: flag_table.facts(entry) for key, entry in table["engine"].items()
+                   if flag_table.facts(entry).get("type") == "choice" and not key.startswith("-")
+                   # a key the server owns elsewhere is not an engine word: `grammar` is its own switch, true or false
+                   # in the file, and `more-samplers` is a server option
+                   and (key not in table["server"] or (flag_table.facts(table["server"][key]).get("scope") == "entry"
+                                                       and not flag_table.facts(table["server"][key]).get("action")))}
+        self.assertGreater(len(choices), 8)
+        for key, flag in choices.items():
+            say = flag["error"].replace("{value}", "no-such-choice")
+            for place, doc in (("engine", {"engine": {key: "no-such-choice"}, "models": [{"model": "m"}]}),
+                               ("models[0]", {"models": [{"model": "m", key: "no-such-choice"}]})):
+                errors = self.check({"version": 2, **doc})
+                self.assertEqual(len(errors), 1, f"{place} {key}: {errors}")
+                if key in table["server"]:      # the server reads it as its own option: the parser names the option
+                    self.assertEqual(errors[0]["path"], f"--{key}", f"{place} {key}")
+                    self.assertIn("no-such-choice", errors[0]["message"], f"{place} {key}")
+                else:                           # an engine word: the table's own text, with its place
+                    self.assertEqual((errors[0]["path"], errors[0]["message"]), (place, say), f"{place} {key}")
+            for good in flag["choices"]:
+                self.assertEqual(self.check({"version": 2, "engine": {key: good}, "models": [{"model": "m"}]}), [],
+                                 f"{key} {good}")
+
     def test_a_file_that_cannot_be_read(self):
         self.assertEqual(self.check("{")[0]["path"], None)
         self.assertIn("not valid JSON", self.check("{")[0]["message"])

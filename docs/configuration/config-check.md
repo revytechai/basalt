@@ -35,6 +35,8 @@ Each error is one line on standard error, `FILE: PLACE: MESSAGE`. With `--json` 
   wrong kind. Every such error in the file is listed, not only the first.
 - The values, as the command-line parser reads them. This runs only when the keys above are all right.
 - The engine flags under `engine` and in the model entries against the flags this binary lists (`--list-flags`).
+- The values of an engine flag that takes one of a few words (a Choice of the flag table, like `backend`: `auto`, `cuda` or `vulkan`) and of
+  a whole-number flag: another word is an error with the flag table's own text (`--backend: auto, cuda or vulkan, got 'metal'`).
 
 What only a start finds out is not checked: that the model files exist, that the port is free, which GPUs are there.
 `basalt doctor --config FILE` checks those.

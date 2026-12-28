@@ -87,6 +87,10 @@ def at(place: str, key: str, value) -> dict:
     return config
 
 
+def facts_of(section: dict, key: str) -> dict:
+    return flag_table.facts(section.get(key, {}))
+
+
 class ConfigSchema(unittest.TestCase):
     def settings(self):
         """(key, its places, the JSON values to try). The server hands an engine flag's value on unread, so an engine
@@ -140,6 +144,22 @@ class ConfigSchema(unittest.TestCase):
                       {**one, "adapter": 3},
                       {"alias": "a", "adapter": "v"}):
             self.assertEqual(both(entry), (False, False), entry)
+
+    def test_a_choice_flag_is_an_enum_wherever_the_file_takes_it(self):
+        table = flag_table.load()
+        found = 0
+        for key, entry in table["engine"].items():
+            flag = flag_table.facts(entry)
+            owner = facts_of(table["server"], key)
+            if flag.get("type") != "choice" or key.startswith("-") or (
+                    key in table["server"] and (owner.get("scope") != "entry" or owner.get("action"))):
+                continue                    # `grammar` is a switch of the server's own, `more-samplers` a server option
+            for place in ("engine", "entry"):
+                self.assertNotEqual(errors(SCHEMA, at(place, key, "no-such-choice")), [], f"{place}.{key}")
+                for good in flag["choices"]:
+                    self.assertEqual(errors(SCHEMA, at(place, key, good)), [], f"{place}.{key} = {good}")
+            found += 1
+        self.assertGreater(found, 8)
 
     def test_a_key_out_of_its_place_is_refused_by_both(self):
         for key, places, _ in self.settings():

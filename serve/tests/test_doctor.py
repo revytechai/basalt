@@ -113,6 +113,98 @@ class Packages(unittest.TestCase):
             self.assertTrue(doctor.externally_managed())
 
 
+class FreeBSDPackages(unittest.TestCase):
+    """FreeBSD's own Python: its package has no EXTERNALLY-MANAGED marker, so pkg is asked whether it owns the interpreter."""
+    WANTED = {"jinja2": "3.1.6", "numpy": "2.5.3", "pillow": "13.0.0"}
+    OLDER = {"jinja2": "3.1.6", "numpy": "2.4.6", "pillow": "13.0.0"}
+
+    def host(self, platform="freebsd16", venv=False, owner="python312-3.12.16_1", catalogue=("py312-Jinja2", "py312-pillow")):
+        """A host whose pkg answers `which` with `owner` and `rquery` from `catalogue`; the calls made are in self.asked."""
+        self.asked = []
+
+        def pkg(*args):
+            self.asked.append(args)
+            if args[0] == "which":
+                return owner
+            return next((n for n in catalogue if n.lower() == args[-1].lower()), None)
+        for p in (mock.patch.object(doctor.sys, "platform", platform),
+                  mock.patch.object(doctor.sys, "base_prefix", "/elsewhere" if venv else doctor.sys.prefix),
+                  mock.patch.object(doctor.sys, "version_info", (3, 12, 16)),
+                  mock.patch("sysconfig.get_path", return_value="/nonexistent"),
+                  mock.patch.object(doctor, "pkg_answer", pkg)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def checks(self, have):
+        """The python checks with these versions installed, the settings and disk left out."""
+        with mock.patch.object(doctor, "installed_version", have.get), \
+                mock.patch.object(doctor, "locked_versions", return_value=self.WANTED), \
+                mock.patch.object(doctor, "settings_checks", return_value=[]), \
+                mock.patch.object(doctor, "model_dirs", return_value=[]):
+            return doctor.python_checks([], None)[0]
+
+    def test_other_versions_pass_with_one_warning_that_names_them(self):
+        self.host()
+        checks = self.checks(self.OLDER)
+        self.assertEqual([(c["id"], c["status"]) for c in checks], [("python", "warn")])
+        line = checks[0]["message"]
+        self.assertIn("numpy 2.4.6 (uv.lock: 2.5.3)", line)
+        self.assertIn("not the versions Basalt is tested with", line)
+        self.assertNotIn("jinja2", line)
+        self.assertNotIn("\n", line)
+
+    def test_the_warning_is_shown_before_serve_starts_too(self):
+        self.host()
+        with mock.patch.object(doctor, "python_checks", return_value=([
+                {"id": "python", "status": "warn", "message": "W"}, {"id": "disk", "status": "warn", "message": "D"}], None)):
+            self.assertEqual(run(["--tag", "basalt serve", "--quiet"]), (0, ["basalt serve: warning: W"]))
+
+    def test_the_locks_own_versions_say_nothing_more(self):
+        self.host()
+        self.assertEqual([c["status"] for c in self.checks(self.WANTED)], ["ok"])
+
+    def test_a_missing_module_names_the_package_that_exists(self):
+        self.host()
+        checks = self.checks({"numpy": "2.4.6"})
+        self.assertEqual([c["status"] for c in checks], ["fail"])
+        line = checks[0]["message"]
+        self.assertIn("lacks jinja2, pillow", line)
+        self.assertIn("pkg install py312-Jinja2 py312-pillow", line)    # the package's spelling, not the module's
+        self.assertNotIn("uv sync", line)
+        self.assertNotIn("numpy", line)                                 # another version is not what stops the start
+
+    def test_a_package_pkg_does_not_know_is_not_offered(self):
+        self.host(catalogue=("py312-pillow",))
+        line = self.checks({"numpy": "2.5.3"})[0]["message"]
+        self.assertIn("pkg install py312-pillow", line)
+        self.assertNotIn("py312-jinja2", line.lower().split("pkg install ")[1].split(";")[0])
+        self.assertIn("pkg lists no package for jinja2", line)
+
+    def test_a_virtual_environment_keeps_the_exact_versions(self):
+        self.host(venv=True)
+        checks = self.checks(self.OLDER)
+        self.assertEqual(checks[0]["status"], "fail")
+        self.assertIn("uv sync", checks[0]["message"])
+        self.assertEqual(self.asked, [])
+
+    def test_a_python_that_pkg_does_not_own_keeps_the_exact_versions(self):
+        self.host(owner=None)
+        self.assertEqual(self.checks(self.OLDER)[0]["status"], "fail")
+
+    def test_other_systems_are_as_before_and_never_ask_pkg(self):
+        for platform in ("linux", "darwin", "win32"):
+            with self.subTest(platform):
+                self.host(platform=platform)
+                self.assertEqual(self.checks(self.OLDER)[0]["status"], "fail")
+                with mock.patch.object(doctor, "externally_managed", return_value=True):    # Gentoo: passes, no warning
+                    self.assertEqual(self.checks(self.OLDER)[0]["status"], "ok")
+                self.assertEqual(self.asked, [])
+
+    def test_no_pkg_program_is_no_answer(self):
+        with mock.patch.object(doctor.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(doctor.pkg_answer("which", "-q", "/x"))
+
+
 class Settings(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

@@ -73,7 +73,8 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
 ## Drafting
 
 On when the pack has the MTP drafter. `--spec N` sets the window (default 8: the last accepted token plus up to 7 drafts).
-`--spec 0` turns it off. `--suffix-draft` (default 3) also fills a window from an earlier repeat in the context. Output is exactly
+`--spec 0` turns it off in `basalt serve`; `basalt generate` runs this model's experts in verify windows and refuses 0 and 1
+("it needs --spec T (T >= 2; --serve also takes 0)"), so a plain run there takes `--spec 2` or more and `--prefill CHUNK`. `--suffix-draft` (default 3) also fills a window from an earlier repeat in the context. Output is exactly
 plain decoding's ([precision](../precision/qwen38-flash-next.md#drafting-does-not-change-output)). Structured output drafts best
 and prose least.
 

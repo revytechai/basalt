@@ -157,6 +157,10 @@ $body = '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the w
 See [configuration](docs/configuration/index.md) and [example configurations](docs/configuration/examples.md) for other context sizes and multi-GPU setups.
 The server's own API reference is at `/openapi.json`, rendered as Swagger UI at `/docs` and ReDoc at `/redoc` ([api](docs/api.md)).
 
+### Backends
+
+`--backend auto|cuda|vulkan` (the `backend` key of a model entry) names the compute backend, `--list-backends` prints what each compiled-in backend found and which one `auto` would pick, and the vendor policy table in [backends](docs/backends.md) orders them: CUDA first on an NVIDIA device. A named backend that fails its probe is an error, never a fallback.
+
 ## Models
 
 | Model | Context | Drafter | Images | Pack | Precision |
@@ -194,7 +198,7 @@ See [video requests and limits](docs/running.md#video).
 - **Run:** [running](docs/running.md), [metrics for sizing](docs/metrics.md), [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md),
   [sampling](docs/configuration/sampling.md), [image sources](docs/configuration/image-sources.md),
   [documents](docs/configuration/documents.md),
-  [diagnostics](docs/configuration/diagnostics.md), [platforms](docs/platforms.md).
+  [diagnostics](docs/configuration/diagnostics.md), [backends](docs/backends.md), [platforms](docs/platforms.md).
 - **Models:** [models](docs/models/index.md), [Flash-Next](docs/models/qwen38-flash-next.md), [DeepSeek](docs/models/deepseek41.md),
   [Qwen3.8-27B](docs/models/qwen38-27b.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md), [Qwen3.6-35B-A3B](docs/models/qwen36-35b-a3b.md), [Hy4.1-flash](docs/models/hy41-flash.md), [Hy4-flash](docs/models/hy4-flash.md), [Inkling 2 Mini](docs/models/inkling2.md),
   [ERNIE-5.5-Flash](docs/models/ernie55.md), [Gemma 4](docs/models/gemma4.md), [Mistral 5 Nano](docs/models/mistral5.md), [Muse Glimmer 1.5](docs/models/museglimmer.md),

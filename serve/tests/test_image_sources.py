@@ -202,7 +202,7 @@ class RealPeers(ImageServer):
 
     def test_another_address_of_127_8(self):
         self.start(host="0.0.0.0")
-        if sys.platform == "darwin":
+        if sys.platform.startswith(("darwin", "freebsd")):
             self.skipTest("only 127.0.0.1 is configured here")
         self.assertReadIt(self.path_reply(source_address=("127.0.0.9", 0)))
 

@@ -167,7 +167,7 @@ class Rebinding(unittest.TestCase):
         self.assertEqual(web.requests, [("/a.png", f"images.example:{web.port}", "local-server")])
 
     def test_real_sockets_reach_only_the_checked_address(self):
-        if sys.platform == "darwin":
+        if sys.platform.startswith(("darwin", "freebsd")):
             self.skipTest("only 127.0.0.1 is configured here")
         with Web("127.0.0.3") as checked:
             fake = resolver(["127.0.0.3"], ["127.0.0.1"])
