@@ -202,7 +202,7 @@ struct PrefillTextSpan {
 struct PrefillCallbacks {
     std::function<void(int)> progress;   ///< called at the end of each chunk
     std::function<void(int)> live;       ///< an estimate from a driver thread inside a chunk
-    std::function<bool()> stop;          ///< true ends the read at a chunk's end
+    std::function<bool()> stop;          ///< true ends the read at a chunk's end, or inside one a model can leave (asked more than once a chunk then)
 };
 
 struct PrefillRequest : PrefillCallbacks {
@@ -747,6 +747,16 @@ public:
     /// their own cells (--kv-resident, a layer split), which serves one request at a time in its solo
     /// session unless --max-running asks for more slots.
     virtual bool pooled_slots(const program::CommonOptions& o) const;
+    /// --prompt-cache-every of a model that takes it, for its start on another backend than CUDA (0: off).
+    virtual int64_t prompt_checkpoint_rows(const program::CommonOptions& o) const {
+        (void) o;
+        return 0;
+    }
+    /// --prefill of a model that takes it, for its start on another backend than CUDA: the most rows of a prompt chunk (0: not given; kPromptChunkAuto: auto).
+    virtual int64_t prompt_chunk_rows(const program::CommonOptions& o) const {
+        (void) o;
+        return 0;
+    }
     /// Whether a start with these flags may read a prompt on a worker thread beside other slots' windows (its sessions'
     /// prefill_window_rows above 0 and prefill_beside_rows within it). Batched serving then loads every kernel at start
     /// (a lazy load on that thread can wait on a window kernel that waits on the load); a model that reads between

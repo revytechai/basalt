@@ -7,14 +7,16 @@
 // session that cannot batch (batch_ready false) has the batch's windows run in turn.
 #pragma once
 
+#ifndef BASALT_NO_CUDA
 #include "basalt/core/graph.hpp"
+#endif
 #include "basalt/core/window_clock.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/batch_window.hpp"
 #include "basalt/model/beside.hpp"
 
-#include <cuda_runtime.h>
+#include "basalt/core/gpu_handles.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -34,6 +36,7 @@ inline std::atomic<bool>& batch_capture_held() {
     return held;
 }
 
+#ifndef BASALT_NO_CUDA   // the driver itself runs on CUDA streams and graphs; the server only reads the flag above
 /// A batch window in flight: its segments, its sessions (the leader, whose scratch and stream it runs on, first), their
 /// requests and each one's head rows (the last `head[i]` rows of segment i take the head: every row for row_tokens, the
 /// last for next_token or logits, none otherwise).
@@ -141,5 +144,6 @@ private:
         std::vector<int> head;
     } split_stage_;
 };
+#endif
 
 }  // namespace basalt::model

@@ -59,6 +59,10 @@ std::string unavailable_architecture(const std::string& arch) {
         // a Basalt model this build left out: what the build holds, and the option that adds this one
         std::string held, rebuild;
         for (const std::string& m : built) held += (held.empty() ? "" : ";") + m;
+#ifdef BASALT_NO_CUDA   // BASALT_MODELS cannot add it here: its engine needs the CUDA toolkit
+        return "architecture is '" + arch + "', a Basalt model that this build cannot run: it was made without CUDA (BASALT_CUDA=OFF) and holds " +
+               (held.empty() ? std::string("no model yet") : "only " + held) + "; a build with the CUDA toolkit runs it on an NVIDIA GPU";
+#endif
         for (const std::string& m : known)
             if (m == arch || contains(built, m)) rebuild += (rebuild.empty() ? "" : ";") + m;
         static const std::map<std::string, std::string> successors = {

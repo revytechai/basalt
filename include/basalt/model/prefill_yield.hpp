@@ -1,9 +1,13 @@
 // include/basalt/model/prefill_yield.hpp - cooperative prompt reads at resumable chunk boundaries.
 #pragma once
 
+#include <cstdint>
 #include <functional>
 
 namespace basalt::model {
+
+/// The rows of a prompt chunk where --prefill says auto: as many as there is room for.
+inline constexpr int64_t kPromptChunkAuto = INT64_MAX;
 
 struct PrefillYield {
     /// Called before another chunk is queued. True asks for a resumable return, not a cancellation.
