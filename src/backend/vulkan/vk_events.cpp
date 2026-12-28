@@ -58,6 +58,7 @@ Outcome VulkanDevice::record(Queue& queue, std::unique_ptr<Event>& out) {
     if (o.ok) {
         record_host_barrier(cb, vq.compute);
         o = submit(vq, cb, {}, {{ev->semaphore, ev->value}});
+        vq.host_sees_all = o.ok;
     }
     if (!o.ok) {
         destroy_semaphore(ev->semaphore);   // never named by a submit: safe to destroy at once

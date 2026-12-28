@@ -40,7 +40,7 @@ credentials and prompt data. Review any backtraces for sensitive values before s
 | `--image FILE`, `--image-at N`, `--image-pad-id ID` | CLI, serve | | A picture for the one-shot prompt: its embedding block goes before the prompt token at index N (every `--image` needs an `--image-at`; they rise and stay inside the prompt). `--image-pad-id` is the prompt token that stands for a picture's rows (`--serve`; default the pack's). |
 | `--vision-external` | serve | off | The server takes images whose embeddings come from `basalt-vision --model FILE` (the server's `vision` with a GPU number starts it). |
 | `--list-flags` | engine | | Print the flags this build accepts and exit, touching no GPU; the server asks for them to check a config. |
-| `--list-backends` | engine | | Print each compiled-in backend with its probe result, devices, capabilities and implemented ops, then the backend `auto` would pick, and exit. The exit code is 0 when a backend is available, else 1. [Backends](../backends.md) |
+| `--list-backends` | engine | | Print each compiled-in backend with its probe result, devices, capabilities and implemented ops, then the backend `auto` would pick or why it refuses, and exit. The exit code is 0 when some device works, also a CPU one that `auto` does not take, else 1. [Backends](../backends.md) |
 | `--gpu-plan` | engine | | Print the `--gpu`, `--gpu-mode` and `--gpu-share` choice as JSON, with what the start would place on each card and in RAM ([the memory section](gpus.md#what-fits-the-plans-memory-section)), and exit. |
 | `--plan-reclaim-mib CARD:MIB,..` | engine | none | With `--gpu-plan`: memory per card, in MiB and by `--gpu` number, to count as free on top of what the driver reports, for a start that replaces processes running now (a server it restarts). [GPUs](gpus.md#a-start-that-replaces-a-running-server) |
 
@@ -231,6 +231,7 @@ Pass `--log-colors {auto,on,off}` (CLI or config) or set `BASALT_LOG_COLORS` (`a
 | Variable | What it does |
 | --- | --- |
 | `CUDA_VISIBLE_DEVICES` | Narrows the cards the engine sees; `gpu` numbers count within its list ([GPUs](gpus.md)). |
+| `CUDA_BINARY_LOADER_THREAD_COUNT` | When Basalt selects eager CUDA loading for concurrent prompt reads, it uses up to eight available physical CPU cores to prepare device code at startup. Setting this variable or `CUDA_MODULE_LOADING` explicitly leaves the loader thread count under your control. |
 | `CUBLAS_WORKSPACE_CONFIG` | When unset, adapters that supply their own cuBLAS workspaces (currently `qwen4exp` and `mistral5`) set `:16:8` for the default pool. An explicit value takes precedence; other adapters leave it unchanged. |
 | `NO_COLOR` | Set to any nonempty value (such as `1`) to disable [console colors](#console-colors) in the server when using `auto` mode. |
 | `BASALT_LOG_COLORS` | [Console color](#console-colors) mode when `--log-colors` is not passed: `auto` (default, also when unset or empty), `on`, or `off`. Any other nonempty value fails at startup when selected. |

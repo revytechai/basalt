@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <set>
+#include <string>
 
 namespace basalt::backend::vulkan_detail {
 
@@ -334,6 +336,14 @@ void DeviceProbe::read_matrix_support() {
     s.shapes.resize(n);
 }
 
+// a start lists the devices more than once (the choice of the backend, then the open): a line is said the first time only
+static bool said_first(const std::string& line) {
+    static std::mutex mu;
+    static std::set<std::string> said;
+    const std::lock_guard<std::mutex> lock(mu);
+    return said.insert(line).second;
+}
+
 void DeviceProbe::describe(int index) {
     DeviceDesc& d = pd.desc;
     d.index = index;
@@ -357,8 +367,8 @@ void DeviceProbe::describe(int index) {
         std::snprintf(bus, sizeof bus, "%04x:%02x:%02x.%x", (unsigned) pcip.pciDomain, (unsigned) pcip.pciBus, (unsigned) pcip.pciDevice, (unsigned) pcip.pciFunction);
         d.bus_id = bus;
     }
-    log::info(kLogTag, "device %d: %s: uuid %s, %s", d.index, d.name.c_str(), d.uuid.c_str(),
-              has_pci ? ("pci address " + d.bus_id).c_str() : "no pci address (VK_EXT_pci_bus_info is absent)");
+    const std::string line = "device " + std::to_string(d.index) + ": " + d.name + ": uuid " + d.uuid + ", " + (has_pci ? "pci address " + d.bus_id : "no pci address (VK_EXT_pci_bus_info is absent)");
+    if (said_first(line)) log::info(kLogTag, "%s", line.c_str());
 }
 
 void DeviceProbe::read_capabilities() {

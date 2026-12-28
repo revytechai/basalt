@@ -37,6 +37,8 @@ Each error is one line on standard error, `FILE: PLACE: MESSAGE`. With `--json` 
 - The engine flags under `engine` and in the model entries against the flags this binary lists (`--list-flags`).
 - The values of an engine flag that takes one of a few words (a Choice of the flag table, like `backend`: `auto`, `cuda` or `vulkan`) and of
   a whole-number flag: another word is an error with the flag table's own text (`--backend: auto, cuda or vulkan, got 'metal'`).
+- The effective `draft-vocab` for readable Qwen4-35B-A3B and Qwen3.8-Flash-Next packs, even with drafting off. A relative
+  vocabulary path uses the Basalt installation directory, just as at launch. The model's native loader validates the file's contents.
 
 What only a start finds out is not checked: that the model files exist, that the port is free, which GPUs are there.
 `basalt doctor --config FILE` checks those.

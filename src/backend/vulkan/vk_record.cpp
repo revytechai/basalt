@@ -103,6 +103,7 @@ Outcome VulkanDevice::replay(Queue& queue, Recording& recording) {
         Outcome o = drain();
         if (!o.ok) return o;
     }
+    q.host_sees_all = false;   // the recorded dispatches may write
     Outcome o = submit(q, rec->cb, {}, {}, false);
     if (o.ok) rec->in_flight = true;
     return o;

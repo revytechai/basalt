@@ -11,6 +11,7 @@
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/flag_table.hpp"
+#include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/process.hpp"
 #include "basalt/platform/system.hpp"
@@ -18,6 +19,7 @@
 #include "basalt/program/model_registry.hpp"
 #include "basalt/program/options.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -116,6 +118,16 @@ void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o, const cor
     if (!names.video_pad.empty()) o.video_pad_id = id_of(names.video_pad);
 }
 
+// a first word that is a command of its own: it runs here, before anything touches CUDA, and its exit code ends the program
+std::optional<int> subcommand(int argc, char** argv) {
+    if (argc < 2) return std::nullopt;
+    if (std::strcmp(argv[1], "--list-backends") == 0) return list_backends_command(std::vector<std::string>(argv + 2, argv + argc));   // before anything touches a card
+    if (std::strcmp(argv[1], "serve") == 0) return serve_subcommand(argc, argv);
+    if (std::strcmp(argv[1], "doctor") == 0) return doctor_subcommand(argc, argv);
+    if (std::strcmp(argv[1], "config") == 0) return config_subcommand(argc, argv);
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& out, const model::ModelAdapter*& adapter) {
@@ -133,10 +145,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         for (const char* flag : model::built_flag_names()) std::printf("%s\n", flag);
         return 0;
     }
-    if (argc >= 2 && std::strcmp(argv[1], "--list-backends") == 0) return list_backends_command(std::vector<std::string>(argv + 2, argv + argc));   // before anything touches a card
-    if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return serve_subcommand(argc, argv);
-    if (argc >= 2 && std::strcmp(argv[1], "doctor") == 0) return doctor_subcommand(argc, argv);
-    if (argc >= 2 && std::strcmp(argv[1], "config") == 0) return config_subcommand(argc, argv);
+    if (const auto code = subcommand(argc, argv)) return *code;
     basalt::platform::install_crash_handler();
     // if memory runs out the kernel ends this process first, not the rest of the machine
     basalt::platform::prefer_oom_victim();
@@ -197,8 +206,16 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     // Batched serving reads a prompt on its own thread while verify windows run.  A lazy kernel load on that thread
     // synchronizes the context and can wait on a window kernel that waits on the load, so batched serving of a model that
     // reads beside windows loads every kernel up front.  An explicit CUDA_MODULE_LOADING wins.
-    if (o.serve && o.batch >= 2 && (adapter == nullptr || adapter->reads_beside(o)) && !module_loading_set)
+    if (o.serve && o.batch >= 2 && (adapter == nullptr || adapter->reads_beside(o)) && !module_loading_set) {
         basalt::platform::set_env("CUDA_MODULE_LOADING", "EAGER");
+        // CUDA otherwise finalizes the engine and cuBLAS binaries on one CPU thread. Bound the work
+        // to the process's physical cores and stop at eight, where startup stopped improving.
+        if (!std::getenv("CUDA_BINARY_LOADER_THREAD_COUNT")) {
+            const size_t cores = basalt::platform::detect_cpu_topology(false).worker_cores.size();
+            if (cores > 1)
+                basalt::platform::set_env("CUDA_BINARY_LOADER_THREAD_COUNT", std::to_string(std::min<size_t>(cores, 8)));
+        }
+    }
     // cuBLAS allocates a default workspace pool with each handle. A model whose handles all run on workspaces of their
     // own never uses it, so it gets the smallest pool the cuBLAS guide names. Such a handle keeps that only while it sets
     // its workspace after every cublasSetStream (which resets the handle to the default pool). An explicit

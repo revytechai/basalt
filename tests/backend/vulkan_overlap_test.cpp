@@ -27,9 +27,10 @@ Counts counted(VulkanDevice& dev, bool on, const std::function<void()>& body) {
     dev.set_hazard_barriers(on);
     const uint64_t b0 = dev.barriers_recorded(), u0 = dev.commands_unbarriered();
     body();
+    const Counts made{dev.barriers_recorded() - b0, dev.commands_unbarriered() - u0};   // before the sync: it records a command of its own, the barrier to the host
     CHECK(dev.sync().ok);
     dev.set_hazard_barriers(false);
-    return {dev.barriers_recorded() - b0, dev.commands_unbarriered() - u0};
+    return made;
 }
 
 /// The five buffers the patterns work on, and the ops that read and write them.
@@ -124,11 +125,12 @@ void check_drop_counts(const Bench& w) {
     w.dev.drop_hazard_barrier_for_test(1);
     const uint64_t b0 = w.dev.barriers_recorded(), u0 = w.dev.commands_unbarriered();
     for (int i = 0; i < 3; ++i) w.sc(w.a);   // the first: its batch's barrier; the second: a conflict, dropped; the third: a conflict, barrier
+    const Counts made{w.dev.barriers_recorded() - b0, w.dev.commands_unbarriered() - u0};
     CHECK(w.dev.sync().ok);
     w.dev.set_hazard_barriers(false);
     w.dev.drop_hazard_barrier_for_test(0);
-    CHECK_MSG(w.dev.barriers_recorded() - b0 == 2 && w.dev.commands_unbarriered() - u0 == 1, "the dropped hazard: %llu barriers and %llu unbarriered", (unsigned long long) (w.dev.barriers_recorded() - b0),
-              (unsigned long long) (w.dev.commands_unbarriered() - u0));
+    CHECK_MSG(made.barriers == 2 && made.unbarriered == 1, "the dropped hazard: %llu barriers and %llu unbarriered", (unsigned long long) made.barriers,
+              (unsigned long long) made.unbarriered);
 }
 
 /// Without batching the setting changes nothing (every command is its own submit with its barrier).
@@ -138,10 +140,11 @@ void check_unbatched(const Bench& w) {
     const uint64_t b0 = w.dev.barriers_recorded(), u0 = w.dev.commands_unbarriered();
     w.sc(w.a);
     w.sc(w.b);
+    const Counts made{w.dev.barriers_recorded() - b0, w.dev.commands_unbarriered() - u0};
     CHECK(w.dev.sync().ok);
     w.dev.set_hazard_barriers(false);
-    CHECK_MSG(w.dev.barriers_recorded() - b0 == 2 && w.dev.commands_unbarriered() - u0 == 0, "no batching: %llu barriers and %llu unbarriered", (unsigned long long) (w.dev.barriers_recorded() - b0),
-              (unsigned long long) (w.dev.commands_unbarriered() - u0));
+    CHECK_MSG(made.barriers == 2 && made.unbarriered == 0, "no batching: %llu barriers and %llu unbarriered", (unsigned long long) made.barriers,
+              (unsigned long long) made.unbarriered);
 }
 
 }  // namespace

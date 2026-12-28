@@ -589,7 +589,9 @@ Outcome VulkanDevice::copy_cmd(VulkanQueue& q, const Binding& src, uint64_t src_
         // the copy, and what the shaders and copies before it wrote into memory the host reads: after the one wait that follows, the host may read all of it
         record_host_barrier(cb, q.compute);
     }
-    return submit(q, cb, {}, {});
+    o = submit(q, cb, {}, {});
+    q.host_sees_all = o.ok && host_reads_after;
+    return o;
 }
 
 Outcome VulkanDevice::upload(const Buffer& dst, uint64_t offset, const void* src, uint64_t bytes, Queue& queue) {

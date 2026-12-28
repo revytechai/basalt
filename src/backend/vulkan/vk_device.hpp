@@ -143,6 +143,7 @@ public:
     /// The hazard tracker (VulkanDevice::set_hazard_barriers): what the commands since the last barrier of the open batch read and write. A command is appended with no barrier before it unless it conflicts
     /// with one of those (it reads or writes what one wrote, or writes what one read); a barrier orders every command before it, so the sets start empty again after it.
     std::vector<AccessRange> since_reads, since_writes;
+    bool host_sees_all = true;   ///< no command since the last barrier to the host stage (VulkanDevice::show_host)
     bool host_writes_behind = false;   ///< a wait for the host was submitted (signal_from_host) and no command since: the next one is behind a barrier that names the host's writes
     std::vector<SyncPoint> batch_waits, batch_signals;   ///< what the batch's submission waits for before its first command and signals after its last
     bool batch_open() const { return batch_cb != VK_NULL_HANDLE || !batch_waits.empty() || !batch_signals.empty(); }
@@ -565,6 +566,7 @@ private:
     void apply_substitute(ShaderId& shader, uint32_t& groups_x, uint32_t& groups_y) const;   ///< set_shader_substitute
     /// The memory dependency that makes the device's writes visible to the HOST: what an event the host will wait on (record) carries, so the host's reads after the wait see them.
     void record_host_barrier(VkCommandBuffer cb, bool compute);
+    Outcome show_host(VulkanQueue& q);   ///< what the queue's work wrote becomes visible to the host once it is done: sync()
     /// The ordering before a command: the barrier, unless hazard barriers are on and the command conflicts with nothing since the last one (see begin_cb). `first`: the first command of a batch (always
     /// ordered after what was submitted before it).
     void order_before(VulkanQueue& q, VkCommandBuffer cb, const CommandAccess* acc, bool first);
