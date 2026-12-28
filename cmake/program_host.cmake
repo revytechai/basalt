@@ -129,9 +129,9 @@ if(BUILD_TESTING)
     set_tests_properties(no_cuda_choose_vulkan_test no_cuda_choose_vulkan_test_gpu PROPERTIES PASS_REGULAR_EXPRESSION "backend vulkan: no model was started on it")
     # the program cannot exit 77 for a test: where there is no driver, the loader's own words say so. The lavapipe entries skip on them only when this
     # configure found no lavapipe at all; one that was found and does not load is a failure
-    set(_no_driver no_cuda_list_backends_test_gpu no_cuda_choose_vulkan_test_gpu)
+    set(_no_driver no_cuda_list_backends_test_gpu vulkan_device_line_once_test_gpu no_cuda_choose_vulkan_test_gpu)
     if(NOT BASALT_LAVAPIPE_ICD)
-      list(APPEND _no_driver no_cuda_list_backends_test no_cuda_choose_vulkan_test)
+      list(APPEND _no_driver no_cuda_list_backends_test vulkan_device_line_once_test no_cuda_choose_vulkan_test)
     endif()
     set_tests_properties(${_no_driver} PROPERTIES SKIP_REGULAR_EXPRESSION "VK_ERROR_INCOMPATIBLE_DRIVER")
     # a device named on a machine whose loader finds no driver (no ICD configured): the refusal says why, with the loader's result and the hint, not only that no backend lists a device
