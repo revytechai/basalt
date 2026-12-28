@@ -55,20 +55,20 @@ Outcome op_quantize_q8_0(Device& d, Queue& q, Span x, Span out_q, Span rounded, 
 }
 
 /// The shader and the grid of a dense matvec of `n` rows over `tokens` activation rows: the plain one is a workgroup a (row, token); the 16-tokens form of the kernel plan (KernelChoices::dense_tokens),
-/// for more than one token, is a workgroup a (row, block of 16 tokens), so a weight word is read once for the 16.
+/// for more than one token, is a workgroup a (row, block of 16 tokens), or a (pair of rows, block) where `variant_rows` is 2, so a weight word is read once for the 16.
 struct DenseGrid {
     ShaderId shader;
     uint32_t gx = 0, gy = 0;
 };
 
-DenseGrid dense_grid(ShaderId plain, ShaderId variant, uint64_t n, uint64_t tokens) {
+DenseGrid dense_grid(ShaderId plain, ShaderId variant, uint64_t n, uint64_t tokens, uint64_t variant_rows) {
     DenseGrid g{plain};
     uint64_t per_row = tokens;
     if (variant != ShaderId::Count && tokens > 1) {
         g.shader = variant;
         per_row = ceil_div(tokens, VulkanDevice::KernelPlan::kDenseTokens);
     }
-    row_groups(n * per_row, g.gx, g.gy);
+    row_groups((g.shader == plain ? n : ceil_div(n, variant_rows)) * per_row, g.gx, g.gy);
     return g;
 }
 
@@ -78,11 +78,14 @@ ShaderId dense_variant(const VulkanDevice::KernelPlan& kp, ShaderId variant, uin
 /// The plain shader of a dense matvec and the 16-tokens one of the kernel plan (Count: none, or the activation cannot be read as vec4).
 struct DenseShaders {
     ShaderId plain, variant;
+    uint64_t variant_rows = 1;   ///< the matrix rows a workgroup of the variant takes
 };
+
+constexpr uint64_t kTwoRows = 2;   ///< dense_two_rows.glsl
 
 template <typename Push>
 Outcome dispatch_dense(VulkanDevice& dev, Queue& q, const DenseShaders& s, const Binding* b, uint32_t n_bindings, const Push& pc, uint64_t n, uint64_t tokens) {
-    const DenseGrid g = dense_grid(s.plain, s.variant, n, tokens);
+    const DenseGrid g = dense_grid(s.plain, s.variant, n, tokens, s.variant_rows);
     return dev.dispatch(vq(q), g.shader, b, n_bindings, &pc, sizeof pc, g.gx, g.gy);
 }
 
@@ -102,7 +105,7 @@ struct RowsCall {
 
 Outcome run_rows(VulkanDevice& dev, Queue& q, const RowsCall& c) {
     if (c.rows == 0) return {};
-    const DenseShaders shaders{c.plain, vec4_x(c.x_offset, c.x) ? dense_variant(dev.kernel_plan(), dev.kernel_plan().*c.variant, (uint64_t) c.tokens) : ShaderId::Count};
+    const DenseShaders shaders{c.plain, vec4_x(c.x_offset, c.x) ? dense_variant(dev.kernel_plan(), dev.kernel_plan().*c.variant, (uint64_t) c.tokens) : ShaderId::Count, kTwoRows};
     return for_row_windows(dev, c.op, *c.codes, [&](const Window& win, uint64_t r0, uint64_t n) {
         const Binding b[4] = {win.b, c.scales, c.x, c.y};
         const RowsPush pc{(uint32_t) c.K, (uint32_t) n, (uint32_t) win.delta, (uint32_t) (c.scales_at + r0), (uint32_t) c.x_offset, (uint32_t) (c.y_offset + r0), (uint32_t) c.tokens, (uint32_t) c.K,
@@ -156,7 +159,7 @@ Outcome matvec_bf16_impl(Device& d, Queue& q, Span w, Span x, Span y, int rows, 
         const Bf16Push pc{(uint32_t) K, (uint32_t) n, (uint32_t) win.delta, (uint32_t) x.offset, (uint32_t) (y.offset + r0), (uint32_t) tokens, (uint32_t) K, (uint32_t) rows};
         const VulkanDevice::KernelPlan& kp = dev.kernel_plan();
         if (dense_variant(kp, kp.dense_tok_bf16, (uint64_t) tokens) != ShaderId::Count && tokens > 1) {   // KernelChoices::dense_tokens: a window reads each weight once (a single token keeps the rows-a-workgroup form below)
-            const DenseGrid g = dense_grid(ShaderId::MatvecBf16, kp.dense_tok_bf16, n, (uint64_t) tokens);
+            const DenseGrid g = dense_grid(ShaderId::MatvecBf16, kp.dense_tok_bf16, n, (uint64_t) tokens, 1);
             return dev.dispatch(vq(q), g.shader, b, 3, &pc, sizeof pc, g.gx, g.gy);
         }
         uint32_t gx = 0, gy = 0;

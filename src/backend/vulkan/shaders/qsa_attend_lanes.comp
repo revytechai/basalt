@@ -34,9 +34,12 @@ const uint kLanes = 512u, kSlots = 64u, kHeadLanes = 8u;   // an invocation is s
 const uint kMaxG = 16u, kMaxChunk = 128u;
 const uint kNoBank = 0xFFFFFFFFu;                          // a cell that is not resident reads as zeros
 // 31 KiB of shared memory in all (a device guarantees 16 and has 32 or more; the op checks)
-shared float win[kSlots * kSlots];       // 64 dims of 64 cells: K at [dim][(cell + dim) % 64], V at [cell][dim]
-shared float sq[kMaxG * kSlots];         // the same 64 dims of the query heads
-shared float sp[kMaxG * kMaxChunk];      // the scores, then the weights
+const uint kFours = kSlots / 4u;
+// four neighbours of a chain in one load: K holds four dims of a cell at [dim / 4][(cell + dim / 4) % 64], V four cells of a dim at [cell / 4][dim]
+shared vec4 win[kFours * kSlots];
+shared vec4 sq[kMaxG * kFours];          // the same 64 dims of the query heads
+shared vec4 sp[kMaxG * kMaxChunk / 4u];  // the scores, then the weights
+#define SP(h, j) sp[((h) * kMaxChunk + (j)) >> 2u][(j) & 3u]
 shared float tree[kHeadLanes * kSlots];
 shared uint cell_bank[kMaxChunk];
 shared uint cell_row[kMaxChunk];
@@ -98,7 +101,11 @@ void load_window(bool values, uint j0, uint cells, uint d0) {
         const uint c = i / per_row, d = (i % per_row) * kPerRead;
         float x[kPerRead];
         read_row(values, j0 + c, d0 + d, x);
-        for (uint p = 0u; p < kPerRead; ++p) win[values ? c * kSlots + d + p : (d + p) * kSlots + ((c + d + p) & (kSlots - 1u))] = x[p];
+        for (uint p = 0u; p < kPerRead; ++p) {
+            const uint e = d + p, four = e >> 2u;
+            if (values) win[(c >> 2u) * kSlots + e][c & 3u] = x[p];
+            else win[four * kSlots + ((c + four) & (kSlots - 1u))][e & 3u] = x[p];
+        }
     }
 }
 
@@ -165,21 +172,30 @@ void main() {
         const uint cells = min(nvalid - j0, kSlots);
         float dots[2] = float[2](0.0, 0.0);
         for (uint d0 = 0u; d0 < hd; d0 += kSlots) {
-            for (uint i = t; i < G * kSlots; i += kLanes) sq[i] = q[q_base + (i / kSlots) * hd + d0 + i % kSlots];
+            for (uint i = t; i < G * kSlots; i += kLanes) sq[i >> 2u][i & 3u] = q[q_base + (i / kSlots) * hd + d0 + i % kSlots];
             load_window(false, j0, cells, d0);
             barrier();
             if (one && slot < cells) {
-                for (uint d = 0u; d < kSlots; ++d) {
-                    const float kv = win[d * kSlots + ((slot + d) & (kSlots - 1u))];
-                    dots[0] += sq[head * kSlots + d] * kv;
-                    if (two) dots[1] += sq[(head + kHeadLanes) * kSlots + d] * kv;
+                for (uint f = 0u; f < kFours; ++f) {
+                    const vec4 kv = win[f * kSlots + ((slot + f) & (kSlots - 1u))], qv = sq[head * kFours + f];
+                    dots[0] += qv.x * kv.x;
+                    dots[0] += qv.y * kv.y;
+                    dots[0] += qv.z * kv.z;
+                    dots[0] += qv.w * kv.w;
+                    if (two) {
+                        const vec4 q2 = sq[(head + kHeadLanes) * kFours + f];
+                        dots[1] += q2.x * kv.x;
+                        dots[1] += q2.y * kv.y;
+                        dots[1] += q2.z * kv.z;
+                        dots[1] += q2.w * kv.w;
+                    }
                 }
             }
             barrier();
         }
         if (one && slot < cells) {
-            sp[head * kMaxChunk + j0 + slot] = dots[0] * pc.scale;
-            if (two) sp[(head + kHeadLanes) * kMaxChunk + j0 + slot] = dots[1] * pc.scale;
+            SP(head, j0 + slot) = dots[0] * pc.scale;
+            if (two) SP(head + kHeadLanes, j0 + slot) = dots[1] * pc.scale;
         }
     }
     barrier();
@@ -189,13 +205,13 @@ void main() {
         const bool mine_too = hh < G;
         float mine = -1.0e30;
         if (mine_too)
-            for (uint j = slot; j < nvalid; j += kSlots) mine = max(mine, sp[hh * kMaxChunk + j]);
+            for (uint j = slot; j < nvalid; j += kSlots) mine = max(mine, SP(hh, j));
         const float m = heads_max(head, slot, mine);
         float sum = 0.0;
         if (mine_too)
             for (uint j = slot; j < nvalid; j += kSlots) {
-                const float p = exp(sp[hh * kMaxChunk + j] - m);
-                sp[hh * kMaxChunk + j] = p;
+                const float p = exp(SP(hh, j) - m);
+                SP(hh, j) = p;
                 sum += p;
             }
         const float l = heads_sum(head, slot, sum);
@@ -210,10 +226,25 @@ void main() {
             load_window(true, j0, cells, d0);
             barrier();
             if (one) {
-                for (uint j = 0u; j < cells; ++j) {
-                    const float vv = win[j * kSlots + slot];
-                    acc[0] += sp[head * kMaxChunk + j0 + j] * vv;
-                    if (two) acc[1] += sp[(head + kHeadLanes) * kMaxChunk + j0 + j] * vv;
+                uint j = 0u;
+                for (; j + 3u < cells; j += 4u) {
+                    const vec4 vv = win[(j >> 2u) * kSlots + slot], pv = sp[(head * kMaxChunk + j0 + j) >> 2u];
+                    acc[0] += pv.x * vv.x;
+                    acc[0] += pv.y * vv.y;
+                    acc[0] += pv.z * vv.z;
+                    acc[0] += pv.w * vv.w;
+                    if (two) {
+                        const vec4 p2 = sp[((head + kHeadLanes) * kMaxChunk + j0 + j) >> 2u];
+                        acc[1] += p2.x * vv.x;
+                        acc[1] += p2.y * vv.y;
+                        acc[1] += p2.z * vv.z;
+                        acc[1] += p2.w * vv.w;
+                    }
+                }
+                for (; j < cells; ++j) {
+                    const float vv = win[(j >> 2u) * kSlots + slot][j & 3u];
+                    acc[0] += SP(head, j0 + j) * vv;
+                    if (two) acc[1] += SP(head + kHeadLanes, j0 + j) * vv;
                 }
             }
             barrier();

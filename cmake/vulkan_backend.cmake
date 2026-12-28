@@ -17,6 +17,7 @@ set(_vk_headers "")
 # every shader with the options it is built with, one line each (name|source|options), for vulkan_shader_compile_test
 set(_vk_manifest ${_vk_gen}/shader_manifest.txt)
 file(WRITE ${_vk_manifest} "")
+file(GLOB _vk_shader_includes CONFIGURE_DEPENDS ${_vk_dir}/shaders/*.glsl)   # every shader is built again when one of them changes
 function(basalt_vulkan_shader name source)
   string(JOIN " " _opts ${ARGN})
   file(APPEND ${_vk_manifest} "${name}|${source}|${_opts}\n")
@@ -24,7 +25,7 @@ function(basalt_vulkan_shader name source)
   set(_hdr ${_vk_gen}/${name}.spv.h)
   add_custom_command(OUTPUT ${_spv}
     COMMAND ${BASALT_GLSLC} -fshader-stage=compute --target-env=vulkan1.1 -O -I ${_vk_dir}/shaders ${ARGN} -o ${_spv} ${_vk_dir}/shaders/${source}
-    DEPENDS ${_vk_dir}/shaders/${source} ${_vk_dir}/shaders/reduce.glsl ${_vk_dir}/shaders/q8_0.glsl ${_vk_dir}/shaders/fp4_decode.glsl ${_vk_dir}/shaders/tree64.glsl ${_vk_dir}/shaders/e4m3.glsl ${_vk_dir}/shaders/half_bits.glsl ${_vk_dir}/shaders/scale_bits.glsl ${_vk_dir}/shaders/q8_quant.glsl ${_vk_dir}/shaders/exact_div.glsl ${_vk_dir}/shaders/exact_exp.glsl ${_vk_dir}/shaders/moe_experts_common.glsl ${_vk_dir}/shaders/moe_experts_sizes.glsl ${_vk_dir}/shaders/moe_experts_tiles.glsl ${_vk_dir}/shaders/moe_experts_nvfp4.glsl
+    DEPENDS ${_vk_dir}/shaders/${source} ${_vk_shader_includes}
     COMMENT "glslc ${source} -> ${name}.spv" VERBATIM)
   add_custom_command(OUTPUT ${_hdr}
     COMMAND ${CMAKE_COMMAND} -DIN=${_spv} -DOUT=${_hdr} -DNAME=${name} -P ${CMAKE_CURRENT_LIST_DIR}/embed_spv.cmake

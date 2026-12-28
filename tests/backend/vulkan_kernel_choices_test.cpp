@@ -60,10 +60,19 @@ struct Experts {
     void free(VulkanDevice& dev) { dev.free(bank.buf); dev.free(table.buf); }
 };
 
+/// The routings the experts are run with: a decode token, two rows, a chunk and one expert.
+struct ExpertRouting {
+    const char* what;
+    std::vector<int32_t> ids;
+    int rows, k;
+};
+
 /// Runs gate/up then down for `ids` (pair = row * k + j, `rows` activation rows) with the selection active; returns both outputs.
+/// `before`: the activations start that many values into their buffers (a start that is no multiple of 4 has a path of its own in the kernels).
 /// The down op runs a second time over an h changed after the gate/up: the two results must differ, for the down op reads what the gate/up wrote.
-bool run_experts(VulkanDevice& dev, Experts& ex, const std::vector<int32_t>& ids, int rows, int k, std::vector<float>& h_out, std::vector<float>& y_out, std::string& why) {
-    const int P = (int) ids.size();
+bool run_experts(VulkanDevice& dev, Experts& ex, const ExpertRouting& r, std::vector<float>& h_out, std::vector<float>& y_out, std::string& why, size_t before = 0) {
+    const std::vector<int32_t>& ids = r.ids;
+    const int P = (int) ids.size(), rows = r.rows, k = r.k;
     const OpTable& t = dev.ops();
     Span ids_dev = upload_ints(dev, ids);
     Span plan = upload_ints(dev, std::vector<int32_t>((size_t) moe_plan_ints(P), 0));
@@ -83,8 +92,12 @@ bool run_experts(VulkanDevice& dev, Experts& ex, const std::vector<int32_t>& ids
     banks.group_max = 16;
     Span sorted = plan;
     sorted.count = (uint64_t) P;
-    Span x = upload_floats(dev, random_floats((size_t) rows * Experts::kN, -1.0f, 1.0f, 51));
-    Span h = upload_floats(dev, std::vector<float>((size_t) P * Experts::kFf, -7.0f)), y = upload_floats(dev, std::vector<float>((size_t) P * Experts::kN, -7.0f));
+    std::vector<float> values = random_floats((size_t) rows * Experts::kN, -1.0f, 1.0f, 51);
+    values.insert(values.begin(), before, 9.0f);
+    Span x = upload_floats(dev, values);
+    Span h = upload_floats(dev, std::vector<float>(before + (size_t) P * Experts::kFf, -7.0f));
+    for (Span* s : {&x, &h}) { s->offset += before; s->count -= before; }
+    Span y = upload_floats(dev, std::vector<float>((size_t) P * Experts::kN, -7.0f));
     o = t.moe_gate_up_banked(dev, dev.queue(), MoeGateUpBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = sorted, .x = x, .h = h, .pairs = P, .k = 1, .n_embd = Experts::kN, .n_ff = Experts::kFf, .swiglu_limit = 7.0f});
     if (o.ok) o = t.moe_down_banked(dev, dev.queue(), MoeDownBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = sorted, .h = h, .y = y, .pairs = P, .n_embd = Experts::kN, .n_ff = Experts::kFf});
     if (!o.ok) { why = o.why; return false; }
@@ -95,7 +108,7 @@ bool run_experts(VulkanDevice& dev, Experts& ex, const std::vector<int32_t>& ids
         // the control: the down op reads the gate/up's output. The h is changed after the gate/up, and the down op must give another y.
         std::vector<float> other((size_t) P * Experts::kFf);
         for (size_t i = 0; i < other.size(); ++i) other[i] = 1.5f + 0.25f * (float) (i % 5);
-        CHECK(dev.upload(h.buf, 0, other.data(), other.size() * sizeof(float), dev.queue()).ok);
+        CHECK(dev.upload(h.buf, before * sizeof(float), other.data(), other.size() * sizeof(float), dev.queue()).ok);
         Span y2 = upload_floats(dev, std::vector<float>((size_t) P * Experts::kN, -7.0f));
         const Outcome o2 = t.moe_down_banked(dev, dev.queue(), MoeDownBankedArgs{.fmt = ExpertFormat::Nvfp4, .banks = banks, .ids = sorted, .h = h, .y = y2, .pairs = P, .n_embd = Experts::kN, .n_ff = Experts::kFf});
         CHECK_MSG(o2.ok, "the control's down: %s", o2.why.c_str());
@@ -117,13 +130,6 @@ struct KernelSelection {
     KernelChoices c;
 };
 
-/// The routings the experts are run with: a decode token, two rows, a chunk and one expert.
-struct ExpertRouting {
-    const char* what;
-    std::vector<int32_t> ids;
-    int rows, k;
-};
-
 /// A bad request is refused by name; the default is the plain kernels.
 static void case_bad_request(VulkanDevice& dev) {
     KernelChoices bad;
@@ -137,6 +143,15 @@ static void case_bad_request(VulkanDevice& dev) {
     std::printf("%s\n", said.c_str());
 }
 
+/// The selection's experts with the activations 1 and 4 values into their buffers: the bits `h` and `y` of a start at 0.
+static void check_starts(VulkanDevice& dev, Experts& ex, const ExpertRouting& r, const char* selection, const std::vector<float>& h, const std::vector<float>& y) {
+    for (const size_t before : {(size_t) 1, (size_t) 4}) {
+        std::vector<float> h2, y2;
+        std::string why;
+        CHECK_MSG(run_experts(dev, ex, r, h2, y2, why, before) && same_bits(h, h2) && same_bits(y, y2), "%s experts (%s): other bits with the activations %zu values into their buffers. %s", selection, r.what, before, why.c_str());
+    }
+}
+
 /// The experts: the plain kernels and every selection give the same bits.
 static void case_experts(VulkanDevice& dev, Experts& ex, const std::vector<KernelSelection>& selections, const std::vector<ExpertRouting>& routings) {
     std::vector<std::vector<float>> base_h, base_y;
@@ -145,9 +160,10 @@ static void case_experts(VulkanDevice& dev, Experts& ex, const std::vector<Kerne
         for (const ExpertRouting& r : routings) {
             std::vector<float> h, y;
             std::string why;
-            const bool ok = run_experts(dev, ex, r.ids, r.rows, r.k, h, y, why);   // the control runs with it: the down op follows the gate/up
+            const bool ok = run_experts(dev, ex, r, h, y, why);   // the control runs with it: the down op follows the gate/up
             CHECK_MSG(ok, "plain experts (%s): %s", r.what, why.c_str());
             CHECK_MSG(ok && !any_nan(h) && !any_nan(y), "plain experts (%s): NaN in the output", r.what);
+            check_starts(dev, ex, r, "plain", h, y);
             base_h.push_back(h);
             base_y.push_back(y);
         }
@@ -161,11 +177,12 @@ static void case_experts(VulkanDevice& dev, Experts& ex, const std::vector<Kerne
         for (size_t i = 0; i < routings.size(); ++i) {
             std::vector<float> h, y;
             std::string why;
-            const bool ok = run_experts(dev, ex, routings[i].ids, routings[i].rows, routings[i].k, h, y, why);
+            const bool ok = run_experts(dev, ex, routings[i], h, y, why);
             CHECK_MSG(ok, "%s (%s): %s", s.name, routings[i].what, why.c_str());
             if (!ok) continue;
             CHECK_MSG(!any_nan(h) && !any_nan(y), "%s (%s): NaN in the output", s.name, routings[i].what);
             CHECK_MSG(same_bits(h, base_h[i]) && same_bits(y, base_y[i]), "%s (%s): not the plain kernels' bits", s.name, routings[i].what);
+            check_starts(dev, ex, routings[i], s.name, h, y);
         }
     }
     ex.free(dev);
