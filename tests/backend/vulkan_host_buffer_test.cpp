@@ -90,7 +90,7 @@ int main() {
         wrong = 0;
         for (size_t i = 0; i < kElements; ++i) wrong += mine[i] != -original[i];
         CHECK_MSG(wrong == 0, "the shader's writes did not reach the caller's memory: %zu wrong", wrong);
-        // again and again: without the barrier to the host in sync() a GB10 showed old values in about one start of this program in 100
+        // again and again: without a barrier to the host the program sees old values now and then, not every time
         const uint64_t barriers = vdev.host_barrier_commands();
         for (int round = 0; round < kRounds; ++round) {
             for (size_t i = 0; i < kElements; ++i) mine[i] = (float) (i + 1 + (size_t) round);

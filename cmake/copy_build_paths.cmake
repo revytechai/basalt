@@ -1,6 +1,6 @@
 # cmake/copy_build_paths.cmake - the build's last step for the record basalt-build.paths: copies the file configure wrote
 # (cmake/platform.cmake) beside the programs, mode 0644 whatever the umask, so a program run from its build folder finds
-# the source tree and the Python environment of its own build (src/platform/file.cpp reads it there, and believes it only
+# the source tree and the Python environment of its own build (src/platform/build_paths.cpp reads it there, and believes it only
 # when it names that very folder).
 #
 #   cmake -DRECORD=<build>/build-paths/basalt-build.paths -DBIN_DIR=<the programs' folder> -P cmake/copy_build_paths.cmake

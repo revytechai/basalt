@@ -64,7 +64,7 @@ add_library(platform STATIC
   ${BASALT_CMAKE_ROOT}/src/platform/file.cpp ${BASALT_CMAKE_ROOT}/src/platform/memory.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/memory_advise.cpp ${BASALT_CMAKE_ROOT}/src/platform/memory_available.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/direct_file.cpp ${BASALT_CMAKE_ROOT}/src/platform/direct_file_posix.cpp
-  ${BASALT_CMAKE_ROOT}/src/platform/process.cpp
+  ${BASALT_CMAKE_ROOT}/src/platform/process.cpp ${BASALT_CMAKE_ROOT}/src/platform/build_paths.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/mapped_file.cpp ${BASALT_CMAKE_ROOT}/src/platform/cpu.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/system.cpp ${BASALT_CMAKE_ROOT}/src/platform/dynlib.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/shared_memory.cpp ${BASALT_CMAKE_ROOT}/src/platform/log.cpp ${BASALT_CMAKE_ROOT}/src/platform/throw.cpp)
@@ -106,7 +106,7 @@ cmake_path(ABSOLUTE_PATH BASALT_BIN_DIR BASE_DIRECTORY "${CMAKE_BINARY_DIR}" NOR
 
 # A program in <build>/bin has no serve/ or data/ above it. It holds no path of the machine that built it: the build
 # writes the file basalt-build.paths (the source tree, the Python environment, and the folder of the programs it was
-# written for) as the last step, beside the programs, and install_root() reads it there (src/platform/file.cpp). The file
+# written for) as the last step, beside the programs, and install_root() reads it there (src/platform/build_paths.cpp). The file
 # is written here, at configure, into <build>/build-paths/, and copied beside the programs by the `build_paths` target
 # (cmake/copy_build_paths.cmake), which every shipped program depends on: no program, archive (tools/package_release.py
 # names its files), image (the Dockerfile names them) or `cmake --install` carries it. The one `venv=` line is added by
@@ -188,4 +188,8 @@ if(BUILD_TESTING)
   target_link_libraries(ram_guard_exit_test PRIVATE platform warnings)
   basalt_cpu_test(NAME ram_guard_exit_test COMMAND ram_guard_exit_test)
   set_tests_properties(ram_guard_exit_test PROPERTIES TIMEOUT 30)
+  add_executable(direct_file_backing_test tests/platform/direct_file_backing_test.cpp)
+  target_link_libraries(direct_file_backing_test PRIVATE platform warnings)
+  target_compile_definitions(direct_file_backing_test PRIVATE BASALT_TEST_TMPDIR="${CMAKE_CURRENT_BINARY_DIR}")
+  basalt_cpu_test(NAME direct_file_backing_test COMMAND direct_file_backing_test)
 endif()
