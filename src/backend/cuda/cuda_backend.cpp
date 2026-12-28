@@ -190,8 +190,8 @@ Outcome CudaDevice::download(const Buffer& b, uint64_t offset, void* dst, uint64
 
 Outcome CudaDevice::sync() {
     if (Outcome o = bind(); !o.ok) return o;
-    const cudaError_t e = cudaStreamSynchronize(queue_.stream);
-    return cuda_ok(e, "cudaStreamSynchronize");
+    const cudaError_t e = cudaDeviceSynchronize();   // every queue's work, not only the device's own queue's
+    return cuda_ok(e, "cudaDeviceSynchronize");
 }
 
 Outcome CudaDevice::make_queue(std::unique_ptr<Queue>& out, QueuePriority priority) {
@@ -350,7 +350,9 @@ public:
             e = cudaGetDeviceProperties(&p, i);
             if (e != cudaSuccess) {
                 out.clear();
-                return cuda_detail::fail("cudaGetDeviceProperties", e);
+                const Outcome failed = cuda_detail::fail("cudaGetDeviceProperties", e);
+                if (have_previous) (void) cudaSetDevice(previous);
+                return failed;
             }
             DeviceDesc d;
             d.index = i;
@@ -377,6 +379,7 @@ public:
             size_t free_b = 0, total_b = 0;
             if (cudaSetDevice(i) == cudaSuccess && basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess) {
                 d.caps.free_bytes = free_b;
+                d.caps.free_source = FreeBytesSource::Budget;
                 d.caps.total_bytes = total_b;
             } else {
                 (void) cudaGetLastError();

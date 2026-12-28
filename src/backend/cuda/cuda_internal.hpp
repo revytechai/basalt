@@ -45,6 +45,7 @@ public:
 /// An event the host completes: a stream waits for it through a host function that blocks until fire().
 class HostEvent : public Event {
 public:
+    ~HostEvent() override { (void) fire(); }   ///< let go unfired, it is completed: the stream behind it goes on
     bool ready() const override;
     Outcome wait() override;
     Outcome fire() override;

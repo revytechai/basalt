@@ -138,6 +138,18 @@ static void case_event(Device& d, Queue& q) {
     }
 }
 
+// sync() is about every queue of the device; and a host event that is let go unfired does not hold its queue for ever
+static void case_sync_and_a_dropped_host_event(Device& d) {
+    std::unique_ptr<Queue> other;
+    std::unique_ptr<Event> gate, behind;
+    CHECK(d.make_queue(other).ok && d.signal_from_host(*other, gate).ok && d.record(*other, behind).ok);
+    if (!behind) return;
+    CHECK(!behind->ready());   // the queue waits for the host
+    gate.reset();              // let go, never fired
+    CHECK(d.sync().ok);
+    CHECK(behind->ready());    // the other queue is done too when sync() returns
+}
+
 int main(int argc, char** argv) {
     bool red = false, expect_unified = false;
     for (int i = 1; i < argc; ++i) {
@@ -185,6 +197,7 @@ int main(int argc, char** argv) {
     case_rms_norm(rig);
     case_matmul(rig);
     case_event(d, q);
+    case_sync_and_a_dropped_host_event(d);
     if (g_fail == 0) std::printf("cuda_probe_test: ok\n");
     return g_fail == 0 ? 0 : 1;
 }
