@@ -80,6 +80,7 @@ static void the_values_of_the_flags() {
     }
     CHECK(check_start_flags({"--gpu"}, "", "0", "vulkan", "").refusals.empty());
     CHECK(check_start_flags({"--gpu"}, "", "0,1", "vulkan", "").refusals.size() == 1);
+    CHECK(check_start_flags({"--gpu"}, "", "1", "vulkan", "").refusals.size() == 1);   // never the first device in its place
     CHECK(check_start_flags({"--gpu"}, "", "ALL", "vulkan", "").refusals.size() == 1);
 }
 

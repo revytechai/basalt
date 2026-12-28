@@ -130,8 +130,8 @@ int main(int argc, char** argv) {
     // the model, then the cards as the run has them (cards, mode, shares), then `tail`: what a plan probe passes the engine
     const auto probe_args = [&](const std::string& model, const std::vector<std::string>& tail) {
         std::vector<std::string> v = {"--model", model, "--gpu", probe_gpu};
-        if (!o.backend.empty()) v.insert(v.end(), {"--backend", o.backend});   // the plan comes from the backend the run will use (a device other than CUDA's answers for itself)
-        for (const char* flag : {"--gpu-mode", "--gpu-share"})
+        // the plan comes from the backend and the device the run will use (a device other than CUDA's answers for itself), wherever they were set
+        for (const char* flag : {"--backend", "--device", "--gpu-mode", "--gpu-share"})
             if (has_arg(args, flag)) v.insert(v.end(), {flag, arg_value(args, flag)});
         v.insert(v.end(), tail.begin(), tail.end());
         return v;

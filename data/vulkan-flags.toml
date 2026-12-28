@@ -47,7 +47,7 @@ flags = ["kv"]
 [[group]]
 class = "honoured"
 check = "gpu"
-how = "one device: the card number is the backend's own (--device); a list or all of several is refused"
+how = "one device, chosen by --device: 0 is taken, another number, a list or all is refused"
 flags = ["gpu"]
 
 [[group]]

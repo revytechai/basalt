@@ -48,6 +48,6 @@ execute_process(COMMAND "${TOOL}" "${_pack}" --card-slots 256 --tokens ${_ids} -
                 RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
 message(STATUS "tool, exit ${_rc}:\n${_out}")
 string(REPLACE ";" " " _want "${_generate}")
-if(NOT _rc EQUAL 0 OR NOT "${_out}" MATCHES "${_want}")
+if(NOT _rc EQUAL 0 OR NOT "${_out}" MATCHES "(^|[^0-9 ]) *${_want} *(\n|$)")   # the whole list, no token before or after
   message(SEND_ERROR "the test tool's tokens are not '${_want}':\n${_out}${_err}")
 endif()

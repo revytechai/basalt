@@ -695,6 +695,15 @@ void refusals(md::ModelSession& s) {
     big.pos = 0;
     const md::Result cap = s.prefill_chunk(big);
     CHECK_MSG(!cap.ok() && cap.message.find("max-context") != std::string::npos, "past the cache: %s", cap.message.c_str());
+    // a position before the text, and drafts with no place to go: an error, not a throw
+    pr.images = nullptr;
+    pr.n_images = 0;
+    pr.pos = -1;
+    const md::Result before = s.prefill_chunk(pr);
+    CHECK_MSG(before.status == md::Status::Error && before.message.find("position -1") != std::string::npos, "position -1: %s", before.message.c_str());
+    int n = 7;
+    CHECK(s.draft_end(nullptr, nullptr, -1, n, {}).status == md::Status::Error && n == 0);
+    CHECK(s.draft_end(nullptr, nullptr, 4, n, {}).status == md::Status::Error);
 }
 
 }  // namespace

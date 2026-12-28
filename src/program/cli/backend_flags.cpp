@@ -2,7 +2,6 @@
 #include "backend_flags.hpp"
 
 #include <algorithm>
-#include <cctype>
 
 namespace basalt::program::cli {
 
@@ -13,11 +12,6 @@ const std::vector<BackendFlag> kFlags = {
 #include "backend_flags.inc"
 };
 #undef BASALT_VK_FLAG
-
-std::string lower(std::string s) {
-    for (char& c : s) c = (char) std::tolower((unsigned char) c);
-    return s;
-}
 
 }  // namespace
 
@@ -48,8 +42,9 @@ StartFlagVerdict check_start_flags(const std::vector<std::string>& given, const 
             v.notices.push_back(flag + ": ignored on " + where + ": " + f->text);
         } else if (f->check == FlagCheck::Kv && !kv.empty() && kv != "fp16" && kv != "int8") {
             v.refusals.push_back(flag + " " + kv + ": " + where + " runs the KV in fp16 and int8 only" + via);
-        } else if (f->check == FlagCheck::Gpu && (gpu.find(',') != std::string::npos || lower(gpu) == "all")) {
-            v.refusals.push_back(flag + " " + gpu + ": " + where + " runs one device (--device chooses it)" + via);
+        } else if (f->check == FlagCheck::Gpu && !gpu.empty() && gpu != "0") {
+            // the number of a CUDA card says nothing about another backend's devices: refused, never the first device in its place
+            v.refusals.push_back(flag + " " + gpu + ": " + where + " runs one device, and --device chooses it" + via);
         }
     }
     return v;

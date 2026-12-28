@@ -112,6 +112,7 @@ Result OpSession::failed_call(const std::string& why) {
 }
 
 Result OpSession::place(int64_t pos, int64_t n) {
+    if (pos < 0 || n < 0) return {Status::Error, label_ + ": no pass of " + std::to_string(n) + " tokens at position " + std::to_string(pos)};
     restoring_ = -1;   // a conversation whose restore stopped halfway: its cells stand past position 0 of an empty sequence, and are written over
     const int64_t here = failed_ ? (int64_t) history_.size() : model_.position();   // (a failed call's tokens were never kept)
     if (pos > here)
@@ -155,6 +156,8 @@ Result OpSession::draft_begin(int32_t anchor, int64_t pos, int n) {
 
 Result OpSession::draft_end(int32_t* ids, float* conf, int max_n, int& n, const DraftNeed& need) {
     (void) need;   // a block of drafts is made at once: there is no later one to leave out
+    n = 0;
+    if (max_n < 0 || (max_n > 0 && (ids == nullptr || conf == nullptr))) return {Status::Error, label_ + ": no place for " + std::to_string(max_n) + " drafts"};
     const double t0 = pace_.now();
     n = drafts_.end(ids, conf, max_n);
     pace_.drafting(pace_.now() - t0);
