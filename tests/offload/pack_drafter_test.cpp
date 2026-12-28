@@ -10,6 +10,9 @@
 #include "basalt/models/qwen4a3b/dflash2_pass.hpp"
 #include "basalt/models/qwen4a3b/op_options.hpp"
 
+#include <functional>
+#include <stdexcept>
+
 using namespace vkt;
 namespace q4 = basalt::models::qwen4a3b;
 using namespace tiny;
@@ -183,6 +186,24 @@ void starts(const std::filesystem::path& dir) {
     CHECK(has(q4::active_line(options(), E, own.said.drafts), "drafts: DFlash 2") && has(q4::active_line(options(), E), "drafts: off"));
 }
 
+// The fixture that teaches the small drafter a text: a text it cannot teach is refused before it is read out of bounds
+void taught_refuses() {
+    const Ids text{1, 2, 3, 4, 5};
+    const int32_t known = 1 << dflash2_pack::RANK;
+    const auto refuses = [](const std::function<void()>& f) {
+        try { f(); } catch (const std::invalid_argument&) { return true; } catch (...) { return false; }
+        return false;
+    };
+    CHECK_MSG(refuses([&] { Taught t(text, 0); }), "a reply of no tokens was taken");
+    CHECK_MSG(refuses([&] { Taught t(text, -1); }), "a reply of -1 tokens was taken");
+    CHECK_MSG(refuses([&] { Taught t(text, (int) text.size() + 1); }), "a reply longer than the text was taken");
+    CHECK_MSG(refuses([&] { Taught t({}, 1); }), "a text with no tokens was taken");
+    CHECK_MSG(refuses([&] { Taught t({1, 2, known}, 2); }), "a token outside the known ones was taken");
+    CHECK_MSG(refuses([&] { Taught t({-1, 2, 3}, 2); }), "a token below zero was taken");
+    Taught good(text, 3);   // a text the fixture can teach
+    CHECK(good.listed.size() >= 16);
+}
+
 }  // namespace
 
 int main() {
@@ -198,5 +219,6 @@ int main() {
     }
     starts(dir.path);
     other_kinds(dir.path);
+    taught_refuses();
     return finish("pack_drafter_test");
 }

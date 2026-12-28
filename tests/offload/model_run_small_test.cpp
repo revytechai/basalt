@@ -26,14 +26,15 @@ std::string g_self;
 /// What model_run wrote (its output and its log) and its exit code.
 struct Ran { int rc = -1; std::string log; };
 
-Ran run_with(const std::string& pack, std::vector<std::string> args) {
+/// What model_run wrote (its output and its log) and its exit code. `quiet`: the log is kept but not printed, for the runs that are meant to fail (their text would read as a failure of this test).
+Ran run_with(const std::string& pack, std::vector<std::string> args, bool quiet = false) {
     args.insert(args.begin(), {g_self, kAsModelRun, pack, "--tokens", "1,2,3,4,5,6,7,8", "--max-cells", "32", "--card-slots", "8", "--prefill-chunk", "16", "--sync-timeout-s", "120"});
     Ran r;
     const std::optional<std::string> out = basalt::platform::capture_output(args, true);
     if (!out) { std::printf("FAIL: %s did not start or gave no output\n", g_self.c_str()); ++vkt::g_fail; return r; }
     r.log = *out;
     if (const size_t at = r.log.rfind(kExitLine); at != std::string::npos) r.rc = std::atoi(r.log.c_str() + at + sizeof kExitLine - 1);
-    std::fputs(r.log.c_str(), stdout);
+    if (!quiet) std::fputs(r.log.c_str(), stdout);
     return r;
 }
 
@@ -80,6 +81,102 @@ void score_chunks(const std::string& pack, const std::filesystem::path& dir) {
     CHECK(run_with(pack, {"--stream-file", ids, "--prompt-len", "4", "--score-chunks", "--ppl-out", chunked, "--prefill-chunk", "1"}).rc == 2);
 }
 
+// The ops dump read back: the counts in the file are bounded by the file itself, so a file that claims more than it holds is refused and nothing big is allocated. The limit below is
+// what turns an allocation that would not fit into an error instead of the machine's memory.
+void ops_dump_bounds(const std::filesystem::path& dir) {
+    std::printf("== the ops dump's own counts\n");
+    const std::string many = (dir / "ops-many.bin").string(), wide = (dir / "ops-wide.bin").string();
+    const char magic[8] = {'B', 'O', 'P', 'S', '1', 0, 0, 0};
+    {   // the header, a step and a count of 0xffffffff: no record follows
+        std::ofstream f(many, std::ios::binary);
+        const int32_t step = 0;
+        const uint32_t count = 0xffffffffu;
+        f.write(magic, 8);
+        f.write((const char*) &step, 4);
+        f.write((const char*) &count, 4);
+    }
+    {   // one op whose values claim 1 << 28 floats: the file holds none of them
+        std::ofstream f(wide, std::ios::binary);
+        const int32_t step = 0;
+        const uint32_t count = 1;
+        const uint32_t len = 1, n = 1u << 28;
+        const int32_t layer = 0;
+        f.write(magic, 8);
+        f.write((const char*) &step, 4);
+        f.write((const char*) &count, 4);
+        f.write((const char*) &len, 4);
+        f.write("x", 1);
+        f.write((const char*) &layer, 4);
+        f.write((const char*) &n, 4);
+    }
+    struct rlimit lim;
+    CHECK(getrlimit(RLIMIT_AS, &lim) == 0);
+    const struct rlimit was = lim;
+    lim.rlim_cur = 2ull * 1024 * 1024 * 1024;
+    CHECK(setrlimit(RLIMIT_AS, &lim) == 0);
+    int step = 0;
+    std::vector<q4::TracedOp> ops;
+    CHECK_MSG(!read_ops(many, step, ops), "a dump claiming 0xffffffff ops was read");
+    CHECK_MSG(!read_ops(wide, step, ops), "a dump claiming an op of 1 << 28 values was read");
+    CHECK(setrlimit(RLIMIT_AS, &was) == 0);
+}
+
+// Two dumps compared: the one with an extra op is not the same work, and the comparison says so
+void compare_ops_counts(const std::filesystem::path& dir) {
+    std::printf("== two dumps compared\n");
+    const std::string a = (dir / "ops-a.bin").string(), b = (dir / "ops-b.bin").string();
+    const q4::TracedOp one{"matvec", 0, {1.0f, 2.0f}}, two{"add", 1, {3.0f}};
+    std::string why;
+    CHECK(write_ops(a, 0, {one}, why));
+    CHECK(write_ops(b, 0, {one, two}, why));
+    CHECK_MSG(compare_ops(a, a) == 0, "a dump against itself is not the same");
+    CHECK_MSG(compare_ops(a, b) == 1, "a dump with an extra op was called the same");
+    CHECK_MSG(compare_ops(b, a) == 1, "a dump with an op missing was called the same");
+}
+
+// The files the run writes: a path that cannot be written is a failure, not a file
+void unwritable_outputs(const std::string& pack, const std::filesystem::path& dir) {
+    std::printf("== the files the run writes\n");
+    const std::string bad = (dir / "no-such-folder" / "out.bin").string();
+    const std::string ids = (dir / "stream.ids").string();
+    std::ofstream(ids) << "1,2,3,4,5,6,7,8";
+    {
+        const Ran r = run_with(pack, {"--max-new", "1", "--logits", bad}, true);
+        CHECK_MSG(r.rc != 0, "--logits to a path that cannot be written: exit %d", r.rc);
+    }
+    {
+        const Ran r = run_with(pack, {"--max-new", "1", "--prompt-logits", bad}, true);
+        CHECK_MSG(r.rc != 0, "--prompt-logits to a path that cannot be written: exit %d", r.rc);
+    }
+    {
+        const Ran r = run_with(pack, {"--max-new", "1", "--prefill-chunk", "1", "--dump-ops", "0", "--ops-file", bad}, true);
+        CHECK_MSG(r.rc != 0, "--ops-file to a path that cannot be written: exit %d", r.rc);
+        CHECK_MSG(count(r.log, "written to") == 0, "the ops were reported as written");
+    }
+    {
+        const Ran r = run_with(pack, {"--stream-file", ids, "--prompt-len", "4", "--score-chunks", "--ppl-out", bad, "--prefill-chunk", "4"}, true);
+        CHECK_MSG(r.rc != 0, "--ppl-out to a path that cannot be written: exit %d", r.rc);
+    }
+}
+
+// The options whose value is not there, and the ones whose value is not one of the named: a usage error that names the option
+void usage_errors(const std::string& pack) {
+    std::printf("== the command line's values\n");
+    for (const char* opt : {"--card-slots", "--layer-budget-mib", "--max-cells", "--tokens", "--ple-io"}) {
+        const Ran r = run_with(pack, {opt}, true);
+        CHECK_MSG(r.rc == 2, "%s with no value: exit %d", opt, r.rc);
+        CHECK_MSG(r.log.find(opt) != std::string::npos, "%s with no value: the option is not named", opt);
+    }
+    {
+        const Ran r = run_with(pack, {"--card-slots", ""}, true);
+        CHECK_MSG(r.rc == 2 && r.log.find("--card-slots needs a value") != std::string::npos, "--card-slots with an empty value: exit %d", r.rc);
+    }
+    {
+        const Ran r = run_with(pack, {"--ple-io", "typo"}, true);
+        CHECK_MSG(r.rc == 2 && r.log.find("--ple-io is direct, ram or auto") != std::string::npos, "--ple-io with a value that is not one of the named: exit %d", r.rc);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -117,5 +214,9 @@ int main(int argc, char** argv) {
     }
     routes(pack, dir.path / "routes.txt");
     score_chunks(pack, dir.path);
+    ops_dump_bounds(dir.path);
+    compare_ops_counts(dir.path);
+    unwritable_outputs(pack, dir.path);
+    usage_errors(pack);
     return vkt::finish("model_run_small_test");
 }

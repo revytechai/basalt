@@ -43,7 +43,8 @@ struct RouterCopy {
     int n_layers = 0, n_expert = 0, n_embd = 0;
     std::vector<uint8_t> q;
     std::vector<float> s;
-    bool ok() const { return n_layers > 0 && n_expert > 0 && n_embd > 0 && n_embd % kRouterBlock == 0 && q.size() == (size_t) n_layers * n_expert * (n_embd / 2); }
+    bool ok() const { return n_layers > 0 && n_expert > 0 && n_embd > 0 && n_embd % kRouterBlock == 0 && q.size() == (size_t) n_layers * n_expert * (n_embd / 2) &&
+                                  s.size() == (size_t) n_layers * n_expert * (n_embd / kRouterBlock); }
 };
 /// The 4-bit copy of `rows` ([layer][expert][n_embd] f32): scale amax / 7 per 32 values, code lrintf(v / scale) clamped to +-7, plus 8.
 /// Empty (ok() false) when n_embd is not a multiple of 32.

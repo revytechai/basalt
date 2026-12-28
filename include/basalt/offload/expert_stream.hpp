@@ -77,8 +77,8 @@ public:
     const AheadStats& ahead_stats() const { return ahead_stats_; }
     /// Queues the blobs of `experts` of `layer` into ahead places, on the copy queue behind the gap (mark_gap first: refused, nothing queued, without
     /// one). Only experts in RAM and not on the card, not already ahead, and only as many as there are free or reusable places (a place whose blob
-    /// was used or resolved unused; one still waiting for its routing is not taken); `queued` says how many. A place is reused only behind the gap, so
-    /// the compute queue's reads of its old blob are done.
+    /// was used or resolved unused; one still waiting for its routing is not taken); `queued` says how many. A place is reused only behind a gap marked
+    /// after its old blob was located, so the compute queue's reads of that blob are done.
     backend::Outcome carry_ahead(int layer, const std::vector<int>& experts, int& queued);
     /// `layer`'s true routing arrived (`ids[0..k)`): the blobs ahead for it that were not routed to are freed (counted wasted).
     void resolve_ahead(int layer, const int32_t* ids, int k);
@@ -122,6 +122,7 @@ private:
         int layer = -1, expert = -1;     ///< -1: free
         bool pending = true;             ///< copied ahead and its routing not yet resolved
         uint64_t stamp = 0;
+        uint64_t read_gap = 0;           ///< the gap that was the last one when the compute read it (0: never read)
         std::unique_ptr<backend::Event> done;
     };
     int ahead_places_ = 0;
@@ -129,6 +130,7 @@ private:
     std::vector<AheadPlace> ahead_slot_;
     AheadStats ahead_stats_;
     uint64_t ahead_clock_ = 0;   ///< LRU stamps of the ahead places
+    uint64_t gap_no_ = 0;        ///< gaps marked so far
     int ahead_pick();
     backend::Buffer scratch_, table_;
     backend::HostBuffer staging_;

@@ -3,6 +3,7 @@
 // rows read from a synthetic pack's table range through both I/O paths (direct reads and the memory fallback), a range the file does not
 // hold refused with both sizes, and the row decode against the formulas. No device, no model.
 #include "synthetic_pack.hpp"
+#include "values_checksum.hpp"
 #include "basalt/offload/ple_rows.hpp"
 
 #include <cmath>
@@ -103,6 +104,15 @@ PleConsts tiny_consts() {
     return c;
 }
 
+struct Way { const char* name; PleIo mode; bool deny; bool expect_ram; };
+
+// the path in use is the one that was asked for: a direct request is served by direct reads, and a request that fell back to memory says why
+bool mode_as_asked(const Way& w, PleIo mode, const std::string& note) {
+    if (w.expect_ram) return mode == PleIo::Ram;
+    if (w.mode == PleIo::Direct) return mode == PleIo::Direct;
+    return mode == PleIo::Direct || (mode == PleIo::Ram && !note.empty());
+}
+
 }  // namespace
 
 // ---- the hash against golden values, and each trap observable
@@ -198,7 +208,6 @@ static void test_rows_each_path(TempDir& d) {
             expected_row((int) want_rows[(size_t) t * 16 + h], &want[((size_t) t * 16 + h) * 32]);
         }
     }
-    struct Way { const char* name; PleIo mode; bool deny; bool expect_ram; };
     const Way ways[] = {{"ram", PleIo::Ram, false, true}, {"direct", PleIo::Direct, false, false},
                         {"auto", PleIo::Auto, false, false}, {"auto with direct reads denied", PleIo::Auto, true, true}};
     for (const Way& w : ways) {
@@ -218,6 +227,7 @@ static void test_rows_each_path(TempDir& d) {
         CHECK(rows.rows() == (uint64_t) kPleRows && rows.row_bytes() == (uint32_t) kPleRowBytes && rows.dim() == 32 && rows.type_id() == 20);
         if (w.deny) CHECK(rows.mode() == PleIo::Ram && !rows.note().empty());
         if (w.mode == PleIo::Ram) CHECK(rows.mode() == PleIo::Ram && rows.note().empty());
+        CHECK(mode_as_asked(w, rows.mode(), rows.note()));
         std::vector<uint8_t> raw(3 * kPleRowBytes);
         const uint32_t ids[3] = {0, 999, 500};
         CHECK(rows.read(ids, 3, raw.data(), e));
@@ -282,6 +292,18 @@ static void test_row_decode() {
     CHECK(!ple_decode_row(1, raw, 32, got));   // F16 rows are not a table form
 }
 
+// ---- the fingerprint of the decoded values is order-sensitive: the sums alone cannot tell two vectors of values apart
+static void test_values_checksum() {
+    const std::vector<float> a = {1.0f, 2.0f}, b = {2.0f, 1.0f};
+    double sum_a = 0, abs_a = 0, sum_b = 0, abs_b = 0;
+    for (float v : a) { sum_a += v; abs_a += std::fabs((double) v); }
+    for (float v : b) { sum_b += v; abs_b += std::fabs((double) v); }
+    CHECK(sum_a == sum_b && abs_a == abs_b);   // the two aggregates the inspector printed are the same
+    CHECK(values::fnv1a_f32(a) != values::fnv1a_f32(b));   // the checksum is not
+    CHECK(values::fnv1a_f32(a) == values::fnv1a_f32(a));   // and the same values have the same checksum
+    CHECK(values::fnv1a_f32({}) == values::fnv1a_f32(std::vector<float>{}));
+}
+
 int main() {
     TempDir d;
     test_hash_golden();
@@ -289,6 +311,7 @@ int main() {
     test_rows_each_path(d);
     test_range_refused(d);
     test_row_decode();
+    test_values_checksum();
     if (g_fail) {
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
         return 1;

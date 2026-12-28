@@ -252,6 +252,9 @@ if(BUILD_TESTING)
       # the same adapter over a pack with STQ-Trellis experts, mixed rates in a layer (layout v8 per-expert types), written to disk
       basalt_vulkan_run(model_vulkan_stq_test model_vulkan_test stq)
       set_tests_properties(model_vulkan_stq_test PROPERTIES TIMEOUT 900)
+      # the same run repeated and with one knob changed: the logits and the tokens must be the first run's, bit for bit
+      basalt_vulkan_run(model_vulkan_determinism_test model_vulkan_test determinism)
+      set_tests_properties(model_vulkan_determinism_test PROPERTIES TIMEOUT 900)
       # a prompt in chunks of 16 and 128 rows leaves the token-by-token prompt's state, byte for byte (the running state, every attention layer's cells), both KV formats, NVFP4 and STQ
       # what plan_memory says a chunk of 2048 rows takes against what the open model takes of the device
       basalt_vulkan_run(model_vulkan_chunk_memory_test model_vulkan_test chunk-memory)

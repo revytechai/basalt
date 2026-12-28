@@ -65,6 +65,7 @@
 #include "speed_bench.hpp"
 #include "window_cost.hpp"
 #include "trace_compare.hpp"
+#include "checked_write.hpp"
 #include "vulkan_test.hpp"
 
 #include <sys/resource.h>
@@ -108,40 +109,47 @@ bool parse_ids(const std::string& text, std::vector<int>& out) {
 }  // namespace
 
 // ---- the per-op dump: a file of {name, layer, n, n floats} records
-void write_ops(const std::string& file, int step, const std::vector<q4::TracedOp>& ops) {
-    std::ofstream f(file, std::ios::binary);
-    const char magic[8] = {'B', 'O', 'P', 'S', '1', 0, 0, 0};
-    f.write(magic, 8);
-    const int32_t st = step;
-    const uint32_t count = (uint32_t) ops.size();
-    f.write((const char*) &st, 4);
-    f.write((const char*) &count, 4);
-    for (const q4::TracedOp& o : ops) {
-        const uint32_t len = (uint32_t) o.name.size(), n = (uint32_t) o.values.size();
-        const int32_t layer = o.layer;
-        f.write((const char*) &len, 4);
-        f.write(o.name.data(), len);
-        f.write((const char*) &layer, 4);
-        f.write((const char*) &n, 4);
-        f.write((const char*) o.values.data(), (std::streamsize) n * 4);
-    }
+bool write_ops(const std::string& file, int step, const std::vector<q4::TracedOp>& ops, std::string& why) {
+    return write_checked(file, [&](std::ofstream& f) {
+        const char magic[8] = {'B', 'O', 'P', 'S', '1', 0, 0, 0};
+        f.write(magic, 8);
+        const int32_t st = step;
+        const uint32_t count = (uint32_t) ops.size();
+        f.write((const char*) &st, 4);
+        f.write((const char*) &count, 4);
+        for (const q4::TracedOp& o : ops) {
+            const uint32_t len = (uint32_t) o.name.size(), n = (uint32_t) o.values.size();
+            const int32_t layer = o.layer;
+            f.write((const char*) &len, 4);
+            f.write(o.name.data(), len);
+            f.write((const char*) &layer, 4);
+            f.write((const char*) &n, 4);
+            f.write((const char*) o.values.data(), (std::streamsize) n * 4);
+        }
+    }, why);
 }
 
+// The dump read back: the counts are the file's own, so they are bounded by what is left of it: a file that claims more than it holds is refused before anything is allocated.
 bool read_ops(const std::string& file, int& step, std::vector<q4::TracedOp>& ops) {
-    std::ifstream f(file, std::ios::binary);
+    std::ifstream f(file, std::ios::binary | std::ios::ate);
+    const std::streamoff size = f.tellg();
+    f.seekg(0);
+    const auto left = [&f, size]() { const std::streamoff at = f.tellg(); return at < 0 ? std::streamoff(0) : size - at; };
     char magic[8];
     uint32_t count = 0;
-    if (!f.read(magic, 8) || std::memcmp(magic, "BOPS1", 5) != 0 || !f.read((char*) &step, 4) || !f.read((char*) &count, 4)) return false;
+    if (size < 16 || !f.read(magic, 8) || std::memcmp(magic, "BOPS1", 5) != 0 || !f.read((char*) &step, 4) || !f.read((char*) &count, 4)) return false;
+    if ((uint64_t) count > (uint64_t) left() / 16) return false;   // every record takes at least 16 bytes
     ops.resize(count);
     for (q4::TracedOp& o : ops) {
         uint32_t len = 0, n = 0;
         int32_t layer = 0;
-        if (!f.read((char*) &len, 4) || len > 256) return false;
+        if (!f.read((char*) &len, 4) || len > 256 || (uint64_t) len + 8 > (uint64_t) left()) return false;
         o.name.resize(len);
-        if (!f.read(&o.name[0], len) || !f.read((char*) &layer, 4) || !f.read((char*) &n, 4) || n > (1u << 28)) return false;
+        if (!f.read(&o.name[0], len) || !f.read((char*) &layer, 4) || !f.read((char*) &n, 4)) return false;
+        if ((uint64_t) n * 4 > (uint64_t) left()) return false;   // the values must be in the file
         o.layer = layer;
         o.values.resize(n);
-        if (!f.read((char*) o.values.data(), (std::streamsize) n * 4)) return false;
+        if (n && !f.read((char*) o.values.data(), (std::streamsize) n * 4)) return false;
     }
     return true;
 }
@@ -158,6 +166,7 @@ int compare_ops(const std::string& a_file, const std::string& b_file) {
     std::vector<q4::TracedOp> a, b;
     if (!read_ops(a_file, sa, a) || !read_ops(b_file, sb, b)) { std::printf("compare-ops: cannot read %s or %s as an ops dump\n", a_file.c_str(), b_file.c_str()); return 2; }
     std::printf("compare-ops: %s (step %d, %zu ops) against %s (step %d, %zu ops)\n", a_file.c_str(), sa, a.size(), b_file.c_str(), sb, b.size());
+    if (a.size() != b.size()) { std::printf("compare-ops: %s holds %zu ops and %s holds %zu: they are not the same work\n", a_file.c_str(), a.size(), b_file.c_str(), b.size()); return 1; }
     bool first = true;
     int differing = 0;
     for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
@@ -264,7 +273,11 @@ struct ArgCursor {
     int argc;
     char** argv;
     int i = 2;
-    const char* next() { return i + 1 < argc ? argv[++i] : ""; }
+    const char* missing = nullptr;   // the option whose value is not there: it is named in the refusal
+    const char* next() {
+        if (i + 1 >= argc || argv[i + 1][0] == '\0') { missing = argv[i]; return ""; }
+        return argv[++i];
+    }
 };
 
 // the sizes of the run: what the plan and the cache are asked for: 0 when `a` is not one of them, 1 taken, 2 refused (said)
@@ -315,7 +328,7 @@ int parse_formats(Cli& c, ArgCursor& args, const std::string& a) {
     else if (a == "--dense-act") { const std::string v = args.next(); if (v == "w8a8") c.opt.dense_act_w8a8 = true; else if (v != "f32") { std::fprintf(stderr, "model_run: --dense-act is f32 (the default) or w8a8\n"); return 2; } }
     else if (a == "--expert-act") { const std::string v = args.next(); if (v == "f16") c.opt.expert_act_f16 = true; else if (v != "q8") { std::fprintf(stderr, "model_run: --expert-act is q8 (the default) or f16\n"); return 2; } }
     else if (a == "--expert-kernel") { if (!parse_expert_kernel(args.next(), c.opt.expert_kernel)) { std::fprintf(stderr, "model_run: --expert-kernel is plain (the default), auto, fp16 or tile\n"); return 2; } }
-    else if (a == "--ple-io") { const std::string v = args.next(); c.opt.ple_io = v == "ram" ? off::PleIo::Ram : v == "direct" ? off::PleIo::Direct : off::PleIo::Auto; }
+    else if (a == "--ple-io") { const std::string v = args.next(); if (v == "ram") c.opt.ple_io = off::PleIo::Ram; else if (v == "direct") c.opt.ple_io = off::PleIo::Direct; else if (v == "auto") c.opt.ple_io = off::PleIo::Auto; else { std::fprintf(stderr, "model_run: --ple-io is direct, ram or auto\n"); return 2; } }
     else return 0;
     return 1;
 }
@@ -380,6 +393,7 @@ int parse_command_line(int argc, char** argv, Cli& c) {
         }
         if (taken == 2) return 2;
         if (taken == 0) { std::fprintf(stderr, "model_run: unknown argument %s\n", a.c_str()); return 2; }
+        if (args.missing != nullptr) { std::fprintf(stderr, "model_run: %s needs a value\n", args.missing); return 2; }
     }
     return 0;
 }
@@ -728,11 +742,12 @@ double log_probability(const float* l, size_t vocab, int32_t target) {
 }
 
 // `position TAB target TAB log probability` of each target under the trace's own logits, the form the parity bar reads
-void write_log_probabilities(const std::string& file, const tracecmp::Trace& trace, const std::vector<int32_t>& tg, size_t prompt_size) {
-    std::ofstream rows(file);
-    const size_t V = (size_t) trace.n_vocab;
-    for (int i = 0; i < trace.steps() && (size_t) i < tg.size(); ++i)
-        rows << (prompt_size - 1 + (size_t) i) << "\t" << tg[(size_t) i] << "\t" << log_probability(trace.logits.data() + (size_t) i * V, V, tg[(size_t) i]) << "\n";
+bool write_log_probabilities(const std::string& file, const tracecmp::Trace& trace, const std::vector<int32_t>& tg, size_t prompt_size, std::string& why) {
+    return write_checked(file, [&](std::ofstream& rows) {
+        const size_t V = (size_t) trace.n_vocab;
+        for (int i = 0; i < trace.steps() && (size_t) i < tg.size(); ++i)
+            rows << (prompt_size - 1 + (size_t) i) << "\t" << tg[(size_t) i] << "\t" << log_probability(trace.logits.data() + (size_t) i * V, V, tg[(size_t) i]) << "\n";
+    }, why);
 }
 
 // --score-chunks: the ids before the first scored position go through the prefill, then the rest in chunks whose every row gives its logits
@@ -750,6 +765,7 @@ int score_chunks_mode(Run& rt) {
     int pick = 0;
     if (!model.prefill(ids.data(), (int) first, nullptr, pick, rt.err)) { std::printf("FAILED in the prompt: %s\n", rt.err.c_str()); return 1; }
     std::ofstream rows(c.ppl_out);
+    if (!rows) { std::printf("FAILED: %s: cannot be written\n", c.ppl_out.c_str()); return 1; }
     std::vector<float> logits;
     double sum = 0;
     int chunks = 0;
@@ -779,6 +795,11 @@ std::function<bool(int, std::vector<float>*, int&, std::string&)> trace_step(Run
     };
 }
 
+// The log probability of each target under this run's own logits, written and checked.
+bool write_the_ppl_out(const Cli& c, const tracecmp::Trace& trace, const std::vector<int32_t>& targets, const tracecmp::Trace& teacher, std::string& why) {
+    return write_log_probabilities(c.ppl_out, trace, targets.empty() ? teacher.tokens : targets, c.prompt.size(), why);
+}
+
 // teacher-forced parity: the logits of each step written to a trace file
 int trace_mode(Run& rt) {
     Cli& c = rt.c;
@@ -799,7 +820,7 @@ int trace_mode(Run& rt) {
     const auto one = trace_step(rt, chunked);
     if (!tracecmp::record(one, c.prompt, n, (int64_t) model.vocab(), !targets.empty() ? &targets : c.teacher_file.empty() ? nullptr : &teacher.tokens, trace, err)) { std::printf("FAILED recording the trace: %s\n", err.c_str()); return 1; }
     if (!tracecmp::write_trace(c.trace_out, trace, err)) { std::printf("model_run: %s\n", err.c_str()); return 1; }
-    if (!c.ppl_out.empty()) write_log_probabilities(c.ppl_out, trace, !targets.empty() ? targets : teacher.tokens, c.prompt.size());   // the log probability of each target under this run's own logits
+    std::string why; if (!c.ppl_out.empty() && !write_the_ppl_out(c, trace, targets, teacher, why)) { std::printf("FAILED: %s\n", why.c_str()); return 1; }   // the log probability of each target under this run's own logits
     std::printf("the prompt of %zu ids was read %s\n", c.prompt.size(), chunked ? ("in chunks of " + std::to_string(c.opt.prefill_chunk)).c_str() : "one step each");
     std::printf("trace of %d steps written to %s in %.1f s%s; picks:", trace.steps(), c.trace_out.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t_rec).count(),
                 !targets.empty() ? " (the stream's own continuation as the teacher)" : c.teacher_file.empty() ? " (free-running)" : " (teacher-forced by the reference's tokens)");
@@ -858,7 +879,7 @@ bool the_plain_step(FreeRun& r, int token) {
     if (!r.model.step(token, &r.lg, r.greedy, r.err, dump ? &trace : nullptr)) return false;
     if (dump) {
         const std::string file = r.c.ops_file.empty() ? "ops-step" + std::to_string(r.step_no) + ".bin" : r.c.ops_file;
-        write_ops(file, r.step_no, trace.ops);
+        std::string why; if (!write_ops(file, r.step_no, trace.ops, why)) { std::printf("FAILED: %s\n", why.c_str()); return false; }
         std::printf("ops of step %d written to %s:\n", r.step_no, file.c_str());
         for (const q4::TracedOp& o : trace.ops) std::printf("  %-18s layer %2d  n %7zu  |x| %.9g\n", o.name.c_str(), o.layer, o.values.size(), l2(o.values));
     }
@@ -901,19 +922,25 @@ void the_summary(FreeRun& r, double s) {
                 (double) (r.c.prompt.size() + (size_t) r.c.max_new) / s, (long long) r.model.handoff_report().card_pairs, (long long) r.model.handoff_report().host_pairs);
 }
 
+// a row of logits written to `file`, where one was asked for; false: it could not be, and that was said
+bool written_or_said(const std::string& file, const std::vector<float>& logits) {
+    std::string why;
+    if (file.empty() || write_checked(file, [&](std::ofstream& f) { f.write((const char*) logits.data(), (std::streamsize) (logits.size() * 4)); }, why)) return true;
+    std::printf("FAILED: %s\n", why.c_str());
+    return false;
+}
+
 // the plain run: the prompt, then --max-new generated tokens greedily, the tokens printed
 int free_run_mode(Run& rt) {
     FreeRun r{rt.c, *rt.model, rt.err};
     const auto t1 = std::chrono::steady_clock::now();
     if (const int rc = open_the_routes_file(rt.c, r.routes); rc != 0) return rc;
     if (const int rc = the_prompt(r); rc != 0) return rc;
-    if (!rt.c.prompt_logits_file.empty()) std::ofstream(rt.c.prompt_logits_file, std::ios::binary).write((const char*) r.lg.data(), (std::streamsize) (r.lg.size() * 4));
+    if (!written_or_said(rt.c.prompt_logits_file, r.lg)) return 1;
     if (const int rc = the_generated_tokens(r); rc != 0) return rc;
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
     the_summary(r, s);
-    if (!rt.c.logits_file.empty()) {
-        std::ofstream(rt.c.logits_file, std::ios::binary).write((const char*) r.lg.data(), (std::streamsize) (r.lg.size() * 4));
-    }
+    if (!written_or_said(rt.c.logits_file, r.lg)) return 1;
     std::printf("HOST_EVENT_QUEUE whole_run peak_submits=%llu peak_commands=%llu max_events_open=%d\n", (unsigned long long) rt.e.dev->host_queue_peak().submits,
                 (unsigned long long) rt.e.dev->host_queue_peak().commands, rt.e.dev->host_queue_peak().events);   // the most made while a host event was open (one open stretch)
     return 0;

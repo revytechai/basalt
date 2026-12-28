@@ -115,7 +115,8 @@ public:
     backend::Outcome begin(int layer, backend::Span logits, backend::Span x, int rows);
     /// The host's side of the layer (see the header comment); returns when the host's rows are written and E is fired.
     backend::Outcome serve(int layer, HostHooks& hooks);
-    /// Waits for the layer's combine to have run on the queue; the rows are then in output().
+    /// Ends the layer. The rows are in output() for what is queued on the device's queue afterwards. The host may read them at once only when the layer was served by the host without
+    /// defer_done_wait: then this waits for the combine. Routed on the device, or with the wait deferred, a readback on the queue comes first.
     backend::Outcome finish();
     /// Routed on the device: what the plans of the passes since the last call had to say about their experts (MoePlanArgs::faults), as an error that names the layer; else ok. To be called when the
     /// pass was waited for, before anything it computed is used: a readback on the device's queue ends with the barrier this needs. Reads host memory, no command and no wait of its own.

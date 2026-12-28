@@ -503,13 +503,25 @@ struct RefExperts {
     }
 };
 
+// The layer's rows against the reference's: a row that is short or long is not the row, and the metric says so (as worst_rel does).
 double rel_err_rows(const std::vector<float>& got, const std::vector<double>& ref) {
+    if (got.size() != ref.size()) return INFINITY;
     double scale = 1e-30, worst = 0;
     for (double r : ref) scale = std::max(scale, std::fabs(r));
     for (size_t i = 0; i < ref.size() && i < got.size(); ++i) worst = std::max(worst, std::fabs((double) got[i] - ref[i]) / scale);
     return worst;
 }
 double rel_err_rows(const std::vector<float>& got, const std::vector<float>& ref) { return rel_err_rows(got, std::vector<double>(ref.begin(), ref.end())); }
+
+// The layer reference's metric: a row that is short or long is not the row, and the case that compares them refuses it (as the tolerance below is a number the metric is above).
+void metric_lengths() {
+    const std::vector<float> one{1.0f}, two{1.0f, 2.0f};
+    const std::vector<double> ref{1.0, 2.0};
+    const double tol = 1e-5;
+    CHECK_MSG(rel_err_rows(two, ref) <= tol, "the same rows are not within the tolerance");
+    CHECK_MSG(!(rel_err_rows(one, ref) <= tol), "a row shorter than the reference's was taken for it");
+    CHECK_MSG(!(rel_err_rows(two, one) <= tol), "a row longer than the reference's was taken for it");
+}
 
 }  // namespace
 
@@ -636,6 +648,7 @@ static void case_falsifiers(const LayerBase& ctx, const RunOut& half, const std:
 
 int main(int argc, char** argv) {
     g_stq = argc > 1 && std::string(argv[1]) == "stq";
+    metric_lengths();
     {   // the contract is bits that need a fused fma: a device that computes fma as two roundings is a skip with its reason
         Env probe_env;
         open_or_skip(probe_env);

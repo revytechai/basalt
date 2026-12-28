@@ -14,7 +14,7 @@ endif()
 # the n-gram rows of one token through the memory path and through direct reads (or the fallback): the same rows and the same values
 foreach(_io ram direct auto)
   execute_process(COMMAND "${INSPECT}" "${PACK}" --profile tiny --ple-io ${_io} --ple-token 21 --ple-prev -1 9 RESULT_VARIABLE _rc OUTPUT_VARIABLE _o)
-  string(REGEX MATCH "rows [0-9 ]+\n  decoded [^\n]*" _rows "${_o}")
+  string(REGEX MATCH "rows [0-9 ]+\n  decoded [^\n]*fnv1a [0-9a-f]+" _rows "${_o}")
   if(NOT _rc EQUAL 0 OR _rows STREQUAL "")
     message(FATAL_ERROR "pack_inspect_run_test: --ple-io ${_io} gave no rows (${_rc}):\n${_o}")
   endif()

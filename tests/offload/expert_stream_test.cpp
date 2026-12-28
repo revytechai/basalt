@@ -219,6 +219,13 @@ static void case_a_fetch() {
     CHECK(std::memcmp(back.data(), want.data(), kBlob) == 0);
     CHECK(stream.release_fetch().ok);
     CHECK(stream.fetch(1, 7, at).ok);
+    {   // a copy that takes longer than the host waits: the scratch stays in use
+        fake::Slow slow(50'000'000, 1'000'000);
+        CHECK(!stream.release_fetch().ok);
+        CHECK_MSG(!stream.fetch(1, 6, at).ok, "the scratch was given out while a copy into it runs");
+    }
+    CHECK(stream.release_fetch().ok);   // done by now: given back
+    CHECK(stream.fetch(1, 6, at).ok);
 }
 
 // the experts copied ahead: behind the gap, found at lookup with no copy then, a wrong prediction wastes bandwidth only, places reused cleanly
@@ -319,6 +326,9 @@ struct AheadRig {
     }
     CHECK(stream.locate(1, 5, loc).ok && !loc.ahead);   // the old key is gone
     CHECK(stream.release_fetch().ok);
+    // all four were read since the last gap: that gap does not cover the reads, so none is taken until another is marked
+    CHECK_MSG(stream.carry_ahead(1, {7}, more).ok && more == 0, "a place was reused behind a gap older than its last read");
+    CHECK(stream.mark_gap().ok && stream.carry_ahead(1, {7}, more).ok && more == 1);
     }
 };
 

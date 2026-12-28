@@ -5,6 +5,7 @@
 #include "basalt/backend/op_drafter.hpp"
 #include "basalt/backend/op_model.hpp"
 #include "basalt/models/qwen4a3b/vulkan_model.hpp"
+#include "drafter_context.hpp"
 
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -146,11 +147,16 @@ struct KnowingDrafter final : basalt::backend::OpDrafter {
         if (n < 1 || n > drafts_a_call) note("asked for " + std::to_string(n) + " drafts");
         ask_ = n;
         next_ = nullptr;
-        for (const std::vector<int32_t>& t : texts)
-            if (next_ == nullptr && (int64_t) t.size() > pos && t[(size_t) pos] == anchor && std::equal(context.begin(), context.end(), t.begin() + (std::ptrdiff_t) from)) {
-                next_ = t.data() + pos + 1;
-                room_ = (int) ((int64_t) t.size() - pos - 1);
-            }
+        bool short_text = false;   // a text that holds fewer tokens than the drafter has read
+        for (const std::vector<int32_t>& t : texts) {
+            if (next_ != nullptr) break;
+            if ((int64_t) t.size() <= pos || t[(size_t) pos] != anchor) continue;
+            if (!context_fits(t, from, context.size())) { short_text = true; continue; }
+            if (!context_matches(t, context, from)) continue;
+            next_ = t.data() + pos + 1;
+            room_ = (int) ((int64_t) t.size() - pos - 1);
+        }
+        if (next_ == nullptr && short_text) note("the drafter has read " + std::to_string(context.size()) + " tokens and no text holds them");
         lost += next_ == nullptr;
         return !fails(fail_begin_in, err);
     }

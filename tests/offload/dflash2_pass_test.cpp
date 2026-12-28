@@ -7,6 +7,8 @@
 
 #include "basalt/models/qwen4a3b/dflash2_pass.hpp"
 
+#include <algorithm>
+
 namespace q4 = basalt::models::qwen4a3b;
 namespace core = basalt::core;
 using namespace vkt;
@@ -74,6 +76,10 @@ std::vector<float> hidden_states(int first, int rows) {
     return v;
 }
 
+// The tokens a draft may be: the list the drafter was given and the ones the text used since. A draft of any other token is a fault, whatever its score: the drafter must honour the list.
+// An empty list is every token: the drafter then scores the whole vocabulary, as the reference in double does.
+bool eligible_token(const std::vector<int32_t>& eligible, int32_t id) { return eligible.empty() || std::find(eligible.begin(), eligible.end(), id) != eligible.end(); }
+
 struct Pair {   // the drafter on the device and the one in double, told the same things
     VulkanDevice& dev;
     const char* name;
@@ -82,6 +88,8 @@ struct Pair {   // the drafter on the device and the one in double, told the sam
     int64_t at = 0;
     static constexpr double kTie = 0.02;   // two scores this close: the ring's f16 keys and values and the head's int8 row move a score by about as much
     int written = 0, compared = 0, ties = 0, unlisted = 0;   // drafts of an even token, which the list of the odd ones lacks
+    int outside = 0;   // drafts of a token the eligible set does not have: a fault, whatever the score
+    std::vector<int32_t> eligible;   // the tokens a draft may be: the list the drafter was given, and the ones the text used since
     double worst = 0, worst_chance = 0;
 
     Pair(VulkanDevice& d, const char* what, const Target& target, const q4::Dflash2Weights& w) : dev(d), name(what) {
@@ -92,6 +100,13 @@ struct Pair {   // the drafter on the device and the one in double, told the sam
         CHECK_MSG(ref.load(w, err) && pass.open(dev, w, spans, err), "%s: %s", name, err.c_str());
         CHECK_MSG(pass.device_bytes() == q4::Dflash2Pass::plan_bytes(w, (int) VOCAB), "%s: it took %llu bytes, the plan says %llu", name, (unsigned long long) pass.device_bytes(),
                   (unsigned long long) q4::Dflash2Pass::plan_bytes(w, (int) VOCAB));
+        eligible = w.listed;
+    }
+    /// The tokens the text used: the drafter may draft them too.
+    template <class Range>
+    void note(const Range& ids) {
+        for (const int32_t id : ids)
+            if (!eligible_token(eligible, id)) eligible.push_back(id);
     }
     void restart(int64_t pos) {
         pass.reset();
@@ -112,6 +127,7 @@ struct Pair {   // the drafter on the device and the one in double, told the sam
     void draft(int32_t anchor, int n) {
         std::string err;
         q4::Dflash2Drafts got;
+        if (!eligible_token(eligible, anchor)) eligible.push_back(anchor);   // the drafter notes its anchor: it may draft it
         const bool ok = pass.draft(anchor, at, n, got, err);
         CHECK_MSG(ok, "%s: %s", name, err.c_str());
         if (!ok) return;
@@ -133,6 +149,10 @@ struct Pair {   // the drafter on the device and the one in double, told the sam
             unlisted += got.ids[t] == want.ids[t] && got.ids[t] % 2 == 0;
             if (got.ids[t] == want.ids[t]) continue;
             std::printf("%s: draft %zu at %lld is token %d, in double %d, whose score is %.3g above the next\n", name, t, (long long) at, got.ids[t], want.ids[t], want.margin[t]);
+            // a token the eligible set does not have is a fault, whatever its score: the tolerance below is for the arithmetic's rounding, not for a different candidate set
+            const bool in_list = eligible_token(eligible, got.ids[t]);
+            if (!in_list) ++outside;
+            CHECK_MSG(in_list, "%s: draft %zu at %lld is token %d, which the %zu eligible tokens do not have", name, t, (long long) at, got.ids[t], eligible.size());
             CHECK_MSG(want.margin[t] < kTie, "%s", name);
             ++ties;
             break;   // the drafts after it follow another token
@@ -172,7 +192,8 @@ void through_a_text(Pair& p, int64_t from) {
 void refuses(Pair& p) {
     std::string err;
     q4::Dflash2Drafts d;
-    const Span s = on_device(p.dev, hidden_states(0, 1), Dtype::F32);
+    const uint64_t live_before = p.dev.live_buffers();
+    Span s = on_device(p.dev, hidden_states(0, 1), Dtype::F32);
     CHECK(!p.pass.commit(s, p.at + 1, 1, err) && has(err, "after the tokens up to"));
     CHECK(!p.pass.commit(s, p.at, 17, err) && has(err, "a commit of 17 rows"));
     CHECK(!p.pass.commit(s, p.at, 0, err));
@@ -180,6 +201,10 @@ void refuses(Pair& p) {
     CHECK(!p.pass.draft(5, p.at, 8, d, err) && !p.pass.draft(5, p.at, 0, d, err) && !p.pass.draft((int32_t) VOCAB, p.at, 7, d, err) && !p.pass.draft(-1, p.at, 7, d, err));
     p.pass.reset();
     CHECK(!p.pass.draft(5, p.at, 7, d, err));
+    // the span is the test's: none of the commits took it, so it is let go here
+    CHECK(p.dev.sync().ok);
+    p.dev.free(s.buf);
+    CHECK_MSG(p.dev.live_buffers() == live_before, "the refusals left %llu device buffers behind", (unsigned long long) (p.dev.live_buffers() - live_before));
 }
 
 }  // namespace
@@ -203,8 +228,10 @@ int main() {
     const int32_t used[] = {2, 7, 40, 40, 82, 118, 206, 298};   // a prompt's, listed and not
     listed.pass.note(used, (int) std::size(used));
     for (const int32_t id : used) listed.ref.note(id);
+    listed.note(used);   // the tokens the text used: a draft may be one of them
     through_a_text(listed, 3);
     CHECK_MSG(listed.unlisted > 0, "no draft was a token the list lacks: the noted ones were not tried");
+    CHECK_MSG(listed.outside == 0, "%d drafts were a token the eligible set does not have", listed.outside);
     listed.done();
     odd.resize(16);   // as many as the candidates, so the worst of them count too: a row without a token must not take their place
     Pair few(*e.dev, "sixteen listed", target, weights(files, pack, {}, odd));
@@ -212,7 +239,16 @@ int main() {
     few.commit(9);
     few.draft(1, 7);
     few.draft(3, 7);
+    // every draft of the sixteen listed tokens is one of those sixteen
+    CHECK_MSG(few.compared > 0 && few.outside == 0, "sixteen listed: %d of %d drafts were not one of the sixteen listed tokens", few.outside, few.compared);
     few.done();
+    // the fault case: a draft of a token the list does not have, with a score within the tie of the reference's pick: the membership check refuses it
+    {
+        const int32_t unlisted_id = 0;   // even: the sixteen listed tokens do not have it
+        const double margin = 0.001;    // within the tie: the score is not what refuses it
+        CHECK_MSG(margin < Pair::kTie, "the fault case: the margin is not within the tie");
+        CHECK_MSG(!eligible_token(odd, unlisted_id), "the fault case: a token the list does not have was taken for one of its own");
+    }
     Pair open(*e.dev, "not causal", target, weights(files, pack, {{"causal", "false"}}, {}));
     through_a_text(open, 0);
     open.done();

@@ -610,7 +610,7 @@ struct OpTable {
     /// y[r] = w[r] . x with w Q8_0 rows of K (a multiple of 32), x and y f32.
     Op<Span, Span, Span, int, int> matvec_q8_0 = nullptr;   ///< w, x, y, rows, K
     /// out[i] = row ids[i] (I32) of `table` (f16 or Q8_0 rows of `dim`), widened to f32.
-    Op<Span, Span, Span, int, int> embed_gather = nullptr;   ///< table, ids, out, n_ids, dim; an id outside the table gives a row of zeros
+    Op<Span, Span, Span, int, int> embed_gather = nullptr;   ///< table, ids, out, n_ids, dim; an id outside the table gives a row of zeros, a table without a row is refused
     /// sum = x + y; out = rms_norm(sum) * w, per row of n (the residual add fused with the norm that follows it).
     Op<const AddRmsNormArgs&> add_rms_norm = nullptr;
     /// out[i] = silu(gate[i]) * up[i] over n; out may be gate.

@@ -142,6 +142,33 @@ static void test_manifest_runs(const Trace& c256, const Trace& c128) {
     CHECK(!ok && text.find("FAIL  heldout  c perplexity") != std::string::npos && text.find("PASS  prose  a median KL") != std::string::npos);
 }
 
+// the perplexity clause compares texts: rows with the same probabilities but another target (or another position) are not the same text, and the clause says so
+static void test_rows_must_match() {
+    const std::string dir = manifest_dir();
+    std::string err;
+    const auto rows = [&](const std::string& path, double lp, long target_of) {
+        std::ofstream f(path);
+        for (int i = 0; i < 50; ++i) f << (63 + i) << "\t" << target_of + i << "\t" << lp << "\t4.1\t5:-1.0\n";
+    };
+    rows(dir + "r256", std::log(0.25), 100);
+    rows(dir + "r128", std::log(0.25) - 0.03, 100);
+    rows(dir + "rv_other_target", std::log(0.25) - 0.004, 900);   // the same probabilities, other targets
+    {   // the same targets, other positions
+        std::ofstream f(dir + "rv_other_pos");
+        for (int i = 0; i < 50; ++i) f << (963 + i) << "\t" << (100 + i) << "\t" << std::log(0.25) - 0.004 << "\t4.1\t5:-1.0\n";
+    }
+    write_manifest(dir, "ppl heldout cuda256=" + dir + "r256 cuda128=" + dir + "r128 vulkan=" + dir + "rv_other_target\n");
+    auto cs = parity::run_manifest(dir + "m.txt", err);
+    bool ok = false;
+    std::string text = parity::text_of(cs, ok);
+    CHECK(err.empty() && cs.size() == 1 && !ok && text.find("FAIL  heldout  c perplexity") != std::string::npos && text.find("different texts") != std::string::npos);
+    write_manifest(dir, "ppl heldout cuda256=" + dir + "r256 cuda128=" + dir + "r128 vulkan=" + dir + "rv_other_pos\n");
+    cs = parity::run_manifest(dir + "m.txt", err);
+    text = parity::text_of(cs, ok);
+    CHECK(err.empty() && !ok && text.find("different texts") != std::string::npos);
+    for (const char* n : {"rv_other_target", "rv_other_pos", "m.txt"}) std::remove((dir + n).c_str());
+}
+
 // the manifest itself: a missing key, an unknown line, an unreadable file, a row that is not a number, an empty manifest
 static void test_manifest_errors() {
     const std::string dir = manifest_dir();
@@ -170,6 +197,7 @@ int main() {
     test_incomparable(c256, c128);
     test_perplexity();
     test_manifest_runs(c256, c128);
+    test_rows_must_match();
     test_manifest_errors();
     if (g_fail == 0) std::printf("parity_bar_test: ok\n");
     return g_fail == 0 ? 0 : 1;

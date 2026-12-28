@@ -305,9 +305,10 @@ static void case_overlapping_dense_i8(const TempDir& d) {
 // (the bundle is the pack's device form; it has no test of its own, so the case lives here, beside the pack it is filled from)
 static void case_the_bundle_of_a_promoted_f16(const TempDir& d) {
     // two halves in the f16 subnormal range, promoted to f32 in the pack's dense pool
-    const uint16_t halves[2] = {0x0001, 0x03ff};   // 2^-24 and 1023 * 2^-24
+    const uint16_t halves[4] = {0x0001, 0x03ff, 0x7c00, 0xfc00};   // 2^-24 and 1023 * 2^-24, and the two infinities
     const auto half_to_float = [](uint16_t h) {
         const int e = (h >> 10) & 31, m = h & 1023;
+        if (e == 31) return (h & 0x8000) ? -INFINITY : INFINITY;
         const float v = e == 0 ? std::ldexp((float) m, -24) : std::ldexp(1.0f + (float) m / 1024.0f, e - 15);
         return (h & 0x8000) ? -v : v;
     };
@@ -321,20 +322,42 @@ static void case_the_bundle_of_a_promoted_f16(const TempDir& d) {
     Spec s;
     s.dense_pool = true;
     s.dense_data = pool;
-    s.dense_index = "# dense index v3\nblk.0.promoted_f16.weight 0 3 0 8 0 8 2 1\n";
+    s.dense_index = "# dense index v3\nblk.0.promoted_f16.weight 0 3 0 16 0 16 4 1\n";
     Pack pack;
     std::string err;
     CHECK(open_spec(d.path, s, kTiny, pack, err));
     CHECK(pack.dense.size() == 1 && pack.dense[0].name == "blk.0.promoted_f16.weight" && pack.dense[0].kind == 3);
     offload::LayerBundles b(pack, 1);
-    CHECK(b.add_dense(0, "blk.0.promoted_f16.weight", offload::ItemForm::F16, 2).ok);
+    CHECK(b.add_dense(0, "blk.0.promoted_f16.weight", offload::ItemForm::F16, 4).ok);
     std::vector<uint8_t> bytes(b.bytes(0));
-    CHECK(bytes.size() == 256);   // the item's four bytes, aligned
+    CHECK(bytes.size() == 256);   // the item's eight bytes, aligned
     CHECK(b.fill(0, bytes.data(), bytes.size()).ok);
     // the two halves are the ones the pool held
+    for (int i = 2; i < 4; ++i) CHECK_MSG((bytes[2 * i] | (bytes[2 * i + 1] << 8)) == halves[i], "the bundle holds %02x%02x for the infinity %04x\n", bytes[2 * i + 1], bytes[2 * i], halves[i]);
     const uint16_t got0 = (uint16_t) (bytes[0] | (bytes[1] << 8));
     const uint16_t got1 = (uint16_t) (bytes[2] | (bytes[3] << 8));
     CHECK_MSG(got0 == halves[0] && got1 == halves[1], "the bundle holds halves %04x and %04x, the pool held %04x and %04x\n", got0, got1, halves[0], halves[1]);
+}
+
+// ---- a Q8_0 item behind another one: its span starts at its own bytes; an int8 tensor with fp16 scales is refused by name
+static void case_the_bundle_keeps_q8_blocks_whole(const TempDir& d) {
+    Pack pack;
+    std::string err;
+    CHECK(open_spec(d.path, Spec{}, kTiny, pack, err));
+    for (offload::SourceTensor& t : pack.tensors)
+        if (t.name == "blk.0.ssm_a") { t.type_id = 8; t.bytes = 34; t.shape = {32}; }   // one Q8_0 block
+    offload::LayerBundles b(pack, 1);
+    CHECK(b.add_source(0, "blk.0.attn_norm.weight", 0).ok && b.add_source(0, "blk.0.ssm_a", 32).ok && b.add_i8(0, "blk.0.attn_q.weight").ok);
+    const offload::BundleItem* it = b.find(0, "blk.0.ssm_a");
+    CHECK(it != nullptr && it->offset > 0 && it->offset % 256 == 0);
+    if (it != nullptr) {
+        const uint64_t elements = b.span(0, "blk.0.ssm_a", basalt::backend::Buffer{}).offset;
+        CHECK_MSG(elements % 32 == 0 && elements / 32 * 34 == it->offset, "the span starts at byte %llu, the item at %llu\n", (unsigned long long) (elements / 32 * 34), (unsigned long long) it->offset);
+    }
+    pack.dense_i8[0].scale_bytes = 2;
+    offload::LayerBundles c(pack, 1);
+    const auto o = c.add_i8(0, "blk.0.attn_q.weight");
+    CHECK(!o.ok && has(o.why, "fp16"));
 }
 
 int main(int argc, char** argv) {
@@ -349,6 +372,7 @@ int main(int argc, char** argv) {
     case_layout_text_refusals();
     case_overlapping_dense_i8(d);
     case_the_bundle_of_a_promoted_f16(d);
+    case_the_bundle_keeps_q8_blocks_whole(d);
     case_the_table_against_the_engines_constants(argc, argv);
 #ifdef BASALT_TEST_ENGINE_LAYOUT
     case_the_engines_layout_parser_as_oracle();

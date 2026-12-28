@@ -4,7 +4,7 @@
 //   predictor_test chance_gate     the falsifier: the hit-rate floor applied to a predictor at chance; it must FAIL (the ctest entry
 //                                  predictor_chance_gate_test expects that)
 //   predictor_test score_bench     the scorers' time at Qwen4's size (not a ctest entry)
-//   predictor_test bench_file <path> [direct|buffered]   the same two readers on regions of an existing large file (cold reads)
+//   predictor_test bench_file <path> [direct|buffered]   the same two readers on regions of an existing large file (cold reads); a file too small for the experts it names is refused with a nonzero status
 //   predictor_test bench <dir> [direct|buffered]   the prefetch on a pack file written in <dir>: direct and buffered reads (not a ctest entry)
 //
 // The synthetic model: routers of n_expert rows per layer, and per token a stream of layer inputs x_0, x_1, ... with x_(l+1) = a x_l +
@@ -23,8 +23,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef BASALT_TEST_TMPDIR
@@ -157,6 +159,11 @@ void test_codes() {
     for (float& v : rows) v = (float) r.normal() * 3.0f;
     for (int i = 0; i < 32; ++i) rows[(size_t) 64 + i] = 0.0f;   // an all-zero block: scale 0, codes 8
     const off::RouterCopy rc = off::make_router_copy(rows.data(), 1, 3, 64);
+    {
+        off::RouterCopy no_scales = rc;
+        no_scales.s.clear();
+        CHECK(rc.ok() && !no_scales.ok());   // the scores read the scales too
+    }
     CHECK(rc.ok() && rc.q.size() == 3 * 32 && rc.s.size() == 3 * 2);
     bool same = rc.ok();
     for (int e = 0; e < 3 && same; ++e)
@@ -675,18 +682,34 @@ void bench(const std::string& dir, const std::string& part) {
 
 // an existing large file read as a pack of one layer of experts of an NVFP4 size at an unaligned start: the cold-read rates of the direct
 // reader and of buffered pread over disjoint regions of it (what is already in the file cache is not told apart here: the caller reads the
-// file system's own counters around each part)
-void bench_file(const std::string& path, const std::string& part) {
+// file system's own counters around each part). False with a reason when the file is too small for the experts the benchmark names: no read
+// is planned and no home is laid out. Everything it says goes to `out` (stdout), so a caller can keep it.
+int bench_file(const std::string& path, const std::string& part, std::FILE* out = stdout) {
     constexpr uint64_t kBlob = 1769488;
+    constexpr int kRounds = 8;   // the rounds the benchmark runs
+    // the experts the direct path names: 1 + round * 10 + i, for every round and the prefetch budget
+    constexpr int kNamed = 1 + (kRounds - 1) * 10 + off::kPrefetchBudget - 1;
     const int fd = platform::open_fd_utf8(path);
     uint64_t size = 0;
-    if (fd < 0 || !platform::fd_size(fd, size)) { std::fprintf(stderr, "cannot open %s\n", path.c_str()); return; }
-    const int n = (int) ((size - 4096) / kBlob);
+    if (fd < 0 || !platform::fd_size(fd, size)) { std::fprintf(out, "cannot open %s\n", path.c_str()); return 1; }
+    // the size before it is subtracted: a file shorter than the header's blob has no expert in it, and the subtraction would wrap
+    if (size < 4096 + kBlob) {
+        std::fprintf(out, "%s: %llu bytes: a benchmark file holds at least %llu\n", path.c_str(), (unsigned long long) size,
+                     (unsigned long long) (4096 + kBlob));
+        return 1;
+    }
+    const uint64_t blobs = (size - 4096) / kBlob;   // checked above, so the subtraction cannot wrap
+    if (blobs <= (uint64_t) kNamed) {
+        std::fprintf(out, "%s: %llu experts: the benchmark names the expert %d, so the file holds at least %d\n", path.c_str(),
+                     (unsigned long long) blobs, kNamed, kNamed + 1);
+        return 1;
+    }
+    const int n = (int) blobs;
     off::FileLayout lay;
     lay.n_layers = 1;
     lay.n_expert = n;
     for (int e = 0; e < n; ++e) { lay.offset.push_back(100 + (uint64_t) e * kBlob); lay.bytes.push_back(kBlob); }
-    std::printf("bench file: %s, %.1f MiB, %d blobs of %.2f MiB\n", path.c_str(), size / 1048576.0, n, kBlob / 1048576.0);
+    std::fprintf(out, "bench file: %s, %.1f MiB, %d blobs of %.2f MiB\n", path.c_str(), size / 1048576.0, n, kBlob / 1048576.0);
     const int half = n / 2;
     if (part != "buffered") {
         off::Prefetcher pf(lay, 16);
@@ -707,8 +730,8 @@ void bench_file(const std::string& path, const std::string& part) {
             for (int e : named) { const uint8_t* b = nullptr; if (pf.find(0, e, b, err) == off::Prefetcher::State::Ready) pf.release(0, e); }
         }
         const double sec = seconds_since(t1);
-        std::printf("direct (FileReads, O_DIRECT %s): %d experts (%.1f MiB) in %.3f s = %.2f GiB/s, %.1f ms an expert\n", pf.counters().issued > 0 ? "asked" : "-", done,
-                    done * kBlob / 1048576.0, sec, done * (double) kBlob / sec / 1073741824.0, 1000.0 * sec / std::max(done, 1));
+        std::fprintf(out, "direct (FileReads, O_DIRECT %s): %d experts (%.1f MiB) in %.3f s = %.2f GiB/s, %.1f ms an expert\n", pf.counters().issued > 0 ? "asked" : "-", done,
+                     done * kBlob / 1048576.0, sec, done * (double) kBlob / sec / 1073741824.0, 1000.0 * sec / std::max(done, 1));
     }
     if (part != "direct") {
         std::vector<uint8_t> buf(kBlob);
@@ -724,8 +747,54 @@ void bench_file(const std::string& path, const std::string& part) {
                 ++cnt;
             }
         const double sec = seconds_since(t1);
-        std::printf("buffered pread, one thread: %d experts (%.1f MiB) in %.3f s = %.2f GiB/s\n", cnt, bytes / 1048576.0, sec, bytes / sec / 1073741824.0);
+        std::fprintf(out, "buffered pread, one thread: %d experts (%.1f MiB) in %.3f s = %.2f GiB/s\n", cnt, bytes / 1048576.0, sec, bytes / sec / 1073741824.0);
     }
+    return 0;
+}
+
+// a file the benchmark cannot read is refused, and nothing is planned: an empty file and a file of one blob
+void test_bench_file_refuses(const std::string& dir) {
+    constexpr uint64_t kBlob = 1769488;
+    const std::string empty = dir + "/predictor_bench_empty.bin";
+    const std::string one = dir + "/predictor_bench_one.bin";
+    const auto write = [&](const std::string& path, uint64_t bytes) {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return false;
+        const std::vector<uint8_t> zeros((size_t) std::min<uint64_t>(bytes, 65536), 0);
+        uint64_t left = bytes;
+        while (left > 0) {
+            const size_t n = (size_t) std::min<uint64_t>(left, zeros.size());
+            if (std::fwrite(zeros.data(), 1, n, f) != n) { std::fclose(f); return false; }
+            left -= n;
+        }
+        std::fclose(f);
+        return true;
+    };
+    CHECK(write(empty, 0) && write(one, 4096 + kBlob));
+    // what the benchmark said, and the status it gave
+    const auto run = [&](const std::string& path) {
+        const std::string log = path + ".out";
+        std::FILE* f = std::fopen(log.c_str(), "w");
+        std::pair<int, std::string> r(1, "the log could not be made");
+        if (f != nullptr) {
+            const int rc = bench_file(path, "both", f);
+            std::fclose(f);
+            std::ifstream in(log);
+            r = {rc, std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>())};
+            (void) platform::remove_file(log);
+        }
+        return r;
+    };
+    const auto e = run(empty);
+    CHECK_MSG(e.first != 0, "an empty file: the benchmark returned %d", e.first);
+    CHECK(e.second.find("bench file:") == std::string::npos);   // the benchmark did not run
+    CHECK(e.second.find("at least") != std::string::npos);
+    const auto o = run(one);
+    CHECK_MSG(o.first != 0, "a file of one blob: the benchmark returned %d", o.first);
+    CHECK(o.second.find("bench file:") == std::string::npos);
+    CHECK(o.second.find("experts") != std::string::npos);
+    (void) platform::remove_file(empty);
+    (void) platform::remove_file(one);
 }
 
 }  // namespace
@@ -735,13 +804,14 @@ int main(int argc, char** argv) {
     const std::string dir = argc > 2 ? argv[2] : BASALT_TEST_TMPDIR;
     if (mode == "chance_gate") chance_gate();
     else if (mode == "score_bench") { score_bench(); return 0; }
-    else if (mode == "bench_file" && argc > 2) { bench_file(argv[2], argc > 3 ? argv[3] : "both"); return 0; }
+    else if (mode == "bench_file" && argc > 2) { return bench_file(argv[2], argc > 3 ? argv[3] : "both"); }
     else if (mode == "bench") { bench(dir, argc > 3 ? argv[3] : "both"); return 0; }
     else if (mode.empty()) {
         test_scores();
         test_scorer_bits();
         test_hit_rate();
         test_prefetch(dir);
+        test_bench_file_refuses(dir);
     } else {
         std::fprintf(stderr, "usage: predictor_test [chance_gate | bench <dir>]\n");
         return 2;

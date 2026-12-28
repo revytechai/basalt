@@ -10,6 +10,7 @@
 #include "basalt/offload/pack_reader.hpp"
 #include "basalt/offload/ple_rows.hpp"
 #include "basalt/platform/clock.hpp"
+#include "values_checksum.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -155,7 +156,8 @@ static bool print_rows(const Pack& pack, const Args& a) {
     std::printf("n-gram rows of token %d (prev %d %d) via %s%s%s: first read %.0f us, rows", a.token, a.prev[0], a.prev[1],
                 rows.mode() == PleIo::Ram ? "memory" : "direct reads", rows.note().empty() ? "" : " - ", rows.note().c_str(), us);
     for (uint32_t id : ids) std::printf(" %u", id);
-    std::printf("\n  decoded %zu values: sum %.6g, sum of magnitudes %.6g\n", emb.size(), sum, abs_sum);
+    std::printf("\n  decoded %zu values: sum %.6g, sum of magnitudes %.6g, fnv1a %016llx\n", emb.size(), sum, abs_sum,
+                (unsigned long long) values::fnv1a_f32(emb));
     return true;
 }
 

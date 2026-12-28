@@ -31,6 +31,7 @@ namespace {
 // (observed on lavapipe: 5e-8 and 5e-7; the bound leaves room for another driver's fused multiply-adds and exponent)
 constexpr double kLogitTol = 1e-4;
 constexpr double kStackTol = 1e-4;
+constexpr double kMixerTol = kStackTol;   // the final mixer reads the stack: its row is held to the same bound
 constexpr double kFalsifierFactor = 20;
 constexpr int kPrompt = 4, kGenerate = 10, kSteps = kPrompt + kGenerate;
 constexpr int kPromptIds[kPrompt] = {17, 201, 33, 5};
@@ -165,8 +166,8 @@ struct DeviceRun {
     std::vector<std::vector<float>> stacks, xn2s;
     std::vector<int32_t> step_ids;
 
-    DeviceRun(Trace& trace, VulkanDevice& d, const Weights& weights, const cpu::NativeFmt& fmt, const std::vector<float>& rope_table, synth::Pack& p, off::PleRows& rows)
-        : tr(trace), dev(d), t(d.ops()), q(d.queue()), w(weights), f(fmt), rope(rope_table), pack(p), ple(rows) {}
+    DeviceRun(Trace& trace, VulkanDevice& d, const OpTable& table, const Weights& weights, const cpu::NativeFmt& fmt, const std::vector<float>& rope_table, synth::Pack& p, off::PleRows& rows)
+        : tr(trace), dev(d), t(table), q(d.queue()), w(weights), f(fmt), rope(rope_table), pack(p), ple(rows) {}
 
     void fail(const std::string& why) { tr.ok = false; tr.why = why; }
     Span keep(Span s) { all.push_back(s); return s; }
@@ -494,23 +495,31 @@ void DeviceRun::finish() {
 bool has_block_ops(const OpTable& t) { return t.hc_read && t.hc_write && t.ple_block && t.matvec_bf16 && t.rms_norm_rows && t.swiglu && t.scale && t.add && t.rope; }
 bool has_attention_ops(const OpTable& t) {
     return t.gdn_alpha_beta && t.gdn_conv_silu_l2 && t.gdn_step_norm && t.kv_append && t.idx_key_append_pool && t.qsa_block_scores && t.qsa_block_topk && t.qsa_attend_splitk &&
-           t.qsa_gate_apply;
+           t.qsa_merge && t.qsa_gate_apply;   // the sparse layer's attention merges the split's partials before the gate: without it the layer cannot run
 }
 bool has_head_ops(const OpTable& t) { return t.embed_gather && t.head_i8_w8a8 && t.argmax && t.sample; }
 
-Trace run_device(int card_slots, bool zero_rows, const Weights& w, const cpu::NativeFmt& f, const std::vector<float>& rope, synth::Pack& pack, off::PleRows& ple) {
+Trace run_device(int card_slots, bool zero_rows, const Weights& w, const cpu::NativeFmt& f, const std::vector<float>& rope, synth::Pack& pack, off::PleRows& ple, bool without_merge = false) {
     Trace tr;
     Env e;
     open_or_skip(e);
     VulkanDevice& dev = *e.dev;
     dev.set_lifetime_check(true);
-    const OpTable& t = dev.ops();
-    if (!op_present(dev, has_block_ops(t) && has_attention_ops(t) && has_head_ops(t), "the ops of the model")) {
+    OpTable broken = dev.ops();
+    const OpTable* t = &dev.ops();
+    if (without_merge) {   // the device's own table, without the one op the sparse layer's attention needs
+        broken.qsa_merge = nullptr;
+        t = &broken;
+    }
+    const bool supported = has_block_ops(*t) && has_attention_ops(*t) && has_head_ops(*t);
+    if (!supported) {
+        if (!without_merge) op_present(dev, false, "the ops of the model");   // the device's own table: the test cannot run without them
         tr.ok = false;
+        tr.why = "the op table has not every op the model's forward needs";
         return tr;
     }
     {
-        DeviceRun run(tr, dev, w, f, rope, pack, ple);
+        DeviceRun run(tr, dev, *t, w, f, rope, pack, ple);
         if (!run.open_experts(card_slots, zero_rows)) return tr;
         run.upload_layers();
         run.upload_head_and_ple();
@@ -538,7 +547,7 @@ struct RefExperts : RefExpertsBase {
 };
 
 struct Result {
-    double worst_logit = 0, worst_stack = 0;
+    double worst_logit = 0, worst_stack = 0, worst_head = 0;
     int ids_wrong = 0, argmax_wrong = 0;
     double min_margin = 1e30;
     std::vector<std::vector<double>> logits;
@@ -560,6 +569,8 @@ void tally_greedy_pick(Result& r, const std::vector<double>& lg, const Trace& de
 }
 
 // the reference over the tokens the device fed, with the device's normed rows for the experts and the head
+// `head_from_device`: the reference scores the device's own final mixer row instead of its own (a diagnostic: the head's int8 rounding reads the device's row); the reference's own row is
+// always compared with the device's, so a final mixer that returns the wrong row is caught either way
 Result reference_run(const Weights& w, const std::vector<float>& rope, RefExperts& ex, const Trace& dev, bool select_all, bool skip_ple, bool compare_ids,
                      bool head_from_device) {
     Result r;
@@ -573,6 +584,8 @@ Result reference_run(const Weights& w, const std::vector<float>& rope, RefExpert
         const std::vector<double> lg = forward_ref(m, dev.tokens[(size_t) step], step, dev.ple_emb[(size_t) step], &xn2s, head_from_device ? &dev.head_in[(size_t) step] : nullptr);
         r.logits.push_back(lg);
         r.worst_logit = std::max(r.worst_logit, rel_err(dev.logits[(size_t) step], lg));
+        // the reference's own final mixer against the device's: the row the head read, which the reference computes for itself
+        r.worst_head = std::max(r.worst_head, rel_err(dev.head_in[(size_t) step], m.last_head_in));
         for (int l = 0; l < LAYERS; ++l) r.worst_stack = std::max(r.worst_stack, rel_err(dev.stacks[(size_t) step][(size_t) l], m.after_layer[(size_t) l]));
         if (compare_ids && !same_selection(dev.ids[(size_t) step], m.last_ids)) ++r.ids_wrong;
         tally_greedy_pick(r, lg, dev, step);
@@ -592,11 +605,12 @@ struct Fixture {
 
 // the device against the double reference: logits and stacks within their tolerances, the selected cells, the greedy pick and its margin
 void check_against_double(const Result& ref) {
-    std::printf("against double: worst logit %.3g (tolerance %.0e), worst stack %.3g (%.0e); the sparse layer's selected cells differ at %d of %d steps; "
+    std::printf("against double: worst logit %.3g (tolerance %.0e), worst stack %.3g (%.0e), the final mixer %.3g (%.0e); the sparse layer's selected cells differ at %d of %d steps; "
                 "the reference's argmax is the device's token at all but %d of %d generated steps; smallest margin %.3g of the largest logit\n",
-                ref.worst_logit, kLogitTol, ref.worst_stack, kStackTol, ref.ids_wrong, kSteps, ref.argmax_wrong, kGenerate, ref.min_margin);
+                ref.worst_logit, kLogitTol, ref.worst_stack, kStackTol, ref.worst_head, kMixerTol, ref.ids_wrong, kSteps, ref.argmax_wrong, kGenerate, ref.min_margin);
     CHECK(ref.worst_logit <= kLogitTol);
     CHECK(ref.worst_stack <= kStackTol);
+    CHECK(ref.worst_head <= kMixerTol);
     CHECK(ref.ids_wrong == 0);
     CHECK(ref.argmax_wrong == 0);
     CHECK(ref.min_margin > 2 * kLogitTol);   // a greedy pick is only a test when the best token leads by more than the error
@@ -717,9 +731,19 @@ int main() {
     RefExperts ex(w, f);
     CHECK(ex.ok);
     if (!ex.ok) return finish("forward_vulkan_test");
-    const Result ref = reference_run(w, rope, ex, half, false, false, true, true);
+    // the ordinary reference: it computes the final mixer for itself, so the device's row is compared with it and not taken from it
+    const Result ref = reference_run(w, rope, ex, half, false, false, true, false);
     check_against_double(ref);
+    // the diagnostic: the reference on the device's own final mixer row (the head's int8 rounding reads the device's row, so its logits are the closest to the device's)
+    const Result ref_device_row = reference_run(w, rope, ex, half, false, false, true, true);
+    std::printf("diagnostic: the reference on the device's own final mixer row: the logits are %.3g away (the ordinary reference's: %.3g)\n", ref_device_row.worst_logit, ref.worst_logit);
     check_sampler(half);
+    // a table without qsa_merge: the sparse layer's attention cannot run, so the model is not supported and the run says so instead of calling into nothing
+    {
+        const Trace broken = run_device(E / 2, false, w, f, rope, pack, ple, true);
+        CHECK_MSG(!broken.ok, "a table without qsa_merge was taken for a supported one");
+        std::printf("a table without qsa_merge: the forward is refused (%s)\n", broken.why.c_str());
+    }
     const Fixture fx{w, f, rope, pack, ple};
     check_other_placements(fx, half);
     check_counts_on_device(fx, half);

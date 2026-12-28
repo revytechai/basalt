@@ -28,8 +28,12 @@ constexpr int kWarmup = 2;
 template <class Prepare, class Window, class Now>
 Result run(const std::vector<int>& sizes, int count, Prepare prepare, Window window, Now now) {
     Result r;
+    // the measurements to make: a list of sizes, a count of windows and rows per window, all of them positive
+    if (sizes.empty()) { r.why = "no window size was given: there is nothing to measure"; return r; }
+    if (count < 1) { r.why = "a count of " + std::to_string(count) + " windows measures nothing"; return r; }
     for (const int n : sizes) {
         std::string why;
+        if (n < 1) { r.why = "a window of " + std::to_string(n) + " rows: a window holds at least one row"; return r; }
         if (!prepare(n, why)) { r.why = "window of " + std::to_string(n) + " rows: " + why; return r; }
         for (int w = 0; w < kWarmup; ++w)
             if (!window(n, why)) { r.why = "warm-up window of " + std::to_string(n) + " rows: " + why; return r; }

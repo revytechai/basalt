@@ -40,17 +40,17 @@ struct ModelRun {
         { q4::VulkanOptions o = base; o.serialize = true; runs.push_back({"serialize on", o}); }
         Trace first;
         for (size_t i = 0; i < runs.size(); ++i) {
-            const Trace t = run_model(path, runs[i].second);
+            const Trace t = run_model(path, runs[i].second, i == 0 ? nullptr : &first.tokens);   // the later runs read the first run's tokens: a divergence does not cascade
             CHECK_MSG(t.ok, "%s: %s", runs[i].first.c_str(), t.why.c_str());
             if (!t.ok) continue;
             if (i == 0) { first = t; std::printf("determinism: the first run, %zu steps\n", t.logits.size()); continue; }
-            int differ = 0, first_step = -1;
-            double worst = 0;
-            for (size_t s = 0; s < std::min(first.logits.size(), t.logits.size()); ++s)
-                if (differing_values(t.logits[s], first.logits[s]) != 0) { ++differ; if (first_step < 0) first_step = (int) s; worst = std::max(worst, worst_rel(t.logits[s], first.logits[s])); }
-            std::printf("determinism: %-44s %2d of %zu steps differ from the first run (first at step %d, worst rel %.3g), tokens %s\n", runs[i].first.c_str(), differ, t.logits.size(), first_step, worst,
-                        t.tokens == first.tokens ? "the same" : "DIFFER");
+            const Same s = compare_runs(first, t);
+            std::printf("determinism: %-44s %2d of %zu steps differ from the first run (first at step %d, worst rel %.3g), tokens %s\n", runs[i].first.c_str(), s.differ, t.logits.size(), s.first_step, s.worst,
+                        s.tokens_same ? "the same" : "DIFFER");
+            CHECK_MSG(s.differ == 0, "%s: %d of %zu steps differ from the first run (first at step %d, worst rel %.3g)", runs[i].first.c_str(), s.differ, t.logits.size(), s.first_step, s.worst);
+            CHECK_MSG(s.tokens_same, "%s: the tokens differ from the first run's", runs[i].first.c_str());
         }
+        check_determinism_control();
         return finish("model_vulkan_test determinism");
     }
 
@@ -132,11 +132,11 @@ struct ModelRun {
                       "chunks of 32 and 128, int8 %d: the last row's logits differ", (int) int8);
             size_t differ = differing_values(c32.logits, plain.logits);
             const double worst = worst_rel(c32.logits, plain.logits);
-            CHECK_MSG(c32.picks == plain.picks, "chunks of 32, int8 %d: the picks of the window differ from the plain form's", (int) int8);
+            CHECK_MSG(same_pick(c32, plain), "chunks of 32, int8 %d: the prompt's last pick differs from the plain form's", (int) int8);
             CHECK_MSG(worst <= 0.05, "chunks of 32, int8 %d: the logits are not near the plain form's (worst relative %.6g)", (int) int8, worst);
-            std::printf("chunks of 32 and 128, int8 %d: the last row's %zu logits are the same byte for byte and the picks are the plain form's; against the plain form %zu of %zu logits differ (worst relative %.6g)\n",
-                        (int) int8, c32.logits.size(), differ, c32.logits.size(), worst);
+            std::printf("chunks of 32 and 128, int8 %d: the last row's %zu logits are the same byte for byte and the picks are the plain form's; against the plain form %zu of %zu logits differ (worst relative %.6g)\n", (int) int8, c32.logits.size(), differ, c32.logits.size(), worst);
         }
+        check_pick_control();
         return finish("model_vulkan_test dense_matrix");
     }
 

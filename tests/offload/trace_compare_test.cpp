@@ -102,6 +102,32 @@ static void test_file() {
     std::remove(path.c_str());
 }
 
+// a malformed header is refused before anything is allocated: a vocabulary that wraps the size of the logits, one that asks for an enormous
+// allocation, and a file shorter than the header says
+static void test_bad_header() {
+    const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : ".") + "/trace_compare_test_bad_";
+    const auto header = [&](const std::string& path, int64_t n_vocab, int64_t steps, int n_tokens) {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        std::fwrite(kMagic, 1, 8, f);
+        const int64_t head[2] = {n_vocab, steps};
+        std::fwrite(head, sizeof head[0], 2, f);
+        const int32_t tok[4] = {1, 2, 3, 4};
+        if (n_tokens > 0) std::fwrite(tok, 4, (size_t) n_tokens, f);
+        std::fclose(f);
+    };
+    Trace t;
+    std::string err;
+    header(dir + "wrap", (int64_t) 1 << 62, 4, 4);   // 4 steps of 2^62 ids: the size of the logits wraps to zero
+    CHECK(!read_trace(dir + "wrap", t, err) && err.find("vocabulary") != std::string::npos);
+    header(dir + "huge", INT64_MAX, 1, 0);          // one step of INT64_MAX ids: an enormous allocation
+    CHECK(!read_trace(dir + "huge", t, err) && err.find("vocabulary") != std::string::npos);
+    header(dir + "short", 1024, 8, 0);              // a vocabulary within the bound, a file that holds none of the logits
+    CHECK(!read_trace(dir + "short", t, err) && err.find("bytes") != std::string::npos);
+    header(dir + "steps", 8, (int64_t) 1 << 20, 0); // as many steps as the bound allows, and no file for them
+    CHECK(!read_trace(dir + "steps", t, err));
+    for (const char* n : {"wrap", "huge", "short", "steps"}) std::remove((dir + n).c_str());
+}
+
 // the recorder: the prompt but its last token is fed without logits; free-running follows its own picks, teacher-forced follows the reference's
 static void test_recorder() {
     constexpr int V = 16;
@@ -138,6 +164,7 @@ int main() {
     test_detail();
     test_vocabularies();
     test_file();
+    test_bad_header();
     test_recorder();
     if (g_fail == 0) std::printf("trace_compare_test: ok\n");
     return g_fail == 0 ? 0 : 1;

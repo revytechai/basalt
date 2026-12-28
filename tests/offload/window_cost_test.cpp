@@ -71,11 +71,29 @@ static void check_failure(Rig& rig) {
     CHECK(!p.ok && p.why.find("2 rows") != std::string::npos && p.why.find("no prompt") != std::string::npos);
 }
 
+// nothing to measure is refused, and nothing is timed: a count of zero, an empty list of sizes and a window of no rows
+static void check_nothing_to_measure(Rig& rig) {
+    const auto now = [&] { return rig.now(); };
+    const auto prepare = [&](int n, std::string& why) { return rig.prepare(n, why); };
+    const auto window = [&](int n, std::string& why) { return rig.window(n, why); };
+    const int prepared = rig.prepared, windows = rig.windows;
+    const windowcost::Result zero = windowcost::run({8}, 0, prepare, window, now);
+    CHECK(!zero.ok && zero.why.find("count of 0") != std::string::npos && zero.sizes.empty());
+    const windowcost::Result none = windowcost::run({}, 5, prepare, window, now);
+    CHECK(!none.ok && none.why.find("no window size") != std::string::npos && none.sizes.empty());
+    const windowcost::Result empty_row = windowcost::run({0}, 5, prepare, window, now);
+    CHECK(!empty_row.ok && empty_row.why.find("0 rows") != std::string::npos && empty_row.sizes.empty());
+    const windowcost::Result negative = windowcost::run({-4}, 5, prepare, window, now);
+    CHECK(!negative.ok && negative.why.find("-4 rows") != std::string::npos && negative.sizes.empty());
+    CHECK(rig.prepared == prepared && rig.windows == windows);   // no window was prepared and none was timed
+}
+
 int main() {
     Rig rig;
     check_protocol(rig);
     check_median(rig);
     check_failure(rig);
+    check_nothing_to_measure(rig);
     std::printf(g_fail == 0 ? "window_cost_test: ok\n" : "window_cost_test: FAILED\n");
     return g_fail == 0 ? 0 : 1;
 }

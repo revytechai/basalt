@@ -200,6 +200,7 @@ bool read_dense_i8(const core::ModelFile& mf, const core::Json& meta, const Pack
         DenseI8Tensor t;
         uint64_t scales_bytes = 0;
         if (!read_i8_tensor(name, e, ts.sec, scale_bytes, p, t, scales_bytes, err)) return false;
+        t.scale_bytes = scale_bytes;
         const size_t at = out.size();
         out.emplace_back(std::move(t));
         used.push_back({out[at].codes, out[at].scales + scales_bytes, at});

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <functional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -26,9 +27,14 @@ struct Taught {
             std::memcpy(pack.section.data() + t.offset + i * 2, &v, 2);
         }
     }
-    /// `text`, whose last `reply` tokens are the ones to draft.
+    /// `text`, whose last `reply` tokens are the ones to draft. A text the fixture cannot teach is refused before it is read out of bounds: a reply that is not one or more, a text
+    /// shorter than the reply, and a token outside the ones the codebooks know.
     Taught(const Ids& text, int reply, int64_t n = dflash2_pack::N, int64_t vocab = dflash2_pack::VOCAB) : pack(n, vocab) {
         constexpr int32_t kKnown = 1 << dflash2_pack::RANK;   // the signs of a codebook row spell the tokens below it
+        if (reply < 1) throw std::invalid_argument("Taught: the number of tokens to draft must be at least 1");
+        if ((size_t) reply > text.size()) throw std::invalid_argument("Taught: the text holds fewer tokens than the reply asks for");
+        for (const int32_t id : text)
+            if (id < 0 || id >= kKnown) throw std::invalid_argument("Taught: a token of the text is outside the ones the codebooks know");
         for (int l = 0; l < dflash2_pack::LAYERS; ++l)
             for (const char* name : {".self_attn.o_proj.weight", ".mlp.down_proj.weight"}) {
                 const dflash2_pack::Tensor& t = pack.tensors.at("layers." + std::to_string(l) + name);

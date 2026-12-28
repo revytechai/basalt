@@ -19,6 +19,7 @@
 #include "trace_compare.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <thread>
@@ -376,6 +377,7 @@ struct Snapshot {
     std::string why;
     std::vector<float> logits;
     std::vector<int> picks;                     // the verify window's pick of every row (window_snapshot)
+    int greedy = -1;                            // the prompt's last row's pick (prefill_snapshot)
     std::vector<uint8_t> running;               // the running state: the delta-net layers' state and the n-gram block's history
     std::vector<std::vector<uint8_t>> cells;    // [layer * 5 + part]: K, V, their scales, the pooled keys of every attention layer
     std::string ran;                            // VulkanDevice::kernels_ran: the shaders that ran, to see which forms the run took
@@ -430,6 +432,7 @@ Snapshot prefill_snapshot(const std::string& path, q4::VulkanOptions opt, int ch
     for (int i = 0; i < n; ++i) tokens[(size_t) i] = (i * 37 + 11) % VOCAB;
     int greedy = 0;
     if (!model.prefill(tokens.data(), n, &s.logits, greedy, s.why)) { s.ok = false; return s; }
+    s.greedy = greedy;   // the prompt's last row's pick: the dense form's against the plain form's
     read_state(model, n, s);
     s.ran = e.dev->kernels_ran();
     s.startup = model.startup();
@@ -453,9 +456,57 @@ Snapshot window_snapshot(const std::string& path, q4::VulkanOptions opt, int chu
     int greedy = 0;
     std::vector<float> last;
     if (!model.prefill(tokens.data(), n, &last, greedy, s.why)) { s.ok = false; return s; }
+    s.greedy = greedy;   // the prompt's last row's pick
     if (!model.step_batch(tokens.data() + n, window, q4::HeadRows::All, &s.logits, &s.picks, s.why, nullptr)) { s.ok = false; return s; }
     read_state(model, n + window, s);
     return s;
+}
+
+// ---- the two runs' logits and tokens, step by step: how many steps differ, the first one, and the worst
+struct Same {
+    int differ = 0, first_step = -1;
+    double worst = 0;
+    bool tokens_same = true;
+};
+Same compare_runs(const Trace& a, const Trace& b) {
+    Same s;
+    s.tokens_same = a.tokens == b.tokens;
+    for (size_t i = 0; i < std::min(a.logits.size(), b.logits.size()); ++i)
+        if (differing_values(b.logits[i], a.logits[i]) != 0) {
+            ++s.differ;
+            if (s.first_step < 0) s.first_step = (int) i;
+            s.worst = std::max(s.worst, worst_rel(b.logits[i], a.logits[i]));
+        }
+    return s;
+}
+
+// The negative control of the comparison above: a run whose one logit differs by a bit must be told from the first run, and two the same runs must not differ.
+void check_determinism_control() {
+    Trace first;
+    first.logits.push_back({1.0f, 2.0f});
+    first.tokens.push_back(7);
+    const Same same = compare_runs(first, first);
+    CHECK_MSG(same.differ == 0 && same.tokens_same, "the negative control: a run against itself differs");
+    Trace one_bit = first;
+    one_bit.logits[0][1] = std::nextafter(one_bit.logits[0][1], 3.0f);   // one bit changed
+    const Same s = compare_runs(first, one_bit);
+    CHECK_MSG(s.differ == 1 && s.first_step == 0 && s.worst > 0, "the negative control: a run with one changed bit was called the same");
+    Trace other_token = first;
+    other_token.tokens.push_back(8);
+    CHECK_MSG(!compare_runs(first, other_token).tokens_same, "the negative control: a run with another token was called the same");
+}
+
+// The prompt's last row's pick: the dense form's against the plain form's.
+bool same_pick(const Snapshot& a, const Snapshot& b) { return a.greedy == b.greedy; }
+
+// The negative control of that comparison: a snapshot whose last row's pick differs must not pass it.
+void check_pick_control() {
+    Snapshot a;
+    a.greedy = 5;
+    Snapshot b = a;
+    CHECK_MSG(same_pick(a, b), "the negative control: the same pick did not pass");
+    b.greedy = 6;
+    CHECK_MSG(!same_pick(a, b), "the negative control: a pick that differs passed");
 }
 
 }  // namespace

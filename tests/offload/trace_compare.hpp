@@ -28,6 +28,10 @@ struct Trace {
 
 inline constexpr char kMagic[8] = {'B', 'G', 'P', 'U', 'T', 'R', '1', 0};
 
+inline constexpr int64_t kMaxVocab = 1 << 20;        ///< a vocabulary of at most a million ids
+inline constexpr int64_t kMaxSteps = 1 << 20;        ///< a trace of at most a million steps
+inline constexpr uint64_t kMaxTraceBytes = 1ull << 32;   ///< a trace of at most 4 GiB
+
 inline bool write_trace(const std::string& path, const Trace& t, std::string& err) {
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) { err = path + ": cannot write"; return false; }
@@ -42,17 +46,39 @@ inline bool write_trace(const std::string& path, const Trace& t, std::string& er
 inline bool read_trace(const std::string& path, Trace& t, std::string& err) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) { err = path + ": cannot read"; return false; }
+    uint64_t have = 0;   // the file's own size: a header that asks for more than the file holds is refused before a byte is allocated
+    if (std::fseek(f, 0, SEEK_END) == 0) {
+        const long end = std::ftell(f);
+        if (end > 0) have = (uint64_t) end;
+        std::rewind(f);
+    }
     char magic[8];
     int64_t head[2];
-    bool ok = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, kMagic, 8) == 0 && std::fread(head, sizeof head[0], 2, f) == 2 && head[0] > 0 && head[1] >= 0 && head[1] < (1 << 20);
+    bool ok = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, kMagic, 8) == 0 && std::fread(head, sizeof head[0], 2, f) == 2 && head[0] > 0 && head[1] >= 0 && head[1] < kMaxSteps;
+    if (ok) {
+        const int64_t V = head[0], S = head[1];
+        const uint64_t ids = (uint64_t) S * (uint64_t) V;   // both are bounded above, so this cannot wrap
+        const uint64_t want = 8 + 2 * sizeof(int64_t) + (uint64_t) S * sizeof(int32_t) + ids * sizeof(float);
+        if (V > kMaxVocab) {
+            err = path + ": the header says a vocabulary of " + std::to_string(V) + " ids; at most " + std::to_string(kMaxVocab) + " are read";
+            ok = false;
+        } else if (ids > kMaxTraceBytes / sizeof(float)) {
+            err = path + ": the header says " + std::to_string(S) + " steps of " + std::to_string(V) + " logits: more than " + std::to_string(kMaxTraceBytes) + " bytes";
+            ok = false;
+        } else if (have != 0 && have < want) {
+            err = path + ": the header says " + std::to_string(want) + " bytes; the file holds " + std::to_string(have);
+            ok = false;
+        }
+    }
     if (ok) {
         t.n_vocab = head[0];
         t.tokens.resize((size_t) head[1]);
         t.logits.resize((size_t) head[1] * (size_t) head[0]);
-        ok = std::fread(t.tokens.data(), 4, t.tokens.size(), f) == t.tokens.size() && std::fread(t.logits.data(), 4, t.logits.size(), f) == t.logits.size();
+        ok = t.tokens.size() == (size_t) head[1] && t.logits.size() == (size_t) head[1] * (size_t) head[0] &&
+             std::fread(t.tokens.data(), 4, t.tokens.size(), f) == t.tokens.size() && std::fread(t.logits.data(), 4, t.logits.size(), f) == t.logits.size();
     }
     std::fclose(f);
-    if (!ok) err = path + ": not a trace file (BGPUTR1) or cut short";
+    if (!ok && err.empty()) err = path + ": not a trace file (BGPUTR1) or cut short";
     return ok;
 }
 

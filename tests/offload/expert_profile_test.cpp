@@ -68,7 +68,8 @@ bool refuses(const Bytes& b, size_t len, const char* why) {
     out.ranked = {{1, 1}};
     std::string err;
     const bool ok = offload::parse_profile(b.data(), len, kLayers, kExperts, out, err);
-    const bool untouched = out.slots == 77 && out.ranked.size() == 1;
+    // the whole output, not only its size: a refused profile leaves the output as it was, the ranked pairs included
+    const bool untouched = out.slots == 77 && out.ranked == std::vector<std::pair<int32_t, int32_t>>{{1, 1}};
     const bool said = why == nullptr || err.find(why) != std::string::npos;
     if (ok || !untouched || !said || err.empty()) std::fprintf(stderr, "len %zu: ok=%d untouched=%d err='%s'\n", len, ok, untouched, err.c_str());
     return !ok && untouched && said && !err.empty();

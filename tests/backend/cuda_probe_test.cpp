@@ -8,6 +8,8 @@
 #include "basalt/backend/registry.hpp"
 #include "ops_account.hpp"
 
+#include <chrono>
+#include <future>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -145,8 +147,12 @@ static void case_sync_and_a_dropped_host_event(Device& d) {
     CHECK(d.make_queue(other).ok && d.signal_from_host(*other, gate).ok && d.record(*other, behind).ok);
     if (!behind) return;
     CHECK(!behind->ready());   // the queue waits for the host
+    // the device's own queue is idle: a sync() that waited for it alone would return while the gate is closed
+    std::future<bool> synced = std::async(std::launch::async, [&] { return d.sync().ok; });
+    const bool waits = synced.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout;
     gate.reset();              // let go, never fired
-    CHECK(d.sync().ok);
+    CHECK(waits);              // sync() did not return while another queue of the device had work
+    CHECK(synced.get());
     CHECK(behind->ready());    // the other queue is done too when sync() returns
 }
 

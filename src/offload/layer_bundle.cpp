@@ -17,6 +17,7 @@ using backend::Span;
 
 namespace {
 std::string num(uint64_t v) { return std::to_string(v); }
+constexpr uint64_t kQ8BlockBytes = 34, kQ8BlockElems = 32;
 uint64_t align_up(uint64_t v) { return (v + kBundleAlign - 1) / kBundleAlign * kBundleAlign; }
 
 bool read_at(const PackSpan& s, uint64_t off, uint8_t* dst, uint64_t n, std::string& err) {
@@ -39,6 +40,12 @@ const char* form_name(int kind) {
 }
 float f16_to_f32(uint16_t h) {
     const int e = (h >> 10) & 31, m = h & 1023;
+    if (e == 31) {   // an infinity or a NaN, with its payload
+        const uint32_t x = ((uint32_t) (h & 0x8000) << 16) | 0x7f800000u | ((uint32_t) m << 13);
+        float f;
+        std::memcpy(&f, &x, 4);
+        return f;
+    }
     float v = e == 0 ? std::ldexp((float) m, -24) : std::ldexp(1.0f + (float) m / 1024.0f, e - 15);
     return (h & 0x8000) ? -v : v;
 }
@@ -50,6 +57,7 @@ uint16_t f32_to_f16_exact(float f) {
     const int32_t exp = (int32_t) ((x >> 23) & 0xff) - 127 + 15;
     uint32_t man = x & 0x7fffffu;
     if ((x & 0x7fffffffu) == 0) return (uint16_t) sign;
+    if ((x & 0x7f800000u) == 0x7f800000u) return (uint16_t) (sign | 0x7c00u | (man >> 13));   // an infinity or a NaN
     if (exp <= 0) {   // an f16 subnormal
         man |= 0x800000u;
         return (uint16_t) (sign | (man >> (14 - exp)));
@@ -64,8 +72,10 @@ Outcome LayerBundles::put(int g, BundleItem item) {
     if (g < 0 || (size_t) g >= items_.size()) return {false, "bundle group " + std::to_string(g) + " does not exist"};
     for (const BundleItem& i : items_[(size_t) g])
         if (i.name == item.name) return {false, "bundle group " + std::to_string(g) + " has " + item.name + " twice"};
-    item.offset = size_[(size_t) g];
-    size_[(size_t) g] += align_up(item.bytes);
+    // a Q8_0 span counts elements, 32 to a block of 34 bytes: it can only start on a whole number of blocks
+    const uint64_t start = item.dtype == Dtype::Q8_0 ? kBundleAlign * kQ8BlockBytes / 2 : kBundleAlign;   // the least common multiple of 256 and 34
+    item.offset = (size_[(size_t) g] + start - 1) / start * start;
+    size_[(size_t) g] = item.offset + align_up(item.bytes);
     items_[(size_t) g].push_back(std::move(item));
     return {};
 }
@@ -76,6 +86,7 @@ Outcome LayerBundles::add_i8(int g, const std::string& name) {
     for (const DenseI8Tensor& x : pack_.dense_i8)
         if (x.name == name) t = &x;
     if (t == nullptr || sec == nullptr) return {false, "the pack's dense_i8 section has no tensor " + name};
+    if (t->scale_bytes != 4) return {false, "dense_i8 " + name + ": its scales are fp16, the int8 matvec reads f32 ones"};
     const uint64_t codes = t->in * t->out;
     if (t->scales != t->codes + codes)
         return {false, "dense_i8 " + name + ": its scales start at " + num(t->scales) + ", not right after its codes (" + num(t->codes + codes) +
@@ -193,7 +204,7 @@ Span LayerBundles::span(int g, const std::string& name, const Buffer& buf) const
     s.buf = buf;
     s.dtype = i->dtype;
     s.count = i->count;
-    s.offset = i->dtype == Dtype::Q8_0 ? i->offset / 34 * 32 : i->offset / unit;   // Q8_0: an offset counts elements (a multiple of 32): bundle offsets keep that when the rows are whole blocks
+    s.offset = i->dtype == Dtype::Q8_0 ? i->offset / kQ8BlockBytes * kQ8BlockElems : i->offset / unit;   // Q8_0: an offset counts elements (a multiple of 32): bundle offsets keep that when the rows are whole blocks
     return s;
 }
 

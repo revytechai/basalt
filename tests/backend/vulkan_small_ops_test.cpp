@@ -57,15 +57,15 @@ static void gather_outside(VulkanDevice& dev) {
     bool ok = true;
     std::vector<float> table = random_floats((size_t) kTableRows * kDim, -1.0f, 1.0f, 63);
     Span st = upload_halves(dev, table, &ok);
-    Span sids = upload_ints(dev, {kTableRows}, &ok);   // the id just past the last row of the table
-    Span out = upload_floats(dev, std::vector<float>((size_t) kDim, -1.0f), &ok);   // a marker: the row is written, or it is not
+    const std::vector<int32_t> ids = {kTableRows, -1, INT32_MAX, INT32_MIN};   // the id just past the last row, and the ends of the range
+    Span sids = upload_ints(dev, ids, &ok);
+    Span out = upload_floats(dev, std::vector<float>(ids.size() * kDim, -1.0f), &ok);   // a marker: a row is written, or it is not
     CHECK(ok);
-    const Outcome o = dev.ops().embed_gather(dev, dev.queue(), st, sids, out, 1, kDim);
-    CHECK_MSG(o.ok, "embed_gather, an id outside the table: %s", o.why.c_str());
+    const Outcome o = dev.ops().embed_gather(dev, dev.queue(), st, sids, out, (int) ids.size(), kDim);
+    CHECK_MSG(o.ok, "embed_gather, ids outside the table: %s", o.why.c_str());
     const std::vector<float> got = download_floats(dev, out);
-    size_t read = 0;
-    for (const float v : got) read += v != 0.0f;
-    CHECK_MSG(got.size() == (size_t) kDim && read == 0, "embed_gather: the id %d outside the table of %d rows: %zu of %d values are not the zero row", kTableRows, kTableRows, read, kDim);
+    CHECK(got.size() == ids.size() * kDim);
+    for (size_t at = 0; at < got.size(); ++at) CHECK_MSG(got[at] == 0.0f, "embed_gather: the id %d outside the table of %d rows gives %g, not 0", ids[at / kDim], kTableRows, got[at]);
     for (Span* s : {&st, &sids, &out}) dev.free(s->buf);
 }
 

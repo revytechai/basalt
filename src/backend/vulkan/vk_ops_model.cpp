@@ -141,8 +141,8 @@ Outcome op_embed_gather(Device& d, Queue& q, Span table, Span ids, Span out, int
     if (o.ok) o = check_span(dev, "embed_gather", "ids", ids, (uint64_t) n_ids, b[1], kI32);
     if (o.ok) o = check_span(dev, "embed_gather", "out", out, (uint64_t) n_ids * dim, b[2]);
     if (!o.ok) return o;
-    if (n_ids == 0) return {};
     if (table_rows == 0) return {false, "embed_gather: the table holds no row"};
+    if (n_ids == 0) return {};
     // one dispatch per window of whole rows of the table (one when it fits a binding)
     for (uint64_t r0 = 0; r0 < table_rows; r0 += tr.rows_per_window) {
         const uint64_t n = std::min<uint64_t>(tr.rows_per_window, table_rows - r0);

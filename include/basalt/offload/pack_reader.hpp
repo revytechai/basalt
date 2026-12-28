@@ -66,7 +66,8 @@ struct DenseI8Tensor {
     std::string name;
     int64_t layer = -1;                           ///< blk.N, or -1 outside every layer
     uint64_t in = 0, out = 0;
-    uint64_t codes = 0, scales = 0;               ///< inside the section: int8 [out][in], then one f32 per row
+    uint64_t codes = 0, scales = 0;               ///< inside the section: int8 [out][in], then one scale per row
+    uint64_t scale_bytes = 4;                     ///< a scale's width: 4 (f32) or 2 (fp16)
 };
 
 struct Fp8Matrix {

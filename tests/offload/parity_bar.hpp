@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -119,8 +120,15 @@ inline Clause check_perplexity(const std::string& name, const std::vector<double
     return c;
 }
 
+/// One scored row of a rows file: the position, the target token and the log probability of that target.
+struct Row {
+    long position = 0;
+    long target = 0;
+    double logprob = 0;
+};
+
 /// The log probabilities of the targets in a rows file (`position TAB target TAB log probability ...`).
-inline bool read_rows(const std::string& path, std::vector<double>& out, std::string& err) {
+inline bool read_rows(const std::string& path, std::vector<Row>& out, std::string& err) {
     std::ifstream f(path);
     if (!f) { err = path + ": cannot read"; return false; }
     std::string line;
@@ -131,11 +139,40 @@ inline bool read_rows(const std::string& path, std::vector<double>& out, std::st
         std::string pos, tgt, lp;
         if (!std::getline(in, pos, '\t') || !std::getline(in, tgt, '\t') || !std::getline(in, lp, '\t')) { err = path + ": a row has fewer than three columns: " + line.substr(0, 60); return false; }
         char* end = nullptr;
+        const long p = std::strtol(pos.c_str(), &end, 10);
+        if (end == pos.c_str()) { err = path + ": the first column is not a position: " + pos; return false; }
+        end = nullptr;
+        const long t = std::strtol(tgt.c_str(), &end, 10);
+        if (end == tgt.c_str()) { err = path + ": the second column is not a target: " + tgt; return false; }
+        end = nullptr;
         const double v = std::strtod(lp.c_str(), &end);
         if (end == lp.c_str()) { err = path + ": the third column is not a number: " + lp; return false; }
-        out.push_back(v);
+        out.push_back({p, t, v});
     }
     if (out.empty()) { err = path + ": no rows"; return false; }
+    return true;
+}
+
+/// The log probabilities of the rows, for the perplexity.
+inline std::vector<double> logprobs_of(const std::vector<Row>& rows) {
+    std::vector<double> out;
+    out.reserve(rows.size());
+    for (const Row& r : rows) out.push_back(r.logprob);
+    return out;
+}
+
+/// The two row files describe the same text: the same positions and the same targets, or their perplexities are of different sequences.
+inline bool same_rows(const std::vector<Row>& a, const std::vector<Row>& b, std::string& why) {
+    if (a.size() != b.size()) {
+        why = "one file holds " + std::to_string(a.size()) + " rows and the other " + std::to_string(b.size());
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i].position != b[i].position || a[i].target != b[i].target) {
+            why = "row " + std::to_string(i) + " is the position " + std::to_string(a[i].position) + " and the target " + std::to_string(a[i].target) +
+                  " in one file, and the position " + std::to_string(b[i].position) + " and the target " + std::to_string(b[i].target) + " in the other";
+            return false;
+        }
     return true;
 }
 
@@ -161,9 +198,14 @@ inline bool run_manifest_line(const std::string& manifest, int no, const std::st
         if (!tracecmp::read_trace(files["cuda256"], a, err) || !tracecmp::read_trace(files["cuda128"], b, err) || !tracecmp::read_trace(files["vulkan"], c, err)) return false;
         for (const Clause& cl : check_prompt(name, a, b, c)) all.push_back(cl);
     } else if (kind == "ppl") {
-        std::vector<double> a, b, c;
+        std::vector<Row> a, b, c;
         if (!read_rows(files["cuda256"], a, err) || !read_rows(files["cuda128"], b, err) || !read_rows(files["vulkan"], c, err)) return false;
-        all.push_back(check_perplexity(name, a, b, c));
+        std::string why;
+        if (!same_rows(a, b, why) || !same_rows(a, c, why)) {
+            all.push_back(Clause{name, "c perplexity", false, "the rows are of different texts: " + why});
+        } else {
+            all.push_back(check_perplexity(name, logprobs_of(a), logprobs_of(b), logprobs_of(c)));
+        }
     } else {
         err = manifest + ":" + std::to_string(no) + ": the line starts with " + kind + ", not prompt or ppl";
         return false;

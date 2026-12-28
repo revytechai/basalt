@@ -91,6 +91,7 @@ Outcome ExpertStream::seed() {
 
 Outcome ExpertStream::mark_gap() {
     gap_.reset();
+    ++gap_no_;
     return dev_.record(dev_.queue(), gap_);
 }
 
@@ -163,13 +164,13 @@ Outcome ExpertStream::publish() {
 
 // ---- the experts copied ahead ----
 
-// a free place, else the oldest one whose blob was used or resolved unused (one still waiting for its routing is not taken)
+// a free place, else the oldest one whose blob was read before the last gap (one still waiting for its routing is not taken, nor one read since: the gap does not cover that read)
 int ExpertStream::ahead_pick() {
     int best = -1;
     for (int p = 0; p < (int) ahead_slot_.size(); ++p) {
         const AheadPlace& pl = ahead_slot_[(size_t) p];
         if (pl.layer < 0) return p;
-        if (!pl.pending && (best < 0 || pl.stamp < ahead_slot_[(size_t) best].stamp)) best = p;
+        if (!pl.pending && pl.read_gap < gap_no_ && (best < 0 || pl.stamp < ahead_slot_[(size_t) best].stamp)) best = p;
     }
     return best;
 }
@@ -253,6 +254,7 @@ Outcome ExpertStream::locate(int layer, int expert, Located& out) {
         if (pl.layer != layer || pl.expert != expert || !pl.done) continue;
         if (Outcome o = dev_.wait(dev_.queue(), *pl.done); !o.ok) return o;   // the compute queue waits for the copy; none is issued here
         pl.pending = false;
+        pl.read_gap = gap_no_;
         pl.stamp = ++ahead_clock_;
         out = {ahead_, (uint64_t) p * scratch_bytes_, true};
         ++ahead_stats_.served;
@@ -278,7 +280,7 @@ Outcome ExpertStream::fetch(int layer, int expert, uint64_t& scratch_offset) {
 Outcome ExpertStream::release_fetch() {
     if (!fetch_ev_) return {};
     Outcome o = fetch_ev_->wait_for(dev_.host_wait_bound_ns());
-    fetch_ev_.reset();
+    if (o.ok) fetch_ev_.reset();   // else the copy may still run: the scratch stays in use, and a later release may ask again
     return o;
 }
 
