@@ -123,6 +123,8 @@ if(BUILD_TESTING)
     # on a machine with a Vulkan device the program itself lists it, and without a pack the backend chosen refuses in words
     basalt_vulkan_run(no_cuda_list_backends_test basalt --list-backends)
     set_tests_properties(no_cuda_list_backends_test no_cuda_list_backends_test_gpu PROPERTIES PASS_REGULAR_EXPRESSION "vulkan: available")
+    basalt_vulkan_run(vulkan_device_line_once_test basalt --list-backends)   # the same run: each device's own line comes once
+    set_tests_properties(vulkan_device_line_once_test vulkan_device_line_once_test_gpu PROPERTIES FAIL_REGULAR_EXPRESSION "vulkan: device 0: .*vulkan: device 0: ")
     basalt_vulkan_run(no_cuda_choose_vulkan_test basalt --backend vulkan --device 0)   # --device 0 names the device: lavapipe, a CPU implementation, runs only when it is named
     set_tests_properties(no_cuda_choose_vulkan_test no_cuda_choose_vulkan_test_gpu PROPERTIES PASS_REGULAR_EXPRESSION "backend vulkan: no model was started on it")
     # the program cannot exit 77 for a test: where there is no driver, the loader's own words say so. The lavapipe entries skip on them only when this

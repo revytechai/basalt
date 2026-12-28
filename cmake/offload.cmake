@@ -291,7 +291,7 @@ if(BUILD_TESTING)
       target_link_libraries(model_vulkan_wide_test PRIVATE model_qwen4a3b_vk warnings)
       basalt_vulkan_run(model_vulkan_expert_kernel_test model_vulkan_wide_test expert_kernel)
       set_property(TEST model_vulkan_expert_kernel_test APPEND PROPERTY ENVIRONMENT ${_vk_env_coopmat})
-      set_tests_properties(model_vulkan_expert_kernel_refused_test model_vulkan_expert_kernel_test PROPERTIES TIMEOUT 3600)   # 1,681 s on an x86 host of 2017 with four tests at once
+      set_tests_properties(model_vulkan_expert_kernel_refused_test model_vulkan_expert_kernel_test PROPERTIES TIMEOUT 3600)   # a CPU driver compiles the experts' shader on one thread
       # the decode step with hazard barriers (per-buffer ordering of its commands) under the synchronization validation layer, where the layer is installed: it must report no hazard
       basalt_vulkan_sync_run(model_vulkan_sync_test model_vulkan_test CLEAN sync)
       # the serving session of a model on a backend (model/op_session.hpp), started as the program starts it and driven through ModelSession as generate does, over the

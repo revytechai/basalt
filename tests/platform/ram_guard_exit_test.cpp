@@ -1,8 +1,8 @@
 // tests/platform/ram_guard_exit_test.cpp - a process that started the RAM guard ends with its own exit code. The guard's thread is detached and still runs while exit() destroys the objects of
 // the process; one that is destroyed under it (a std::mutex with libc++) ends the process with an abort. An object made before all others and destroyed after them gives the thread the time.
+#include "basalt/platform/clock.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <chrono>
 #include <cstdio>
 #include <thread>
 

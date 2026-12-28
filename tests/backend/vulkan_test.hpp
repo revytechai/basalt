@@ -97,7 +97,7 @@ struct Env {
 /// device that is working; a CI host running other builds can take longer than that over a perfectly good run of thousands of tiny submits (expert_group_vulkan_stq_test timed out on
 /// hosts with a load average above 25). A test that wants a short bound (the queue and retire tests) sets its own after opening.
 inline constexpr uint64_t kTestSyncTimeoutNs = 120'000'000'000ull;
-/// On a CPU implementation one shader of the experts can take many minutes to compile, inside the first wait that uses it (an x86 host of 2017: a test of 13 minutes).
+/// On a CPU implementation one shader of the experts can take many minutes to compile, inside the first wait that uses it.
 inline constexpr uint64_t kTestCpuSyncTimeoutNs = 1'800'000'000'000ull;
 
 inline void open_or_skip(Env& e) {
