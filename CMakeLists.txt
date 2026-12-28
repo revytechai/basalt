@@ -26,6 +26,13 @@ endif()
 basalt_check_host_compiler()
 if(BASALT_CUDA)
   include(cmake/target_arch.cmake)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
+  # A build without CUDA on Arm64 (Vulkan only) takes the same project-wide flag as the CUDA build:
+  # -ffp-contract=off. Arm64 always has FMA, and the default would fuse a*b+c wherever the optimizer
+  # likes, so a scalar reference would round differently under GCC, under Clang and in the x86 build.
+  # (BASALT_ARM64 stays unset: host_only.cmake returns before the files that read it.)
+  include(cmake/arm64.cmake)
+  basalt_arm64_global_flags()
 endif()
 # The version reaches the sources that print it as a header (on the include path of the targets that hold them), not
 # as a definition on every compile command: a new version recompiles those sources alone.
@@ -121,6 +128,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/host_tuning.cmake)
 
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/host_parts.cmake)
 # A build writes into its build directory and never into the source tree: a copy of the checkout is built host-only,
 # with the shipped-executable rule run on a probe, and its listing compared before and after (CPU only, both builds).
 if(BUILD_TESTING)
@@ -135,6 +143,11 @@ if(BUILD_TESTING)
             -DGENERATOR=${CMAKE_GENERATOR} -DCXX=${CMAKE_CXX_COMPILER}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/skip_code_test.cmake)
   set_tests_properties(skip_code_test PROPERTIES TIMEOUT 300)
+  # a test that prints a line beginning with FAIL has failed, even when it exits 0 (CPU only, both builds)
+  basalt_cpu_test(NAME fail_line_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/fail_line_test
+            -DGENERATOR=${CMAKE_GENERATOR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/fail_line_test.cmake)
+  set_tests_properties(fail_line_test PROPERTIES TIMEOUT 120)
   # the test files of tools/convert and tools/migrations run under plain unittest, where convert_tests and migration_tests run them: no pytest,
   # no test function outside a TestCase (a python3 only, no numpy; CPU only, both builds)
   find_program(BASALT_PYTHON3 NAMES python3 python)
@@ -142,13 +155,26 @@ if(BUILD_TESTING)
     basalt_cpu_test(NAME unittest_files_test
       COMMAND ${BASALT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_unittest_files.py ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(unittest_files_test PROPERTIES TIMEOUT 60)
-    # a source the CUDA build adds to a target that cmake/host_only.cmake builds too is on that list as well
+    # a source the CUDA build adds to a target that cmake/host_only.cmake builds too, or to a library cmake/program_host.cmake takes its program from, is on that list as well
     basalt_cpu_test(NAME host_only_sources_test
       COMMAND ${BASALT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_host_only.py ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(host_only_sources_test PROPERTIES TIMEOUT 60)
+    # the tool that reads model_run --pipeline-stats and sets each kernel's share of the time beside it
+    basalt_cpu_test(NAME pipeline_stats_tool_test
+      COMMAND ${BASALT_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_pipeline_stats.py)
+    set_tests_properties(pipeline_stats_tool_test PROPERTIES TIMEOUT 60)
   else()
     message(WARNING "basalt tests: no python3 was found: unittest_files_test and host_only_sources_test are NOT registered, so nothing checks that the converter's test files run under plain unittest and that cmake/host_only.cmake lists every source")
   endif()
+  # the Vulkan backend's GLSL compiler is checked at configure for the extension its int-dot shader needs (CPU only, both builds)
+  basalt_cpu_test(NAME glslc_check_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/glslc_check_test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/glslc_check_test.cmake)
+  set_tests_properties(glslc_check_test PROPERTIES TIMEOUT 60)
+  basalt_cpu_test(NAME vulkan_icds_test
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/vulkan_icds_test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/vulkan_icds_test.cmake)
+  set_tests_properties(vulkan_icds_test PROPERTIES TIMEOUT 60)
   # the GPU tests that take most of the device's memory hold one lock, and batch_graph_memory_test runs alone (CPU only)
   basalt_cpu_test(NAME gpu_memory_lock_test
     COMMAND ${CMAKE_COMMAND} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_memory_lock_test
@@ -165,6 +191,20 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/expert_link.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/ergo.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/moe_warm.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/spec_generic.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/isa_flags.cmake)
+# the backend-neutral layer, one file a part: the interface, the choice of a backend (registry, vendor policy, builder, list text), the reference computations, the CUDA adapter, the Vulkan runtime, the
+# serving session, what the start does with a card listing (CPU only, both builds)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/interface.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/choice.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/reference_ops.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/cuda_adapter.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/vulkan_runtime.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/op_start.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/program.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/stq_fixture.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/device_contract.cmake)
+# the offload layer: the expert placement tier and what hangs off it (CPU only, both builds)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/offload.cmake)
 
 # Manual pages (mdoc): installed under CMAKE_INSTALL_MANDIR (default share/man), in man1 and man5, where a FreeBSD port picks them up.
 include(GNUInstallDirs)
@@ -198,36 +238,7 @@ function(basalt_embed_manifest target)
   endif()
 endfunction()
 
-# The vector-extension flags per file, in each compiler's spelling. MSVC has no per-feature ISA switches: /arch:
-# turns on the whole rung (and a TU built with it may use those instructions anywhere in itself, exactly as the
-# GNU flags do), so the run-time probe still decides which of these objects runs.
-#
-# /arch:AVX512 predefines __AVX__, __AVX2__ and __AVX512F/BW/VL/DQ__ but leaves __F16C__, __AVX512VNNI__ and
-# __AVX512VBMI__ undefined, while accepting the intrinsics of all three. The sources branch on those macros (the
-# ggml dot products pick their VNNI form by __AVX512VNNI__), so they are defined to match what the GNU flags give:
-# without it a file compiles down its no-VNNI path and runs slower than the same build on Linux. __BMI2__ is left
-# alone because -mavx2 and -mavx512* do not enable BMI2 either, so that branch is out on both platforms.
-if(MSVC)
-  # /arch:AVX512 also permits conflict detection instructions in the dispatched objects.
-  set_property(SOURCE src/kernels/cpu/expert_layout.cpp APPEND PROPERTY COMPILE_DEFINITIONS BASALT_REQUIRE_AVX512CD)
-  set(_isa_avx512_flags "/arch:AVX512;-D__F16C__=1;-D__AVX512VNNI__=1;-D__AVX512VBMI__=1")
-  set(_isa_avx512_novbmi_flags "/arch:AVX512;-D__F16C__=1;-D__AVX512VNNI__=1")
-  set(_isa_avx2_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avx2_bmi2_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avxvnni_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avxvnniint8_flags "/arch:AVX2;-D__F16C__=1;-D__AVXVNNIINT8__=1")
-  set(_isa_avx1_flags "/arch:AVX")
-else()
-  set(_isa_avx512_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
-  set(_isa_avx512_novbmi_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mno-avx512vbmi;-mf16c;-mfma")
-  # A per-feature -mavx2 does not disable AVX-512 inherited from a global -march=native. Keep every lower-ISA
-  # file below EVEX: the compiler may otherwise use AVX-512 forms anywhere in the file, including its fallback code.
-  set(_isa_avx2_flags "-mavx2;-mfma;-mf16c;-mno-avx512f")
-  set(_isa_avx2_bmi2_flags "-mavx2;-mfma;-mf16c;-mbmi2;-mno-avx512f")
-  set(_isa_avxvnni_flags "-mavx2;-mfma;-mf16c;-mavxvnni;-mbmi2;-mno-avx512f")
-  set(_isa_avxvnniint8_flags "-mavx2;-mfma;-mf16c;-mavxvnniint8;-mno-avx512f")
-  set(_isa_avx1_flags "-mavx;-mno-avx512f")
-endif()
+# The vector-extension flags per file (_isa_*_flags) are in cmake/isa_flags.cmake, included above the backends.
 
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/long_compiles.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/model_libs.cmake)

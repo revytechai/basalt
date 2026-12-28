@@ -99,6 +99,10 @@ bool prompt_read_queue(std::deque<std::string>& lines, std::vector<Slot>& slots)
 /// draws index `drawn`.
 inline uint64_t window_counter(uint64_t drawn, int forced) { return drawn - (uint64_t) forced; }
 
+/// The draft entries a request keeps: every window reads one for each row after its first, whether its rows are drafts or forced tokens. `serving` is the session's widest serving
+/// window, `scoring` the widest one of a request that scores given tokens (ppl=, score=; 0 for any other), `first` the rows of the first window, which may read a prompt's tail.
+inline size_t draft_entries(int serving, int scoring, int64_t first) { return (size_t) std::max<int64_t>({serving, scoring, first}); }
+
 /// A prompt's tail past its turn checkpoint, `at` == `turn_at`, read whole by the first decode window: it ends the
 /// prompt (`to` == `n` - 1, past `at`) and fits in `rows`.
 inline bool tail_in_first_window(int64_t at, int64_t turn_at, int64_t to, int64_t n, int64_t rows) {

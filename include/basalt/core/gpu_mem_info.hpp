@@ -3,6 +3,8 @@
 // Header-only, like device_copy.hpp; the host's available memory comes from `platform`.
 #pragma once
 
+#ifndef BASALT_NO_CUDA   // a build without CUDA has no CUDA device to ask: what reads a device's memory is guarded the same way
+
 #include "basalt/core/device_copy.hpp"
 #include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/memory.hpp"
@@ -91,3 +93,13 @@ cudaError_t gpu_mem_info_after_reserve(size_t reserve, size_t* avail_bytes, size
 bool current_device_unified_memory();
 
 }  // namespace basalt::core
+
+#else
+
+namespace basalt::core {
+
+inline bool current_device_integrated() { return false; }   // no CUDA device: the backend says what its own device is
+
+}  // namespace basalt::core
+
+#endif

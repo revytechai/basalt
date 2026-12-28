@@ -40,9 +40,12 @@ target_link_libraries(serve_shared PUBLIC serve_policy adapter_files tiers model
 add_executable(basalt src/program/generate.cpp
                        src/program/generate/adapter.cpp
                        src/program/generate/configure.cpp
+                       src/program/generate/backend_start.cpp
                        src/program/cli/arguments.cpp
                        src/program/cli/serve.cpp
                        src/program/cli/startup.cpp
+                       src/program/cli/backend.cpp
+                       src/program/cli/backend_flags.cpp
                        src/program/cli/gpu.cpp)
 basalt_ship_to_bin(basalt)
 # the executable links cuBLAS, whose runtime DLL the hosted Windows runner lacks (only the development files are installed),
@@ -71,7 +74,7 @@ if(BUILD_TESTING AND NOT WIN32)
   endif()
 endif()
 target_include_directories(basalt PRIVATE ${_gpu_include_directories} ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(basalt PRIVATE models serve_shared engine_session ${_gpu_runtime_target})
+target_link_libraries(basalt PRIVATE models serve_shared engine_session backend op_start gpu_listing ${_gpu_runtime_target})
 basalt_embed_manifest(basalt)
 if(BASALT_BOLT)
   target_link_options(basalt PRIVATE LINKER:--emit-relocs,--no-relax)

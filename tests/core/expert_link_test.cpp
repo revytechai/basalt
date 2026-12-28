@@ -2,11 +2,11 @@
 // beyond loopback. One suite runs against the in-process fake and against TCP on 127.0.0.1: framing, sequence numbers,
 // credits, timeouts, the other side closing (also mid-frame), and the round-trip time of a Qwen4 layer's activations.
 #include "basalt/core/expert_link.hpp"
+#include "basalt/platform/clock.hpp"
 #include "basalt/platform/socket.hpp"
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

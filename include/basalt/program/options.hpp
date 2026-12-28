@@ -120,6 +120,12 @@ struct CommonOptions {
     /// --gpu, --gpu-mode, --gpu-share: the cards this run uses, what they do together and their shares (gpu_select.hpp);
     /// empty = GPU 0 alone.  --gpu-plan prints the choice and exits.
     std::string gpu, gpu_mode, gpu_share;
+    std::string backend;               ///< --backend: auto, cuda or vulkan (src/backend); empty = the flag's default, auto
+    std::vector<std::string> given_flags;   ///< every flag the command line gave, as the engine's table spells it ("--spec"), in order: a start on another backend judges them (cli/backend_flags.hpp)
+    std::string drafter_given;         ///< --drafter as given (empty: not given): a start on another backend refuses one it does not run
+    std::string backend_chosen;        ///< the backend the start runs on once cli::select_backend has chosen: "cuda", "vulkan"; empty before that
+    std::string device;                ///< --device: a number, the start of a UUID or a PCI address (backend/selector.hpp); empty = device 0
+    bool backend_allow_unpaired = false;   ///< --backend-allow-unpaired: a fallback backend may use the same-numbered device when none pairs
     basalt::model::GpuCards gpus;      ///< the cards chosen, main first, with their mode and shares (set by cli::select_gpus)
     bool gpu_plan = false;
     /// --plan-reclaim-mib: memory --gpu-plan counts as free on top of the driver's figure, per card (a running server the

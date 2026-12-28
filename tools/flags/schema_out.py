@@ -47,7 +47,11 @@ def described(schema: dict, entry: dict, entries: dict) -> dict:
     return schema
 
 
-def server_value(key: str, flag: dict) -> dict:
+def server_value(key: str, flag: dict, engine_flag: dict | None = None) -> dict:
+    """The schema of a server option; one that hands its value to the engine (`forward`) takes the engine flag's
+    choices when its own entry names none, so a Choice is an enum wherever the file has it."""
+    if "choices" not in flag and engine_flag and engine_flag.get("type") == "choice":
+        flag = {**flag, "choices": engine_flag["choices"]}
     if key in OWN_FORMS:
         return OWN_FORMS[key]
     if flag.get("action") in ("switch", "on-off"):
@@ -77,7 +81,7 @@ def schema(table: dict) -> dict:
         flag = facts(entry)
         scope = flag.get("scope", "server")
         if scope in scopes and not flag.get("hidden"):
-            scopes[scope][key] = described(server_value(key, flag), entry, server)
+            scopes[scope][key] = described(server_value(key, flag, facts(engine[key]) if key in engine else None), entry, server)
     flags = {key: described(engine_value(facts(entry)), entry, engine) for key, entry in engine.items()
              if key not in server and key not in ("help", "adapter") and not facts(entry).get("command") and "scope" not in facts(entry)}
     parts = {"modelSettings": scopes["entry"], "engineFlags": flags}

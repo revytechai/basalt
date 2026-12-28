@@ -48,6 +48,34 @@ function(basalt_gpu_test)
   _basalt_labelled_test(gpu ${ARGN})
 endfunction()
 
+# A test that prints a line beginning with the word FAIL or FAILED has failed, whatever its exit status: a program whose
+# main loses the line that returns the count of its failures prints them and exits 0, and moe_handoff_test passed that way
+# for a while. So has one that prints "FAILURES: N" with N above 0: the programs that do return N, and an exit status is N
+# modulo 256. ("FAILURES: 0" is their good end.) An exit status that means "skipped" wins over this in ctest. The pattern
+# is added to each test's own once every property is set, the ones a deferred call copies to a twin test too, so it
+# goes on in a deferred call that this deferred call makes. Two kinds of test do not get it:
+#   a test with WILL_FAIL: ctest would take the line for the failure it waits for, and a program that exits 0 would pass;
+#   the tests named here, each with the reason why it prints such a line and is right (a name stands for its _gpu and _oneq
+#   twins as well).
+set(BASALT_TESTS_THAT_PRINT_FAIL
+    vulkan_open_late_test   # injects devices that do not open, and reads the FAIL that open_or_skip gives for each
+    vulkan_reopen_test)     # the same, for a device that opened before in the process
+set(BASALT_FAIL_LINE "(^|\n)(FAIL(ED)?([^A-Za-z]|$)|FAILURES: *[1-9])")
+function(_basalt_tests_fail_line)
+  get_property(_tests DIRECTORY PROPERTY TESTS)
+  foreach(_test IN LISTS _tests)
+    get_property(_will_fail TEST "${_test}" PROPERTY WILL_FAIL)
+    string(REGEX REPLACE "_(gpu|oneq)$" "" _name "${_test}")
+    if(NOT _will_fail AND NOT _name IN_LIST BASALT_TESTS_THAT_PRINT_FAIL)
+      set_property(TEST "${_test}" APPEND PROPERTY FAIL_REGULAR_EXPRESSION "${BASALT_FAIL_LINE}")
+    endif()
+  endforeach()
+endfunction()
+function(_basalt_tests_fail_line_last)
+  cmake_language(DEFER CALL _basalt_tests_fail_line)
+endfunction()
+cmake_language(DEFER CALL _basalt_tests_fail_line_last)
+
 # Python a test runs (a driver script, a unittest suite, the server a program starts) writes the bytecode of what it
 # imports under BASALT_PYCACHE_DIR, not as __pycache__ beside the sources in serve/ and tools/. Every test gets
 # PYTHONPYCACHEPREFIX, whether it came through the helpers above or a bare add_test, from one sweep over the tests once

@@ -229,6 +229,11 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_late_sizes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_late_sizes_test PRIVATE model_qwen4exp warnings)
   basalt_cpu_test(NAME qwen4exp_late_sizes_test COMMAND qwen4exp_late_sizes_test)
+  # the common expert-tier flags translated to the expert cache, and the doorbell graph kept for --dump-routing (host only)
+  add_executable(qwen4exp_diag_tier_test tests/models/qwen4exp/load/diag_tier_test.cpp)
+  target_include_directories(qwen4exp_diag_tier_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qwen4exp_diag_tier_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_diag_tier_test COMMAND qwen4exp_diag_tier_test)
   add_executable(qwen4exp_pin_plan_test tests/models/qwen4exp/pin_plan_test.cpp)
   target_include_directories(qwen4exp_pin_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_pin_plan_test PRIVATE warnings)
@@ -711,6 +716,11 @@ endif()
 
 # The composition root links the built models and sees their ids (BASALT_MODEL_<ARCH>) and the registration list.
 add_library(models STATIC src/models/builtin.cpp src/models/registry_table.cpp)
+# Qwen4-35B-A3B on the backends (src/models/qwen4a3b): the program starts it through model/op_start.hpp when a backend other than CUDA is chosen
+if(TARGET model_qwen4a3b_vk)
+  target_link_libraries(models PUBLIC model_qwen4a3b_vk)
+  target_compile_definitions(models PRIVATE BASALT_QWEN4_OP_MODEL=1)
+endif()
 target_include_directories(models PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(models PUBLIC engine_session)   # registry_table.cpp registers with the model registry
 foreach(_m IN LISTS BASALT_MODELS)

@@ -2,11 +2,11 @@
 // experts, a RemotePeer from it gives rows bit-identical to the same peer in-process over TCP, and a bad hello (other
 // width, other version, wrong length, hostile count) is refused with a reason. CPU only.
 #include "basalt/core/expert_worker.hpp"
+#include "basalt/platform/clock.hpp"
 #include "basalt/platform/socket.hpp"
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>

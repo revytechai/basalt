@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from serve.flag_table import PATH, load  # noqa: E402
-from tools.flags import cpp_out, docs_out, schema_out  # noqa: E402
+from tools.flags import cpp_out, docs_out, schema_out, vulkan_out  # noqa: E402
 from tools.flags.table import built_in_models, problems  # noqa: E402
 
 
@@ -30,6 +30,7 @@ def outputs(table: dict, root: Path) -> dict[str, str]:
         "include/basalt/model/flag_defaults.hpp": cpp_out.flag_defaults(table),
         "src/program/cli/flag_help.inc": cpp_out.engine_help(table),
         "src/program/bench_help.inc": cpp_out.bench_help(table),
+        "src/program/cli/backend_flags.inc": vulkan_out.flag_rows(root),
         **schema_out.outputs(table),
         **docs_out.outputs(table, root),
     }
@@ -48,7 +49,7 @@ def stale(table: dict, root: Path) -> list[str]:
 
 def main(argv: list[str]) -> int:
     table = load()
-    bad = problems(table, built_in_models(ROOT))
+    bad = problems(table, built_in_models(ROOT)) + vulkan_out.problems(table, ROOT)
     if bad:
         print("\n".join(f"data/flags.toml: {line}" for line in bad), file=sys.stderr)
         return 1

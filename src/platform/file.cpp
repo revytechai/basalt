@@ -222,6 +222,11 @@ std::string temp_dir() {
     return s.empty() ? std::string(".") : s;
 }
 
+std::string user_cache_dir() {
+    const char* local = std::getenv("LOCALAPPDATA");
+    return local != nullptr ? local : "";
+}
+
 int64_t pread(int fd, void* dst, size_t n, uint64_t off) {
     if (fd < 0) return -1;   // asking the CRT for a negative descriptor's handle stops the process here
     const bool overlapped = is_overlapped_fd(fd);
@@ -475,6 +480,17 @@ std::string temp_dir() {
     std::string dir = env != nullptr && env[0] == '/' ? env : "/tmp";
     while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
     return dir;
+}
+
+std::string user_cache_dir() {
+    const char* home = std::getenv("HOME");
+    const std::string under = home != nullptr ? home : "";
+#if defined(__APPLE__)
+    return under.empty() ? "" : under + "/Library/Caches";
+#else
+    if (const char* x = std::getenv("XDG_CACHE_HOME"); x != nullptr && x[0] == '/') return x;
+    return under.empty() ? "" : under + "/.cache";
+#endif
 }
 
 int64_t pread(int fd, void* dst, size_t n, uint64_t off) {

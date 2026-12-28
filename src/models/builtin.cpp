@@ -12,8 +12,15 @@ namespace basalt::models {
 #include "builtin_models.inc"
 #undef BASALT_BUILT_MODEL
 
+#ifdef BASALT_QWEN4_OP_MODEL
+namespace qwen4a3b { void register_vulkan_op_model(); }
+#endif
+
 void register_builtin_models() {
     register_model_table();
+#ifdef BASALT_QWEN4_OP_MODEL
+    qwen4a3b::register_vulkan_op_model();   // the model's start on the Vulkan backend (model/op_start.hpp); the adapters above are the CUDA starts
+#endif
 #define BASALT_BUILT_MODEL(arch) \
     if (model::find_adapter(#arch) == nullptr) model::register_adapter(arch::make_adapter());
 #include "builtin_models.inc"

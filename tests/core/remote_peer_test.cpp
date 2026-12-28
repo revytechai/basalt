@@ -2,9 +2,9 @@
 // reference peer, over the in-process fake and over TCP on 127.0.0.1. CPU only. The rows that come back over the link
 // must be bit-identical to the rows the same peer gives when called in-process.
 #include "basalt/core/remote_peer.hpp"
+#include "basalt/platform/clock.hpp"
 #include "basalt/platform/socket.hpp"
 
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>

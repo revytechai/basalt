@@ -59,14 +59,33 @@ Finding check_wsl(const std::string& os_name);
 /// not load (`why` then says why). Missing FFmpeg is a warning, not a problem: images and text work without it.
 Finding check_video(const std::string& version, const std::string& path, const std::string& why);
 
+/// A backend other than CUDA as this machine answers: whether it can run what is asked, on which device, or why not.
+struct BackendState {
+    std::string name;
+    bool usable = false;
+    std::string device;
+    std::string why;
+    bool cpu = false;   ///< the device is a CPU implementation of the API (lavapipe), not a card
+};
+/// The backend `--backend` names in a command line; empty when it names none.
+std::string backend_asked(const std::vector<std::string>& args);
+/// The device `--device` names in a command line (a number, a UUID start or a PCI address); empty when it names none. Naming it is how a CPU implementation of the API is chosen on purpose.
+std::string device_asked(const std::vector<std::string>& args);
+/// Whether the other backends have to be asked: one is forced, or CUDA has a problem and is not forced itself.
+bool needs_other_backends(const std::vector<Finding>& findings, const std::string& want);
+/// The start needs one backend that runs, not CUDA. With one, CUDA's problems (`driver`, `gpu`, `cublas`) are warnings; with none
+/// they stay, and each backend's reason is one more. `want` is --backend: with `cuda` nothing changes.
+void judge_backends(std::vector<Finding>& findings, const std::string& want, const std::vector<BackendState>& others);
+
 /// The report as one JSON object: {"driver", "gpus", "cuda", "ram", "checks"}; see docs/configuration/doctor-json.md.
 std::string machine_json(const MachineReport& r);
 
 /// The machine's report: what machine_findings() judges, with the facts behind it.
-MachineReport machine_report();
+/// `device` is what `--device` named, if anything: a build without CUDA runs on the Vulkan device, and a CPU implementation of it only when it was named.
+MachineReport machine_report(const std::string& device = {});
 
 /// What the machine-side checks find: the driver, the GPUs, cuBLAS. Device queries only; no context is made.
-std::vector<Finding> machine_findings();
+std::vector<Finding> machine_findings(const std::string& device = {});
 
 /// The checks of `basalt doctor`, as `basalt serve` also runs them: the machine's (unless the server runs its mock
 /// engine), the paths `sa` could not resolve, then the Python half (serve/doctor.py) run by `sa.python` in `root`. Each

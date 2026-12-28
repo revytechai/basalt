@@ -36,6 +36,15 @@ basalt::model::Result SessionRuntime::restore_running_from(const basalt::core::C
     return session().running_restored(pos, from.data());
 }
 
+/// Where the session's running state lives. One on another backend gives it as host bytes alone (every region empty): no CUDA copy moves them, so no block is locked for one, no spare is
+/// held on the card and CUDA is not asked for anything, for there may be no CUDA device.
+static SessionRuntime::StateHome state_home(basalt::model::ModelSession& session) {
+    SessionRuntime::StateHome h;
+    h.probed = session.running_state(0, false, h.state).ok();
+    h.on_host = h.probed && h.state.regions_bytes() == 0 && h.state.peer_regions.empty() && h.state.further.empty();
+    return h;
+}
+
 /// The pool every chain's checkpoints share (page-locked host blocks, their pages written: what --checkpoint-pool-mib
 /// fits and the RAM left for the load) and the device buffer a save is snapshotted into, held before the models' RAM
 /// and VRAM tiers are sized so they plan beside them.  False when the device or the asked pool fails the load.
@@ -66,6 +75,8 @@ bool SessionRuntime::reserve_checkpoints() {
     if (have_hm) known = true;
     const uint64_t eff_reserve = have_hm ? basalt::platform::effective_ram_reserve(hm, reserve_ram, true) : reserve_ram;
     const uint64_t free_ram = have_hm ? hm.pinnable : (known ? budget + reserve_ram : 0);
+    const StateHome home = state_home(session());
+    const bool on_host = home.on_host;
     const uint64_t headroom = basalt::platform::kRamHardFloor + basalt::core::CheckpointDeferral::kBounceBytes;
     size_t pool = asked;
     if (known) {
@@ -84,21 +95,29 @@ bool SessionRuntime::reserve_checkpoints() {
         check_pool = 0;
         check_bytes = 0;
     } else if (pool + 1 > held &&
-               !basalt::core::CheckpointBytes::allocator_type::reserve(bytes, pool + 1 - held, &basalt::core::kCheckpointPin)) {
+               !basalt::core::CheckpointBytes::allocator_type::reserve(bytes, pool + 1 - held, on_host ? nullptr : &basalt::core::kCheckpointPin)) {
         basalt::log::warn("basalt serve", "checkpoint blocks not reserved: out of host memory");
     } else {
         check_pool = pool;
         pinned = bytes * (pool + 1);
-        basalt::log::info("basalt serve", "checkpoint pool: %zu checkpoints of %.1f MiB and one for a save, %.0f MiB page-locked",
-                          check_pool, (double) bytes / 1048576.0, (double) pinned / 1048576.0);
+        basalt::log::info("basalt serve", "checkpoint pool: %zu checkpoints of %.1f MiB and one for a save, %.0f MiB %s",
+                          check_pool, (double) bytes / 1048576.0, (double) pinned / 1048576.0, on_host ? "of RAM" : "page-locked");
         if (basalt::program::conv_cache::pool_only_fits_roots(check_pool, o.batch))
             basalt::log::warn("basalt serve", "%zu checkpoints for %lld slots (limited by %s): one root checkpoint "
                               "per slot can fill the pool and force later turns to reread context",
                               check_pool, (long long) o.batch, check_pool < asked ? "host RAM" : "--checkpoint-pool-mib");
     }
+    return on_host || reserve_card_spares(bytes, home, pinned, free_ram);
+}
+
+/// The device's side of the checkpoints: the buffer a save is snapshotted into, on every card the model is on. False when the device reports a fault after it.
+bool SessionRuntime::reserve_card_spares(size_t bytes, const StateHome& home, size_t pinned, uint64_t free_ram) {
+    const basalt::core::RunningState& rs = home.state;
+#ifdef BASALT_NO_CUDA
+    (void) pinned, (void) free_ram;   // named in the device's fault alone
+#endif
     if (std::string e; !ckd.reserve(bytes, e)) basalt::log::warn("basalt serve", "deferred checkpoint copy off: %s", e.c_str());
-    basalt::core::RunningState rs;   // a split model's second card keeps a spare of its own part
-    if (session().running_state(0, false, rs).ok() && !rs.peer_regions.empty()) {
+    if (home.probed && !rs.peer_regions.empty()) {   // a split model's second card keeps a spare of its own part
         const basalt::core::OnDevice on(rs.peer_device);
         ckd_peer_dev = rs.peer_device;
         if (std::string e; !ckd_peer.reserve(basalt::core::RunningState::sum(rs.peer_regions), e))
@@ -115,6 +134,7 @@ bool SessionRuntime::reserve_checkpoints() {
         ++fi;
     }
     ckd_further_n = fi;
+#ifndef BASALT_NO_CUDA
     // A reserve failure above is handled by its own path; this stops the load only for a fault still pending on the device.
     if (const cudaError_t e = cudaDeviceSynchronize(); e != cudaSuccess) {
         basalt::log::error("basalt serve", "startup: the GPU reported %s after the checkpoint pool "
@@ -123,6 +143,7 @@ bool SessionRuntime::reserve_checkpoints() {
                            (unsigned long long) (free_ram >> 20));
         return false;
     }
+#endif
     return true;
 }
 
@@ -568,13 +589,19 @@ bool SessionRuntime::model_reply(long long reserve, int64_t slots, std::string* 
 }
 
 bool SessionRuntime::memory_reply(long long reserve, int64_t slots, std::string* reply) {
+#ifndef BASALT_NO_CUDA
     size_t free_b = 0, total_b = 0;
     basalt::core::gpu_mem_info(&free_b, &total_b);
+#endif
     char line[160];
     char held[48] = "";   // a session with no cache names no slots
     if (slots >= 0) std::snprintf(held, sizeof held, " expert_slots=%lld", (long long) slots);
+#ifndef BASALT_NO_CUDA
     std::snprintf(line, sizeof line, "VRAM reserve_mib=%lld%s vram_free_mib=%lld\n", reserve, held,
                   (long long) (free_b >> 20));
+#else   // the free memory is not known here, so it is not named
+    std::snprintf(line, sizeof line, "VRAM reserve_mib=%lld%s\n", reserve, held);
+#endif
     if (reply != nullptr) *reply = line;
     else std::fputs(line, stdout);
     return true;

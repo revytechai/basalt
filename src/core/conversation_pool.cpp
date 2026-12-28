@@ -10,7 +10,7 @@ namespace basalt::core {
 
 namespace {
 
-constexpr size_t kMinBytes = CheckpointPool::kMinBytes, kMaxBlocks = CheckpointPool::kMaxBlocks, kAlign = CheckpointPool::kAlign;
+constexpr size_t kAlign = CheckpointPool::kAlign;
 
 struct Block {
     void* ptr;

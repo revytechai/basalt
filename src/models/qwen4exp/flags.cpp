@@ -42,7 +42,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     switch (row.id) {
     case Flag::dump_residual: o.dump_residual = text; break;
     case Flag::dump_mixed: o.dump_mixed = text; break;
-    case Flag::dump_routing: o.dump_routing = text; break;
+    case Flag::dump_routing: o.dump_routing = text; diag.routing_dump = !text.empty(); break;
     case Flag::ple_row_cache: o.ple_row_cache = value.number; break;
     case Flag::ple_inflight: o.ple_inflight = (int) value.number; break;
     case Flag::ple_delay_us: o.ple_delay_us = value.real; break;

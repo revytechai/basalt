@@ -1,5 +1,6 @@
 #include "startup.hpp"
 #include "arguments.hpp"
+#include "backend.hpp"
 #include "doctor.hpp"
 #include "help.hpp"
 #include "serve.hpp"
@@ -132,6 +133,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         for (const char* flag : model::built_flag_names()) std::printf("%s\n", flag);
         return 0;
     }
+    if (argc >= 2 && std::strcmp(argv[1], "--list-backends") == 0) return list_backends_command(std::vector<std::string>(argv + 2, argv + argc));   // before anything touches a card
     if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return serve_subcommand(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "doctor") == 0) return doctor_subcommand(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "config") == 0) return config_subcommand(argc, argv);

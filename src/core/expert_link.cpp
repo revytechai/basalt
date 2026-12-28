@@ -2,10 +2,10 @@
 // fake stream, the TCP stream over platform/socket.hpp, and the Channel's framing, sequences and credits.
 #include "basalt/core/expert_link.hpp"
 
+#include "basalt/platform/clock.hpp"
 #include "basalt/platform/socket.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <climits>
 #include <condition_variable>
 #include <cstring>

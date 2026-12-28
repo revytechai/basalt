@@ -2,12 +2,80 @@
 #include "doctor.hpp"
 
 #include <cstdio>
+#include <functional>
 #include <string>
+#include <vector>
 
 using namespace basalt::program::cli;
 
 namespace {
 bool has(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
+
+using Check = std::function<void(bool, const char*)>;
+using Findings = std::vector<Finding>;
+
+Findings cuda(bool driver, bool gpu, bool cublas) {
+    return {{driver, "D", false, "driver"}, {gpu, "G", false, "gpu"}, {cublas, "C", false, "cublas"}, {false, "R", false, "ram"}};
+}
+int problems(const Findings& f) {
+    int n = 0;
+    for (const Finding& x : f) n += x.problem;
+    return n;
+}
+const std::vector<BackendState> runs = {{"vulkan", true, "Radeon", ""}}, not_run = {{"vulkan", false, "", "no driver found"}, {"hip", false, "", "not compiled in"}};
+
+// which backend can run, not whether CUDA can
+void a_cuda_problem_and_a_backend_that_runs(const Check& check) {
+    std::vector<Finding> f = cuda(false, false, false);
+    check(!needs_other_backends(f, "") && !needs_other_backends(f, "auto"), "CUDA fine: no other backend is probed");
+    check(needs_other_backends(f, "vulkan") && !needs_other_backends(f, "cuda"), "a forced backend is asked, CUDA is not another one");
+    judge_backends(f, "", runs);
+    check(f.size() == 4 && problems(f) == 0 && !f[0].warn, "CUDA fine: its findings stay as they are");
+    // hidden cards, a broken driver, no cuBLAS: each alone, with a backend that runs
+    for (int which = 0; which < 3; ++which) {
+        f = cuda(which == 0, which == 1, which == 2);
+        check(needs_other_backends(f, ""), "a CUDA problem: the other backends are asked");
+        judge_backends(f, "auto", runs);
+        check(problems(f) == 0 && f[(size_t) which].warn && has(f[(size_t) which].text, "CUDA") && f.back().id == "backend" && !f.back().problem &&
+                  has(f.back().text, "vulkan") && has(f.back().text, "Radeon"),
+              "a CUDA problem and a Vulkan card: a warning, and the backend that runs is named");
+    }
+}
+
+void which_backend_is_named(const Check& check) {
+    Findings f;
+    f = cuda(false, true, false);
+    judge_backends(f, "", {{"vulkan", true, "llvmpipe", "", true}});
+    check(problems(f) == 0 && f.back().warn && has(f.back().text, "llvmpipe") && has(f.back().text, "very slow"), "a backend on the CPU only: allowed, with a warning");
+    judge_backends(f = cuda(false, true, false), "", {{"vulkan", true, "llvmpipe", "", true}, {"hip", true, "Radeon", ""}});
+    check(has(f.back().text, "Radeon") && !f.back().warn, "a card is named before a CPU implementation");
+    f = cuda(true, true, true);
+    judge_backends(f, "", not_run);
+    check(problems(f) == 5 && has(f[4].text, "vulkan: no driver found") && has(f[5].text, "hip: not compiled in"), "no backend runs: every reason is a problem");
+    f = cuda(true, false, false);
+    judge_backends(f, "cuda", runs);
+    check(f.size() == 4 && f[0].problem, "--backend cuda: CUDA's problem stays, whatever else runs");
+    f = cuda(true, true, false);
+    judge_backends(f, "vulkan", runs);
+    check(problems(f) == 0 && f.back().id == "backend", "--backend vulkan: CUDA's problems do not stop it");
+    f = cuda(false, false, false);
+    judge_backends(f, "vulkan", {not_run[0]});
+    check(problems(f) == 1 && has(f.back().text, "vulkan: no driver found"), "--backend vulkan that cannot run: a problem, though CUDA could");
+}
+
+void a_backend_that_fails(const Check& check) {
+    Findings f;
+    // a card is listed and fails its probe, a CPU device beside it: the driver's own error is the problem, and the CPU device is not offered as a way out
+    f = cuda(false, false, false);
+    judge_backends(f, "vulkan", {{"vulkan", false, "", "open: vkCreateDevice: VK_ERROR_INITIALIZATION_FAILED", false}});
+    check(problems(f) == 1 && f.back().problem && has(f.back().text, "vulkan: open: vkCreateDevice: VK_ERROR_INITIALIZATION_FAILED") && !has(f.back().text, "very slow") && !has(f.back().text, "CPU"),
+          "a listed card that fails its probe: the driver's error is a problem, not 'very slow'");
+    f = {{false, "backend vulkan", false, "backend"}, {false, "R", false, "ram"}};
+    judge_backends(f, "vulkan", runs);
+    check(f.size() == 2, "a build without CUDA has judged its backend itself");
+    check(backend_asked({"--port", "1", "--backend", "vulkan"}) == "vulkan" && backend_asked({"--backend=cuda"}) == "cuda" && backend_asked({"--port", "1"}).empty() &&
+              backend_asked({"--backend"}).empty(), "the backend the command line asks for");
+}
 }  // namespace
 
 int main() {
@@ -57,6 +125,10 @@ int main() {
         const Finding f = check_gpus({DoctorCard{3, "", 0, 0}}, true, 120);
         check(f.problem && has(f.text, "compute capability unknown"), "a card of unknown capability is not taken");
     }
+
+    a_cuda_problem_and_a_backend_that_runs(check);
+    which_backend_is_named(check);
+    a_backend_that_fails(check);
 
     {
         const Finding f = check_wsl("WSL2");
