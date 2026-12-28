@@ -23,6 +23,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/user.h>   // kinfo_file
+#endif
 #if defined(__linux__) && defined(__has_include)
 #if __has_include(<linux/io_uring.h>)
 #include <linux/io_uring.h>
@@ -509,21 +513,42 @@ struct DirectFile::Impl {
     }
 };
 
+namespace {
+
+/// A second descriptor of the file `fd` stands for, unbuffered; -1 where there is none. FreeBSD mounts no /proc by default (open_unbuffered(fd) needs it), and the kernel names the file's present path
+/// instead: the descriptor counts only when it is the same file.
+int reopen_unbuffered(int fd) {
+#if defined(__FreeBSD__)
+    struct kinfo_file info{};
+    info.kf_structsize = sizeof info;
+    if (::fcntl(fd, F_KINFO, &info) != 0 || info.kf_path[0] == 0) return -1;
+    const int again = ::open(info.kf_path, O_RDONLY | O_DIRECT | O_CLOEXEC | O_NONBLOCK);   // a pipe put at the path meanwhile must not hold the open up
+    if (again < 0) return -1;
+    struct stat a{}, b{};
+    if (::fstat(fd, &a) == 0 && ::fstat(again, &b) == 0 && S_ISREG(b.st_mode) && a.st_dev == b.st_dev && a.st_ino == b.st_ino && ::fcntl(again, F_SETFL, O_DIRECT) == 0) return again;
+    ::close(again);
+    return -1;
+#else
+    return open_unbuffered(fd);
+#endif
+}
+
+}  // namespace
+
 DirectFile::DirectFile() : impl_(new Impl) {}
 DirectFile::~DirectFile() { close(); delete impl_; }
 
-bool DirectFile::open(const std::string& path, std::string& err, int workers, bool mapped_elsewhere) {
+bool DirectFile::open(const std::string& path, std::string& err, int workers, FileCache cache, int backing_fd) {
     close();
     if (!valid_workers(workers, err)) return false;
-    (void) mapped_elsewhere;   // a mapping of the file does not hold up O_DIRECT reads of it here
-    impl_->no_buffering = true;
+    impl_->no_buffering = cache != FileCache::Use;
     impl_->writable = false;
-    impl_->fd = ::open(path.c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC);
-    if (impl_->fd < 0 && errno == EINVAL) {
-        // File systems without O_DIRECT (such as tmpfs, FUSE, or some ZFS/overlayfs mounts) return EINVAL: fall back
-        // to buffered reads and report bypasses_cache() == false.
+    if (impl_->no_buffering)
+        impl_->fd = backing_fd >= 0 ? reopen_unbuffered(backing_fd) : ::open(path.c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (impl_->fd < 0 && (!impl_->no_buffering || backing_fd >= 0 || errno == EINVAL)) {
+        // A duplicate keeps buffered reads on the loaded file even if its path now resolves to another file.
         impl_->no_buffering = false;
-        impl_->fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        impl_->fd = backing_fd >= 0 ? ::fcntl(backing_fd, F_DUPFD_CLOEXEC, 0) : ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     }
     if (impl_->fd < 0) {
         impl_->no_buffering = false;
