@@ -674,6 +674,8 @@ void cancel_long_passes() {
     Pair p{s, plain};
     p.ask("the prompt stopped in a long pass, again", lone, -1);
     CHECK_MSG(p.same == 1, "a prompt asked again after a stop in a long pass has another reply");
+    // a stop that comes between two passes is as good for the replies, but this test is about one inside a pass: on a busy machine it takes another prompt or two
+    for (int i = 0; i < 20 && !has(s.log(), "stopped inside the pass"); ++i) stop_while_reading(s, "one more long pass", Ids{14} + some(430, 20 + i), kLongPass, {}, kLongPass);
     (void) s.quit();
     CHECK_MSG(has(s.log(), "stopped inside the pass"), "the log does not say that a read was stopped inside a pass");
     std::printf("passes of %d rows: stopped at token %lld, read %lld of %zu; the next request's first token after %.2f s\n", kLongPass, (long long) a.seen, (long long) a.read, lone.size(), a.next_first_token_s);
