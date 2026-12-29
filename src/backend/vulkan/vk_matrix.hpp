@@ -23,8 +23,23 @@ struct MatrixSupport {
     bool maintenance4 = false;     ///< the workgroup size comes from a specialization constant (LocalSizeId)
     uint32_t subgroup_min = 0, subgroup_max = 0;
     std::vector<VkCooperativeMatrixPropertiesKHR> shapes;
-    /// Everything the device has to be created with is there.
-    bool usable() const { return extension && feature && float16 && memory_model && maintenance4; }
+    /// What every cooperative-matrix module needs, then what the fp16 kernels and the int8 head add. The device is created with the features of the kinds it can run (create_logical_device): a module may
+    /// only declare a capability whose feature is on.
+    bool common() const { return extension && feature && memory_model && maintenance4; }
+    bool fp16_kernels() const { return common() && float16; }
+    bool int8_head() const { return common() && int8 && storage8; }
+    bool usable() const { return fp16_kernels() || int8_head(); }
+    /// Leaves out every feature `other` does not have.
+    void keep_only(const MatrixSupport& other) {
+        for (bool MatrixSupport::* f : {&MatrixSupport::extension, &MatrixSupport::feature, &MatrixSupport::float16, &MatrixSupport::int8, &MatrixSupport::storage8, &MatrixSupport::memory_model,
+                                        &MatrixSupport::maintenance4})
+            this->*f = this->*f && other.*f;
+    }
+};
+
+/// What a device was created with, of what the matrix kernels ask for: the values of the create info, for the tests.
+struct MatrixFeaturesOn {
+    bool extension = false, float16 = false, int8 = false, storage8 = false;
 };
 
 /// The specialization constants of the expert kernel: the matrix shape M x K times K x N, the workgroup (kMatrixSubgroups subgroups), the subgroup, and KernelChoices::expert_ordered. m 0: none.
