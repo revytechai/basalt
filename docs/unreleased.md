@@ -1,6 +1,6 @@
 # Unreleased
 
-Changes on `main` since [0.11.0](changelog/0.11.0.md), for the next release.
+Changes on `main` since [0.12.0](changelog/0.12.0.md), for the next release.
 
 ## Documentation
 

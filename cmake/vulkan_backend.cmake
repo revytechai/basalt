@@ -211,8 +211,8 @@ foreach(_shape 8 16)
   # the BF16 products: the weights are read as BF16 values and the row's scale is made in the workgroup, so the build binds one buffer less
   basalt_vulkan_shader(dense_matrix_bf16_${_shape} dense_matrix.comp -DCOOP_M=${_shape} -DCOOP_N=${_shape} -DCOOP_K=${_shape} -DDENSE_BF16=1 --target-env=vulkan1.3 -O0)
 endforeach()
-# KernelChoices::int8_matrix: the head's whole-number product on int8 cooperative matrices. The shape is a build-time constant, so there is a module a shape: the GB10's 16 x 16 x 32 and 16 x 8 x 32, the
-# software driver's 8 x 8 x 8. -O0 after the function's -O, as the other matrix shaders: the optimiser of shaderc 2023.8 (Ubuntu 24.04) crashes on these, the driver optimises them itself.
+# KernelChoices::int8_matrix: the head's whole-number product on int8 cooperative matrices. The shape is a build-time constant, so there is a module a shape.
+# -O0 after the function's -O, as the other matrix shaders: an older shaderc's optimiser crashes on these, and the driver optimises them itself.
 # The two faulty modules a shape (the codes read as unsigned, the two products in the other order) are the faults the test plants: the test runs them in place of the module (set_shader_substitute).
 basalt_vulkan_shader(head_i8_matrix_8_8_8 head_i8_matrix.comp -DCOOP_M=8 -DCOOP_N=8 -DCOOP_K=8 --target-env=vulkan1.3 -O0)
 basalt_vulkan_shader(head_i8_matrix_16_16_32 head_i8_matrix.comp -DCOOP_M=16 -DCOOP_N=16 -DCOOP_K=32 --target-env=vulkan1.3 -O0)
