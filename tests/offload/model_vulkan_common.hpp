@@ -432,6 +432,11 @@ void read_state(q4::VulkanModel& model, int n, Snapshot& s) {
     }
 }
 
+// whether one of the program's arguments is `word`
+[[maybe_unused]] bool has_arg(int argc, char** argv, const char* word) {
+    return std::any_of(argv + 1, argv + argc, [word](const char* a) { return std::string(a) == word; });
+}
+
 Snapshot prefill_snapshot(const std::string& path, q4::VulkanOptions opt, int chunk, int n) {
     Snapshot s;
     opt.prefill_chunk = chunk;

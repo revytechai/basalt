@@ -86,7 +86,7 @@ Outcome LayN::hc_write(const Span& base, const Span& block, const Span& inject, 
 }
 
 Outcome LayN::i8(const char* name, const Span& x, const Span& out, int rows, int K) const {
-    if (st.m.opt.dense_act_w8a8) return st.t.head_i8_w8a8(st.dev, st.q, W(N(name)), x, out, rows, K, st.T);
+    if (st.m.opt.rounds_dense_act(st.T)) return st.t.head_i8_w8a8(st.dev, st.q, W(N(name)), x, out, rows, K, st.T);
     return st.t.matvec_tokens(st.dev, st.q, backend::MatvecTokensArgs{.kind = backend::MatvecKind::I8, .w = W(N(name)), .scales = Span{}, .x = x, .y = out, .rows = rows, .K = K, .tokens = st.T});
 }
 
