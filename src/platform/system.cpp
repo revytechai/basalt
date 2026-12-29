@@ -264,6 +264,8 @@ void show_in_battery_usage() {
 
 bool gpu_memory_pages() { return true; }
 
+bool iommu_in_use(const std::string&) { return false; }   // not read on this OS
+
 bool StayAwake::supported() noexcept { return true; }
 
 StayAwake StayAwake::acquire(const char* reason) {
@@ -356,6 +358,12 @@ bool keep_full_speed() { return true; }
 bool leave_background_priority() { return false; }   // a nice value is the user's to choose here, as on Linux
 
 bool gpu_memory_pages() { return false; }
+
+bool iommu_in_use(const std::string& groups_dir) {   // the default folder is Linux's: none here
+    std::error_code none;
+    const bool empty = std::filesystem::is_empty(groups_dir, none);
+    return !none && !empty;
+}
 
 // no host wake request to hold here, as on Linux
 bool StayAwake::supported() noexcept { return false; }
@@ -474,6 +482,11 @@ void show_in_battery_usage() {}   // nothing to show on this OS
 
 // WSL2 reaches the GPU through the Windows driver, which pages
 bool gpu_memory_pages() { return host_os_name() == "WSL2"; }
+
+bool iommu_in_use(const std::string& groups_dir) {
+    std::error_code ec;
+    return std::filesystem::directory_iterator(groups_dir, ec) != std::filesystem::directory_iterator{};
+}
 
 bool StayAwake::supported() noexcept { return false; }
 
