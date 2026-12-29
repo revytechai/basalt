@@ -63,6 +63,12 @@ if(BUILD_TESTING)
     target_link_libraries(op_session_pace_test PRIVATE op_start spec warnings)
     basalt_cpu_test(NAME op_session_pace_test COMMAND op_session_pace_test)
     set_tests_properties(op_session_pace_test PROPERTIES TIMEOUT 60)
+    # the row drawn again under a grammar mask or under a script's bias: its own draw, not the refused one's; a model of fixed logits, no device
+    add_executable(op_session_redraw_test tests/offload/op_session_redraw_test.cpp)
+    target_include_directories(op_session_redraw_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/backend)
+    target_link_libraries(op_session_redraw_test PRIVATE op_start warnings)
+    basalt_cpu_test(NAME op_session_redraw_test COMMAND op_session_redraw_test)
+    set_tests_properties(op_session_redraw_test PROPERTIES TIMEOUT 120)
     # the drafter in double (tests/offload/dflash2_ref.hpp), which a backend's drafter is compared with, against its own rules and numbers worked out another way
     add_executable(dflash2_ref_test tests/offload/dflash2_ref_test.cpp)
     target_link_libraries(dflash2_ref_test PRIVATE model_qwen4a3b_vk warnings)
