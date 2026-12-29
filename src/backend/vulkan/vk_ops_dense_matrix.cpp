@@ -34,9 +34,6 @@ struct MatrixCall {
     bool bf16 = false;         // the weights are BF16 values: the row's scale is made in the workgroup, so there is no scales buffer
 };
 
-/// The tokens of a window, rounded up to the workgroup's width: the product's last tile reads the padding, which the coding pass writes as zeros.
-uint32_t padded_tokens(int tokens, uint32_t per_workgroup) { return (uint32_t) (((uint64_t) tokens + per_workgroup - 1) / per_workgroup * per_workgroup); }
-
 /// The coding pass's arguments: the activation it codes, the scratch it writes, and the shape of the window.
 struct CodeCall {
     Binding x;             ///< the activation
@@ -130,6 +127,27 @@ Outcome dense_matrix_bf16(VulkanDevice& dev, VulkanQueue& q, Span w, Span x, Spa
     return run_matrix(dev, vq(q), c);
 }
 
+/// The push constants of head_i8_matrix.comp.
+struct HeadMatrixPush {
+    uint32_t k, rows, tokens, w_byte_offset, scales_offset, y_offset, y_stride;
+};
+
+/// The head's product on the int8 cooperative matrices the plan names: the codes of a window of the head's rows against the coded activations of the window's tokens. The sum of a row and a token is an
+/// int32, so the result is the plain kernel's bit for bit.
+Outcome head_i8_matrix(VulkanDevice& dev, VulkanQueue& q, const HeadMatrixCall& c) {
+    const ShaderId shader = dev.kernel_plan().int8_matrix;
+    if (shader == ShaderId::Count) return {false, "head_i8_w8a8: the device's kernel plan has no int8 matrix head (KernelChoices::int8_matrix)"};
+    const uint32_t rows_per_wg = matrix_rows_per_workgroup(dev.kernel_plan().int8_matrix_shape);
+    const uint32_t tokens_per_wg = matrix_tokens_per_workgroup(dev.kernel_plan().int8_matrix_shape);
+    const uint32_t gy = (uint32_t) ((c.tokens + tokens_per_wg - 1) / tokens_per_wg);
+    return for_row_windows(dev, "head_i8_w8a8", c.weights, [&](const Window& win, uint64_t r0, uint64_t n) {
+        const uint32_t gx = (uint32_t) ((n + rows_per_wg - 1) / rows_per_wg);   // the window's rows, not the head's
+        const Binding b[5] = {win.b, c.values, c.token_scales, c.y, c.scales};
+        const HeadMatrixPush pc{(uint32_t) c.K, (uint32_t) n, (uint32_t) c.tokens, (uint32_t) win.delta, (uint32_t) (c.scales_at + r0), (uint32_t) (c.y_offset + r0), (uint32_t) c.rows};
+        return dev.dispatch(q, shader, b, 5, &pc, sizeof pc, gx, gy);
+    });
+}
+
 }  // namespace
 
 /// The dense product of a matrix of int8 rows against a window of activation rows, on the cooperative matrices the plan names (KernelChoices::dense_matrix).
@@ -146,5 +164,8 @@ Outcome dense_matrix_fp8_rows(Device& d, Queue& q, const Fp8MatvecArgs& a) {
 Outcome dense_matrix_bf16_rows(Device& d, Queue& q, Span w, Span x, Span y, int rows, int K, int tokens) {
     return dense_matrix_bf16(vk(d), vq(q), w, x, y, rows, K, tokens);
 }
+
+/// The head's product on int8 cooperative matrices (KernelChoices::int8_matrix): the op head_i8_w8a8 calls it when the plan names the kernel.
+Outcome head_i8_matrix_rows(Device& d, Queue& q, const HeadMatrixCall& c) { return head_i8_matrix(vk(d), vq(q), c); }
 
 }  // namespace basalt::backend::vulkan_detail

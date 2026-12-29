@@ -17,11 +17,22 @@ constexpr uint64_t kScratchAlign = 256;
 inline uint32_t matrix_rows_per_workgroup(const MatrixShape& s) { return kMatrixRowTiles * s.m; }
 inline uint32_t matrix_tokens_per_workgroup(const MatrixShape& s) { return kMatrixSubgroups * kMatrixTokenTiles * s.n; }
 
+/// The tokens of a window, rounded up to a whole number of the groups of `per_workgroup`: the product's last tile reads the padding, which the op's scratch holds.
+inline uint32_t padded_tokens(int tokens, uint32_t per_workgroup) { return (uint32_t) (((uint64_t) tokens + per_workgroup - 1) / per_workgroup * per_workgroup); }
+
 /// Whether the cooperative-matrix form of a dense matvec runs this call: the plan has the kernel of that format, the window is big enough, and K suits it.
 inline bool dense_matrix_usable(const VulkanDevice::KernelPlan& plan, ShaderId module, int K, int tokens) {
     if (module == ShaderId::Count) return false;   // the plan has no kernel of that format
     if (tokens < (int) plan.dense_matrix_min_rows) return false;
     if (K <= 0 || K % kMatrixStep != 0) return false;
+    return true;
+}
+
+/// Whether the head's product on int8 cooperative matrices runs this call: the plan has the kernel, the window of tokens is big enough, and K is a multiple of the shape's K (else the plain head runs).
+inline bool int8_matrix_usable(const VulkanDevice::KernelPlan& plan, int K, int tokens) {
+    if (plan.int8_matrix == ShaderId::Count) return false;   // the plan has no int8 matrix head
+    if (tokens < (int) plan.int8_matrix_min_rows) return false;
+    if (K <= 0 || plan.int8_matrix_shape.k == 0 || (uint32_t) K % plan.int8_matrix_shape.k != 0) return false;
     return true;
 }
 

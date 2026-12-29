@@ -1,0 +1,180 @@
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_KHR_memory_scope_semantics : enable
+#extension GL_KHR_cooperative_matrix : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : enable
+// The head's product on int8 cooperative matrices (KernelChoices::int8_matrix): y[t][r] = (float)(sum_k q[t][k] * codes[r][k]) * s[t] * scale[r]. It is the whole-number product of head_i8.comp,
+// on the cooperative matrices, and it is EXACT: an int32 sum is the same in any order, so a result that differs from the plain kernel's in one bit is a fault, not a tolerance.
+//
+// THE SHAPE IS THE DEVICE'S (M x N x K), a build-time constant (COOP_M, COOP_N, COOP_K), not a specialization constant: a cooperative matrix whose dimensions are specialization constants makes
+// the lavapipe of the tests abort, so there is a module a shape and the plan picks the one the device has. The GB10 lists 16 x 16 x 32 and 16 x 8 x 32 for int8 with an int32 result; the software driver
+// lists 8 x 8 x 8.
+//
+// A WORKGROUP A FEW MATRIX ROWS AND A FEW TOKENS, as dense_matrix.comp: four subgroups, each with two tiles of N tokens, and four tiles of M rows. The codes of the workgroup's rows are staged a step into
+// shared memory and shared by all the tokens; the coded activations are the codes of w8a8_quantize.comp, unchanged, read from the buffer a tile of N tokens at a time.
+//   y[t][r] = the row's scale x the token's scale x the sum of the row and the token, the sum in int32 and the two products in the order of head_i8.comp.
+//
+// THE SIGNS: the components of A, B, C and the result are signed (the four Cooperative Matrix Operands of the SPIR-V extension), and the accumulation does not saturate: an int8 code is read as -128 to 127, and
+// a sum of at most 8192 terms is inside 2^28, so the low-order 32 bits of the correct sum are the sum. Without the four bits the codes are zero-extended, and the products are of the wrong numbers.
+//
+// The last tile of tokens may reach past the call's: the buffer of the codes is as long as whole tiles, so the load stays inside it, and what stands there (codes of an earlier call) is multiplied like the
+// rest. A column's sums are its own token's alone and are whole numbers, so the call's results do not depend on it, and the sums of those columns are never emitted. A tile that begins past the call's
+// tokens is skipped whole.
+#ifndef COOP_M
+#define COOP_M 16
+#define COOP_N 16
+#define COOP_K 32
+#endif
+const uint M = COOP_M;
+const uint N = COOP_N;
+const uint K = COOP_K;
+layout(local_size_x_id = 0) in;
+layout(constant_id = 0) const uint LANES = 128;
+// The codes of the weights (four a word), the coded activations (a byte a code), the tokens' scales, the results and the row's scales.
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) readonly buffer Q { uint8_t q[]; };
+layout(std430, binding = 2) readonly buffer TokenScales { float token_scales[]; };
+layout(std430, binding = 3) buffer Y { float y[]; };
+layout(std430, binding = 4) readonly buffer RowScales { float w_scales[]; };
+// The K values a row, the rows, the tokens, the weights' offset (in bytes), the row scales' offset (in elements), the results' offset and their stride.
+layout(push_constant) uniform Push { uint k, rows, tokens, w_byte_offset, scales_offset, y_offset, y_stride; } pc;
+
+const uint kSubgroups = 4u;         // the subgroups a workgroup
+const uint kRowTiles = 4u;          // the row tiles a workgroup (M rows each)
+const uint kTokenTiles = 2u;        // the token tiles a subgroup (N tokens each)
+const uint kRows = kRowTiles * M;   // the rows a workgroup (64 for M = 16, 32 for M = 8)
+const uint kTokens = kSubgroups * kTokenTiles * N;   // the tokens a workgroup (128 for N = 16, 64 for N = 8)
+const uint kStep = 128u;            // the K values a step
+const uint kGroups = kStep / K;     // the groups of K values a step (4 for K = 32, 16 for K = 8)
+const uint kCodeBytes = kRowTiles * kGroups * M * K;          // the codes of a step (a byte a code)
+const uint kSumWords = kSubgroups * 2u * kTokenTiles * M * N; // the sums of two row tiles (an int32 a word)
+
+// The Cooperative Matrix Operands of the SPIR-V extension: the components of A, of B, of C and of the result are signed. The saturating accumulation (0x10) is not among them, so an int32 sum is exact.
+const int kSignedA = 0x1;         // MatrixASignedComponentsKHR
+const int kSignedB = 0x2;         // MatrixBSignedComponentsKHR
+const int kSignedC = 0x4;         // MatrixCSignedComponentsKHR
+const int kSignedResult = 0x8;    // MatrixResultSignedComponentsKHR
+#ifdef FAULT_UNSIGNED_CODES
+const int kSignedOperands = 0x0;   // the fault: the codes are read as unsigned (the operand that says the components are signed left out)
+#else
+const int kSignedOperands = kSignedA | kSignedB | kSignedC | kSignedResult;
+#endif
+
+#ifdef FAULT_UNSIGNED_CODES
+// The fault: the codes read as unsigned (the operand that says the components are signed left out), and the accumulator unsigned (the shape a device lists for the unsigned codes).
+#define ACC coopmat<uint, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>
+#define WEIGHTS coopmat<uint8_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>
+#define ACTS coopmat<uint8_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB>
+#else
+#define ACC coopmat<int, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>
+#define WEIGHTS coopmat<int8_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>
+#define ACTS coopmat<int8_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB>
+#endif
+#define ROW gl_CooperativeMatrixLayoutRowMajor
+#define COL gl_CooperativeMatrixLayoutColumnMajor
+
+shared uint8_t s_codes[kCodeBytes];   // the step's codes [row tile][group][row][K], a byte a code
+shared int s_sum[kSumWords];         // the sums of two row tiles, an int32 a word
+
+// The step's codes: the workgroup's rows, the codes of the K values a group, four codes a word of the buffer. A row past the call's rows is a row of zeros.
+void stage_codes(uint k0) {
+    for (uint i = gl_LocalInvocationID.x; i < kRowTiles * kGroups * M; i += LANES) {
+        const uint r = i % M;                  // the row in the tile
+        const uint g = (i / M) % kGroups;      // the group of K values
+        const uint m = i / (M * kGroups);      // the row tile
+        const uint row = gl_WorkGroupID.x * kRows + m * M + r;
+        const uint k = k0 + g * K;
+        for (uint j = 0u; j < K; j += 4u) {
+            const uint word = row < pc.rows && k + j + 3u < pc.k ? w[(pc.w_byte_offset >> 2u) + (row * pc.k + k + j) / 4u] : 0u;
+            s_codes[i * K + j] = uint8_t(word & 0xFFu);
+            s_codes[i * K + j + 1u] = uint8_t((word >> 8u) & 0xFFu);
+            s_codes[i * K + j + 2u] = uint8_t((word >> 16u) & 0xFFu);
+            s_codes[i * K + j + 3u] = uint8_t((word >> 24u) & 0xFFu);
+        }
+    }
+}
+
+// One matrix a declaration: glslang loses the matrix's use for the second name of a list and refuses it, or hands on a matrix of the wrong use.
+#define ACCUMULATORS ACC acc00 = ACC(0); ACC acc01 = ACC(0); ACC acc10 = ACC(0); ACC acc11 = ACC(0);   \
+                    ACC acc20 = ACC(0); ACC acc21 = ACC(0); ACC acc30 = ACC(0); ACC acc31 = ACC(0);
+
+// the weights of a row tile and a group of K values: the row's K values are K bytes of the shared memory
+#define LOAD_WEIGHTS(m, g) coopMatLoad(a##m, s_codes, ((uint(m) * kGroups + uint(g)) * M) * K, K, ROW);
+// the coded activations of a tile of N tokens and a group of K values: a column is a token's K values, the tiles side by side
+#define LOAD_ACTS(n, g) coopMatLoad(b##n, q, (TILE_BASE(n) * pc.k + k0 + uint(g) * K), pc.k, COL);
+#define PRODUCT(m, n) acc##m##n = coopMatMulAdd(a##m, b##n, acc##m##n, kSignedOperands);
+// the first token of a tile of N tokens
+#define TILE_BASE(n) (gl_WorkGroupID.y * kTokens + gl_SubgroupID * (kTokenTiles * N) + uint(n) * N)
+
+// one group of K values: the four row tiles and the two token tiles of this subgroup. A tile that begins past the call's tokens is skipped whole: its codes are not read and its sums are not written.
+#define GROUP(g)                                                                                              \
+    {                                                                                                          \
+        if (k0 + uint(g) * K < pc.k) {                                                                        \
+            WEIGHTS a0; WEIGHTS a1; WEIGHTS a2; WEIGHTS a3;                                                    \
+            LOAD_WEIGHTS(0, g) LOAD_WEIGHTS(1, g) LOAD_WEIGHTS(2, g) LOAD_WEIGHTS(3, g)                       \
+            if (TILE_BASE(0) < pc.tokens) {                                                                   \
+                ACTS b0;                                                                                       \
+                LOAD_ACTS(0, g) PRODUCT(0, 0) PRODUCT(1, 0) PRODUCT(2, 0) PRODUCT(3, 0)                       \
+            }                                                                                                 \
+            if (TILE_BASE(1) < pc.tokens) {                                                                   \
+                ACTS b1;                                                                                       \
+                LOAD_ACTS(1, g) PRODUCT(0, 1) PRODUCT(1, 1) PRODUCT(2, 1) PRODUCT(3, 1)                       \
+            }                                                                                                 \
+        }                                                                                                     \
+    }
+
+// the sums of a row tile into the shared memory: the tile's two token tiles, side by side
+#define STORE(m, r)                                                                                       \
+    {                                                                                                     \
+        const uint at = gl_SubgroupID * (2u * kTokenTiles * M * N) + (uint(m) - uint(r) * 2u) * (kTokenTiles * M * N);   \
+        coopMatStore(acc##m##0, s_sum, at, N, ROW);                                                       \
+        coopMatStore(acc##m##1, s_sum, at + M * N, N, ROW);                                                \
+    }
+
+// The outputs of the sums of the shared memory: a row of the matrix and a token of the window. The sums are held by the subgroup that owns the token. The two products are the plain kernel's, in its order and
+// precise: the sum as an f32, then the token's scale, then the row's scale.
+void emit_round(uint round, uint live_rows, uint live_tokens) {
+    for (uint i = gl_LocalInvocationID.x; i < live_rows * live_tokens; i += LANES) {
+        const uint r = i / live_tokens, t = i - r * live_tokens;
+        const uint s = t / (kTokenTiles * N), n = (t % (kTokenTiles * N)) / N, m = round * 2u + r / M;
+        const uint at = s * (2u * kTokenTiles * M * N) + (m - round * 2u) * (kTokenTiles * M * N) + n * (M * N) + (r % M) * N + (t % N);
+        const uint row = gl_WorkGroupID.x * kRows + round * 2u * M + r;
+        const uint token = gl_WorkGroupID.y * kTokens + t;
+        const int sum = s_sum[at];
+#ifdef FAULT_PRODUCT_ORDER
+        precise float scaled = float(sum) * w_scales[pc.scales_offset + row];   // the fault: the two products in the other order
+        precise float value = scaled * token_scales[token];
+#else
+        precise float scaled = float(sum) * token_scales[token];
+        precise float value = scaled * w_scales[pc.scales_offset + row];
+#endif
+        y[pc.y_offset + token * pc.y_stride + row] = value;
+    }
+}
+
+void main() {
+    const uint live_rows = min(kRows, pc.rows - gl_WorkGroupID.x * kRows);
+    const uint live_tokens = min(kTokens, pc.tokens - gl_WorkGroupID.y * kTokens);
+    if (live_rows == 0u || live_tokens == 0u) return;   // uniform over the workgroup
+    ACCUMULATORS
+    for (uint k0 = 0u; k0 < pc.k; k0 += kStep) {
+        barrier();   // the step before is read
+        stage_codes(k0);
+        barrier();
+        for (uint g = 0u; g < kGroups; ++g) {   // a constant count: the driver unrolls it
+            GROUP(g)
+        }
+    }
+    for (uint round = 0u; round < 2u; ++round) {
+        barrier();   // the last step's codes are read
+        if (round == 0u) {
+            STORE(0, 0) STORE(1, 0)
+        } else {
+            STORE(2, 1) STORE(3, 1)
+        }
+        barrier();
+        const uint rows_here = live_rows > round * 2u * M ? min(2u * M, live_rows - round * 2u * M) : 0u;   // the round's two row tiles
+        emit_round(round, rows_here, live_tokens);
+    }
+}

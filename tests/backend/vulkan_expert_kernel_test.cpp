@@ -91,7 +91,7 @@ void check_selected() {
     CHECK(dev.select_kernels(rows, &said).ok && dev.coded_experts() && dev.kernel_plan().expert_rows == 1);
     CHECK_MSG(has(said, "expert_rows is not used"), "%s", said.c_str());
     CHECK(dev.select_kernels(KernelChoices{}, &said).ok && !dev.coded_experts());
-    CHECK_MSG(has(said, "exact=yes") && !has(dev.describe_plan(), "matrix="), "%s", said.c_str());
+    CHECK_MSG(has(said, "exact=yes") && !has(dev.describe_plan(), " matrix="), "%s", said.c_str());
 }
 
 /// Which of a list's shapes is taken: only fp16 products with an f32 result, of 8 or 16, in one subgroup, a whole number of elements a lane.

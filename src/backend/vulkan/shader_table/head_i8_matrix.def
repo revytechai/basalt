@@ -1,0 +1,22 @@
+// KernelChoices::int8_matrix: the head's whole-number product on int8 cooperative matrices, a module a shape (the shape is a build-time constant: the GB10's 16 x 16 x 32 and 16 x 8 x 32, the software
+// driver's 8 x 8 x 8). The bindings are the weights' codes, the coded activations, the tokens' scales, the results and the row's scales.
+// The two faulty modules a shape are the faults the test plants: the codes read as unsigned (the signed operands left out) and the two float products in the other order. The test runs them in place of the
+// module (set_shader_substitute), and the results must differ from the right ones.
+BASALT_SHADER(HeadI8Matrix8x8x8, head_i8_matrix_8_8_8, 5, 7, false)
+BASALT_OPT_IN(HeadI8Matrix8x8x8)
+BASALT_SHADER(HeadI8Matrix16x16x32, head_i8_matrix_16_16_32, 5, 7, false)
+BASALT_OPT_IN(HeadI8Matrix16x16x32)
+BASALT_SHADER(HeadI8Matrix16x8x32, head_i8_matrix_16_8_32, 5, 7, false)
+BASALT_OPT_IN(HeadI8Matrix16x8x32)
+BASALT_SHADER(HeadI8MatrixUnsigned8x8x8, head_i8_matrix_unsigned_8_8_8, 5, 7, false)
+BASALT_OPT_IN(HeadI8MatrixUnsigned8x8x8)
+BASALT_SHADER(HeadI8MatrixUnsigned16x16x32, head_i8_matrix_unsigned_16_16_32, 5, 7, false)
+BASALT_OPT_IN(HeadI8MatrixUnsigned16x16x32)
+BASALT_SHADER(HeadI8MatrixUnsigned16x8x32, head_i8_matrix_unsigned_16_8_32, 5, 7, false)
+BASALT_OPT_IN(HeadI8MatrixUnsigned16x8x32)
+BASALT_SHADER(HeadI8MatrixOrder8x8x8, head_i8_matrix_order_8_8_8, 5, 7, false)
+BASALT_OPT_IN(HeadI8MatrixOrder8x8x8)
+BASALT_SHADER(HeadI8MatrixOrder16x16x32, head_i8_matrix_order_16_16_32, 5, 7, false)
+BASALT_OPT_IN(HeadI8MatrixOrder16x16x32)
+BASALT_SHADER(HeadI8MatrixOrder16x8x32, head_i8_matrix_order_16_8_32, 5, 7, false)
+BASALT_OPT_IN(HeadI8MatrixOrder16x8x32)

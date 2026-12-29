@@ -112,7 +112,7 @@ Outcome VulkanDevice::create_logical_device() {
     dotf.shaderIntegerDotProduct = VK_TRUE;
     VkDeviceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    // the features the device is created with: timeline semaphores (events), the integer dot product (the Q8_0 matvec), and all the fp16 expert kernel needs or none of it
+    // the features the device is created with: timeline semaphores (events), the integer dot product (the Q8_0 matvec), and all that a kind of matrix kernel needs (fp16, int8) or none of it
     const void* chain = nullptr;
     if (pd_.integer_dot) chain = &dotf;
     const bool matrix = pd_.matrix.usable();
@@ -126,9 +126,11 @@ Outcome VulkanDevice::create_logical_device() {
     if (matrix) {
         m4f.pNext = const_cast<void*>(chain);
         chain = &cmf;
-        f12.shaderFloat16 = VK_TRUE;
         f12.vulkanMemoryModel = VK_TRUE;
+        f12.shaderFloat16 = pd_.matrix.fp16_kernels() ? VK_TRUE : VK_FALSE;
+        f12.shaderInt8 = f12.storageBuffer8BitAccess = pd_.matrix.int8_head() ? VK_TRUE : VK_FALSE;
     }
+    matrix_on_ = {matrix, f12.shaderFloat16 == VK_TRUE, f12.shaderInt8 == VK_TRUE, f12.storageBuffer8BitAccess == VK_TRUE};
     if (pd_.timeline_semaphores || pd_.buffer_address || matrix) { f12.pNext = const_cast<void*>(chain); chain = &f12; }
     if (pipeline_stats_) { statistics.pNext = const_cast<void*>(chain); chain = &statistics; }
     ci.pNext = chain;
@@ -200,6 +202,7 @@ Outcome VulkanDevice::open_queue_and_pools() {
 Outcome VulkanDevice::init(std::shared_ptr<Runtime> runtime, int index, const std::string& cache_dir, const MatrixSupport* pretended) {
     Outcome o = select_device(std::move(runtime), index);
     if (!o.ok) return o;
+    if (pretended != nullptr) pd_.matrix.keep_only(*pretended);   // the device is made with no feature that the test takes away
     if (!(o = create_logical_device()).ok) return o;
     if (!(o = load_device_functions()).ok) return o;
     load_pipeline_cache(cache_dir);
@@ -207,7 +210,7 @@ Outcome VulkanDevice::init(std::shared_ptr<Runtime> runtime, int index, const st
     apply_binding_limit();
     reduce_mode_ = pd_.subgroup_arithmetic ? ReduceMode::Subgroup : ReduceMode::Shared;
     free_bytes();   // sets the caps' free memory and where it comes from
-    if (pretended != nullptr) pd_.matrix = *pretended;   // after the device was made with what it has: only what the planner reads changes
+    if (pretended != nullptr) pd_.matrix = *pretended;   // what the planner reads: also a shape or a feature that the device does not have
     return {};
 }
 

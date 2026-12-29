@@ -154,6 +154,7 @@ struct ModelRun {
         if (has_arg(argc, argv, "chunks")) return ChunkModes{path, base}.mode_chunks();
         if (has_arg(argc, argv, "dense_tokens")) return mode_dense_tokens();
         if (has_arg(argc, argv, "dense_matrix")) return mode_dense_matrix();
+        if (has_arg(argc, argv, "int8_matrix")) return ChunkModes{path, base}.mode_int8_matrix();
         if (has_arg(argc, argv, "expert_kernel")) return FF % 512 == 0 ? ExpertModes{path, base}.mode_expert_kernel() : ExpertModes{path, base}.mode_expert_kernel_refused();
         return -1;
     }

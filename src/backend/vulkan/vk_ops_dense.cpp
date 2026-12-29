@@ -202,8 +202,12 @@ Outcome op_head_i8_w8a8(Device& d, Queue& q, Span w, Span x, Span y, int rows, i
     if (o.ok) o = check_span(dev, "head_i8_w8a8", "y", y, (uint64_t) ncols * rows, by);
     if (!o.ok) return o;
     if (rows == 0 || ncols == 0) return {};
+    // the matrix form (KernelChoices::int8_matrix) takes the codes of the tokens in whole tiles of N, so that the last tile's load stays inside the scratch
+    const VulkanDevice::KernelPlan& kp = dev.kernel_plan();
+    const bool matrix = int8_matrix_usable(kp, n_in, ncols);
+    const uint64_t coded_tokens = matrix ? padded_tokens(ncols, kp.int8_matrix_shape.n) : (uint64_t) ncols;
     // the activation rounded first, once, in the device's scratch buffer: the columns' scales, then their packed int8 codes
-    const uint64_t scale_bytes = align_up((uint64_t) ncols * sizeof(float), kHeadScratchAlign), code_bytes = (uint64_t) ncols * n_in;
+    const uint64_t scale_bytes = align_up((uint64_t) ncols * sizeof(float), kHeadScratchAlign), code_bytes = coded_tokens * n_in;
     Buffer scratch;
     if (!(o = dev.scratch_buffer(scale_bytes + code_bytes, scratch)).ok) return {false, "head_i8_w8a8: " + o.why};
     Binding whole;
@@ -213,6 +217,7 @@ Outcome op_head_i8_w8a8(Device& d, Queue& q, Span w, Span x, Span y, int rows, i
     const Binding qb[3] = {bx, qs, scales};
     const W8a8Push qp{(uint32_t) n_in, (uint32_t) ncols, (uint32_t) x.offset};
     if (!(o = dev.dispatch(vq(q), ShaderId::W8a8Quantize, qb, 3, &qp, sizeof qp, (uint32_t) ncols, 1)).ok) return o;
+    if (matrix) return head_i8_matrix_rows(d, q, {codes, wscales, qs, scales, by, scales_delta, y.offset, rows, n_in, ncols});
     return for_row_windows(dev, "head_i8_w8a8", codes, [&](const Window& win, uint64_t r0, uint64_t n) {
         const Binding hb[5] = {win.b, qs, scales, by, wscales};
         const HeadPush hp{(uint32_t) n_in, (uint32_t) n, (uint32_t) ncols, (uint32_t) win.delta, (uint32_t) (scales_delta + r0), (uint32_t) (y.offset + r0),

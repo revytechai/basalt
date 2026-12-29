@@ -120,9 +120,18 @@ static bool dense_matrix_shader(ShaderId id) {
            id == ShaderId::DenseMatrixBf16x16;
 }
 
+/// The int8 head's shaders (head_i8_matrix.comp) take the workgroup's width too, and their shape is a build-time constant (a module a shape): the three modules and the two faulty ones a shape (the
+/// faults the test plants).
+static bool int8_matrix_shader(ShaderId id) {
+    return id == ShaderId::HeadI8Matrix8x8x8 || id == ShaderId::HeadI8Matrix16x16x32 || id == ShaderId::HeadI8Matrix16x8x32 || id == ShaderId::HeadI8MatrixUnsigned8x8x8 ||
+           id == ShaderId::HeadI8MatrixUnsigned16x16x32 || id == ShaderId::HeadI8MatrixUnsigned16x8x32 || id == ShaderId::HeadI8MatrixOrder8x8x8 || id == ShaderId::HeadI8MatrixOrder16x16x32 ||
+           id == ShaderId::HeadI8MatrixOrder16x8x32;
+}
+
 /// Constant 0 of a reducing shader says how it reduces; the fp16 expert shaders take the plan's matrix shape. A device has one such shape, so only `ordered` is part of a
 /// pipeline's key.
 std::vector<uint32_t> VulkanDevice::specialization_of(ShaderId id, uint32_t via_shared) const {
+    if (int8_matrix_shader(id)) return {kernel_plan_.int8_matrix_shape.lanes};
     if (dense_matrix_shader(id)) return {kernel_plan_.dense_matrix_shape.lanes};
     if (matrix_shader(id)) {
         const MatrixShape& s = kernel_plan_.matrix;
@@ -139,6 +148,7 @@ Outcome VulkanDevice::shader_fits(ShaderId id, const ShaderBlob& blob) const {
     const KernelPlan& p = kernel_plan_;
     if (dense_matrix_shader(id) && id != p.dense_matrix_i8 && id != p.dense_matrix_fp8 && id != p.dense_matrix_bf16)
         return {false, who + " needs the dense matrix kernel selected (KernelChoices::dense_matrix)"};
+    if (int8_matrix_shader(id) && !int8_module_of_plan(id)) return {false, who + " needs the int8 matrix head selected, in this shape (KernelChoices::int8_matrix)"};
     if (blob.bindings > storage_buffer_limit())
         return {false, who + " binds " + std::to_string(blob.bindings) + " storage buffers, this device allows " + std::to_string(storage_buffer_limit()) +
                            " to one shader (maxPerStageDescriptorStorageBuffers " + std::to_string(pd_.limits.maxPerStageDescriptorStorageBuffers) + ", maxDescriptorSetStorageBuffers " +

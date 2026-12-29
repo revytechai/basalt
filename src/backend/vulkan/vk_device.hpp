@@ -165,7 +165,7 @@ public:
     /// `cache_dir`: where the pipeline cache file lives; empty is the platform's cache directory for this product.
     /// `one_queue`: the device is made with one queue only, whatever it offers (the copies share the compute queue), as it is on a driver that has no second one; for
     /// tests that run every code path as that driver runs it. The option is this device's: nothing else is affected.
-    /// `pretended`: for tests, the cooperative-matrix support the planner reads (given at open, so nothing can change it later); the device itself is made with what it has.
+    /// `pretended`: for tests, the cooperative-matrix support the planner reads (given at open, so nothing can change it later); the device itself is made with what it has of that.
     /// `pipeline_statistics`: the driver's statistics of every pipeline are logged when it is made (VulkanBackend::set_pipeline_statistics).
     static Outcome create(std::shared_ptr<Runtime> runtime, int index, const std::string& cache_dir, std::unique_ptr<VulkanDevice>& out, bool one_queue = false, bool pipeline_statistics = false,
                           const MatrixSupport* pretended = nullptr);
@@ -201,6 +201,9 @@ public:
         ShaderId dense_matrix_i8 = ShaderId::Count, dense_matrix_fp8 = ShaderId::Count, dense_matrix_bf16 = ShaderId::Count;   ///< the dense products on cooperative matrices (dense_matrix), Count: the plain ones
         uint32_t dense_matrix_min_rows = 32;                          ///< the cooperative-matrix form runs for a matvec over at least this many rows (KernelChoices::dense_matrix_min_rows)
         MatrixShape dense_matrix_shape;                               ///< the dense products' shape (dense_matrix): the module a shape has it, so the workgroup's width is its own
+        ShaderId int8_matrix = ShaderId::Count;                       ///< the head's whole-number product on int8 cooperative matrices (int8_matrix), Count: the plain one
+        uint32_t int8_matrix_min_rows = 32;                           ///< the int8 matrix head runs for a head over at least this many tokens (KernelChoices::int8_matrix_min_rows)
+        MatrixShape int8_matrix_shape;                                ///< the int8 head's shape (int8_matrix): the module a shape has it, so the workgroup's width is its own
         bool route_rank = false;                                      ///< moe_route by rank (moe_route_rank.comp): the same ids and weights without k passes of barriers
         bool act_lanes = false;                                       ///< quantize_q8_0's f32 values with a lane an element (quantize_q8_0_lanes.comp)
         bool argmax_split = false;                                   ///< the argmax over a long row in two stages (128 workgroups, then a merge) instead of one workgroup; the same index
@@ -215,6 +218,7 @@ public:
     bool coded_experts() const override { return kernel_plan_.matrix.m != 0; }
     int coded_group_max() const override { return (int) (kMatrixSubgroups * kMatrixPairTiles * kernel_plan_.matrix.n); }   // n 0: not selected
     const MatrixSupport& matrix_support() const { return pd_.matrix; }
+    const MatrixFeaturesOn& matrix_features_on() const { return matrix_on_; }   ///< what the device was created with (create_logical_device)
     /// The whole plan as one line of `name=value` words (every shader by its module's name, "plain" for none): what the test of the plan compares, and what a report may print.
     std::string describe_plan() const;
     /// True when the shuffle-tree kernels may run here (relative shuffles, subgroups always 32 lanes wide).
@@ -501,6 +505,7 @@ private:
         uint32_t write_mask = 0xFFFFFFFFu;   ///< bit i: binding i may be written by the shader (not declared readonly); from the SPIR-V, all ones where it cannot be read
     };
 
+    MatrixFeaturesOn matrix_on_;
     Outcome init(std::shared_ptr<Runtime> runtime, int index, const std::string& cache_dir, const MatrixSupport* pretended);
     // the pipeline statistics (vk_pipeline_stats.cpp): the feature to enable when the device has it (false: a line says why not), the entry points, and one pipeline's line
     bool prepare_pipeline_statistics(VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR& feature);
@@ -560,6 +565,9 @@ private:
     std::vector<uint32_t> specialization_of(ShaderId id, uint32_t via_shared) const;   ///< the values of constants 0, 1, ... its pipeline is made with
     void plan_dense(KernelPlan& plan, const KernelChoices& c, bool shuffle, std::string& said) const;
     void plan_dense_matrix(KernelPlan& plan, const KernelChoices& c, std::string& said) const;
+    void plan_int8_matrix(KernelPlan& plan, const KernelChoices& c, std::string& said) const;
+    std::string int8_shape_refusal(const MatrixShape& shape) const;
+    bool int8_module_of_plan(ShaderId id) const;
     void plan_attention(KernelPlan& plan, const KernelChoices& c, std::string& said) const;
     bool dense_tokens_fit() const;                                ///< select_kernels: the 16-tokens dense matvecs fit the device (64 invocations, 16 trees of 64 floats)
     int fit_expert_rows(int asked, std::string& said) const;       ///< select_kernels: the rows a workgroup the device takes, what it refused said

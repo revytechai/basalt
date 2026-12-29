@@ -9,6 +9,7 @@
 #include "vk_matrix.hpp"
 
 #include "vk_shaders.hpp"
+#include "vk_spirv.hpp"
 
 #include <algorithm>
 #include <string>
@@ -45,6 +46,7 @@ constexpr FormPromise kForms[] = {
     {"expert_kernel fp16", false, true, "vulkan_moe_experts_test (a pair's bits in any grouping, and the same with expert_ordered; other bits than the plain kernel's, the error against double no larger)"},
     {"dense_matrix", false, true, "vulkan_dense_matrix_test (a token's bits in any grouping of the window's tokens and in any order of them; other bits than the plain form's, the error against double no larger)"},
     {"expert_one_token", false, true, "vulkan_moe_one_token_test (a pair's bits in any grouping, the error against double no larger than the other kernels', the planted faults seen)"},
+    {"int8_matrix", true, true, "vulkan_int8_matrix_test (the head's results against the plain kernel's, bit for bit, and against an int32 oracle; the planted faults seen)"},
 };
 
 /// Which forms run by default, one row each: `value` 0 is off (the basis says why), else the value that turns it on (4 or 8 rows, a layer count, 1). A form is turned on HERE and nowhere else, and the
@@ -113,7 +115,7 @@ void drop_unbindable_dense_products(const VulkanDevice& dev, VulkanDevice::Kerne
 /// The promises of the forms the plan turned on, as the line prints them: exact= and grouping_invariant= are "yes" only when every form on has a proof in the table, and the proofs are named.
 std::string promises_text(const VulkanDevice::KernelPlan& plan, int rows, bool shuffle, bool dense_window_forms, bool hazard) {
     const bool on[] = {rows > 0, plan.bf16_rows > 1, dense_window_forms, shuffle && (rows > 0 || plan.bf16_rows > 1), plan.attend_lanes, hazard, plan.argmax_split, plan.route_rank, plan.act_lanes, plan.fusion, plan.flush_layers > 0, plan.ple_late, plan.matrix.m != 0,
-                       dense_matrix_on(plan), plan.gate_up_one != ShaderId::Count};
+                       dense_matrix_on(plan), plan.gate_up_one != ShaderId::Count, plan.int8_matrix != ShaderId::Count};
     static_assert(sizeof(on) / sizeof(on[0]) == sizeof(kForms) / sizeof(kForms[0]), "one flag a row of the table of forms");
     bool exact = true, grouping = true;
     std::string proofs;
@@ -135,6 +137,7 @@ std::string kernels_report(const VulkanDevice::KernelPlan& plan, int rows, bool 
     return "kernels: NVFP4 experts " + experts + one_token + ", BF16 matvec " + (plan.bf16_rows > 1 ? "4 rows a workgroup" : "plain") +
            ", dense matvecs and head " + (dense_window_forms ? "dense tokens 16 a workgroup for " + std::to_string(plan.dense_min_rows) + " rows and more, plain for fewer" : std::string("plain")) +
            ", dense products " + (dense_products_on ? "on fp16 cooperative matrices for " + std::to_string(plan.dense_matrix_min_rows) + " rows and more, plain for fewer" : std::string("plain")) +
+           ", int8 head " + (plan.int8_matrix != ShaderId::Count ? "on int8 cooperative matrices for " + std::to_string(plan.int8_matrix_min_rows) + " tokens and more where a row is a multiple of " + std::to_string(plan.int8_matrix_shape.k) + " codes, else plain" : std::string("plain")) +
            ", reduction tree " + (shuffle && (rows > 0 || plan.bf16_rows > 1) ? "by subgroup shuffles" : "in shared memory") + ", attention " +
            (plan.attend_lanes ? "a lane a (cell, query head)" : "plain") + ", fused ops " + (plan.fusion ? "on" : "off") + ", decode step " +
            (plan.flush_layers > 0 ? "submitted every " + std::to_string(plan.flush_layers) + " layers" : std::string("in one submit")) + ", n-gram rows " + (plan.ple_late ? "read while the layers run" : "read first") + promises_text(plan, rows, shuffle, dense_window_forms, hazard) + (said.empty() ? "" : " (" + said + ")");
@@ -171,6 +174,7 @@ std::string VulkanDevice::describe_plan() const {
     return "gate_up=" + name(p.gate_up) + " down=" + name(p.down) + " expert_rows=" + std::to_string(p.expert_rows) + " bf16=" + name(p.bf16) + " bf16_rows=" + std::to_string(p.bf16_rows) +
            " dense_i8=" + name(p.dense_tok_i8) + " dense_fp8=" + name(p.dense_tok_fp8) + " dense_bf16=" + name(p.dense_tok_bf16) + " head=" + name(p.dense_tok_head) +
            " dense_matrix_i8=" + name(p.dense_matrix_i8) + " dense_matrix_fp8=" + name(p.dense_matrix_fp8) + " dense_matrix_bf16=" + name(p.dense_matrix_bf16) +
+           " int8_matrix=" + name(p.int8_matrix) +
            " route_rank=" + (p.route_rank ? "1" : "0") + " act_lanes=" + (p.act_lanes ? "1" : "0") + " argmax_split=" + (p.argmax_split ? "1" : "0") + " attend_lanes=" + (p.attend_lanes ? "1" : "0") +
            " hazard_barriers=" + (hazard_barriers_ ? "1" : "0") + " fusion=" + (p.fusion ? "1" : "0") + (coded_experts() ? " matrix=" + matrix_text(p.matrix) + (p.matrix.ordered != 0 ? " ordered" : "") : "");
 }
@@ -179,7 +183,7 @@ std::vector<ShaderId> VulkanDevice::selected_variant_shaders() const {
     const KernelPlan& p = kernel_plan_;
     std::vector<ShaderId> out;
     for (const ShaderId id : {p.gate_up, p.down, p.gate_up_one, p.down_one, p.bf16, p.dense_tok_i8, p.dense_tok_fp8, p.dense_tok_bf16, p.dense_tok_head, p.dense_matrix_i8, p.dense_matrix_fp8,
-                              p.dense_matrix_bf16})
+                              p.dense_matrix_bf16, p.int8_matrix})
         if (id != ShaderId::Count) out.push_back(id);
     if (coded_experts()) out.push_back(ShaderId::MoeCode);
     if (dense_matrix_on(p)) out.push_back(ShaderId::DenseCode);
@@ -300,6 +304,57 @@ void VulkanDevice::plan_dense_matrix(KernelPlan& plan, const KernelChoices& c, s
     drop_unbindable_dense_products(*this, plan, said);
 }
 
+/// The int8 head's modules (head_i8_matrix.comp), a shape each: the kernel, and the two faulty ones the test runs in its place.
+struct Int8Module {
+    uint32_t m, n, k;
+    ShaderId kernel, faulty_signs, faulty_order;
+};
+constexpr Int8Module kInt8Modules[] = {
+    {8, 8, 8, ShaderId::HeadI8Matrix8x8x8, ShaderId::HeadI8MatrixUnsigned8x8x8, ShaderId::HeadI8MatrixOrder8x8x8},
+    {16, 16, 32, ShaderId::HeadI8Matrix16x16x32, ShaderId::HeadI8MatrixUnsigned16x16x32, ShaderId::HeadI8MatrixOrder16x16x32},
+    {16, 8, 32, ShaderId::HeadI8Matrix16x8x32, ShaderId::HeadI8MatrixUnsigned16x8x32, ShaderId::HeadI8MatrixOrder16x8x32},
+};
+const Int8Module* int8_modules_of(const MatrixShape& s) {
+    for (const Int8Module& x : kInt8Modules)
+        if (x.m == s.m && x.n == s.n && x.k == s.k) return &x;
+    return nullptr;
+}
+
+/// Whether `id` is a module of the int8 head in the plan's shape: only such a one may be dispatched, for the host's grid is that shape's.
+bool VulkanDevice::int8_module_of_plan(ShaderId id) const {
+    const Int8Module* x = kernel_plan_.int8_matrix != ShaderId::Count ? int8_modules_of(kernel_plan_.int8_matrix_shape) : nullptr;
+    return x != nullptr && (id == x->kernel || id == x->faulty_signs || id == x->faulty_order);
+}
+
+/// What stands against a shape of the int8 head on this device: no module in this build, or a limit its module passes. "" when it can run.
+std::string VulkanDevice::int8_shape_refusal(const MatrixShape& shape) const {
+    const Int8Module* x = int8_modules_of(shape);
+    if (x == nullptr) return "this build has no module for it";
+    const WorkgroupLimits w = workgroup_limits();
+    if (w.invocations < shape.lanes || w.size_x < shape.lanes)
+        return "it needs workgroups of " + std::to_string(shape.lanes) + " invocations, the device allows " + std::to_string(std::min(w.invocations, w.size_x));
+    const ShaderBlob& blob = shader_blob(x->kernel, false);
+    if (blob.bindings > storage_buffer_limit()) return "its module binds " + std::to_string(blob.bindings) + " storage buffers, this device allows " + std::to_string(storage_buffer_limit()) + " to one shader";
+    const SpirvUse use = spirv_use(blob.words, blob.word_count);
+    if (use.shared_bytes > shared_memory_limit())
+        return "its module declares " + std::to_string(use.shared_bytes) + " bytes of workgroup shared memory, this device allows " + std::to_string(shared_memory_limit()) + " to one workgroup (maxComputeSharedMemorySize)";
+    return {};
+}
+
+/// The head's whole-number product on int8 cooperative matrices (KernelChoices::int8_matrix): the largest int8 matrix shape of the device that can run, and its module. Without one the plain head runs, and
+/// the report says why.
+void VulkanDevice::plan_int8_matrix(KernelPlan& plan, const KernelChoices& c, std::string& said) const {
+    if (!c.int8_matrix) return;
+    MatrixShape shape;
+    const std::string why = choose_int8_matrix_shape(pd_.matrix, [this](const MatrixShape& s) { return int8_shape_refusal(s); }, shape);
+    if (!why.empty()) {
+        said += "int8_matrix cannot run (" + why + "): the plain head runs; ";
+        return;
+    }
+    plan.int8_matrix = int8_modules_of(shape)->kernel;
+    plan.int8_matrix_shape = shape;   // the module a shape has it: the workgroup's width and the tiles are its own
+}
+
 /// Decode attention with a lane a (cell, query head), where the device takes its workgroup; the plain attention runs otherwise and the limit is said.
 void VulkanDevice::plan_attention(KernelPlan& plan, const KernelChoices& c, std::string& said) const {    if (!c.attend_lanes) return;
     const std::string why = qsa_attend_lanes_refusal(*this);
@@ -334,6 +389,7 @@ Outcome VulkanDevice::select_kernels(const KernelChoices& c, std::string* report
     plan_expert_one_token(plan, c, said);
     plan_dense(plan, c, shuffle, said);
     plan_dense_matrix(plan, c, said);
+    plan_int8_matrix(plan, c, said);
     plan_attention(plan, c, said);
     plan.argmax_split = c.argmax_split;
     plan.route_rank = c.route_rank;
@@ -341,6 +397,7 @@ Outcome VulkanDevice::select_kernels(const KernelChoices& c, std::string* report
     plan.fusion = c.fusion;
     plan.dense_min_rows = (uint32_t) std::max(2, c.dense_tokens_min_rows);
     plan.dense_matrix_min_rows = (uint32_t) std::max(1, c.dense_matrix_min_rows);
+    plan.int8_matrix_min_rows = (uint32_t) std::max(1, c.int8_matrix_min_rows);
     plan.flush_layers = std::max(0, c.flush_layers);
     plan.ple_late = c.ple_late;
     kernel_plan_ = plan;

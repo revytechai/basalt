@@ -327,6 +327,18 @@ struct Fp8MatvecArgs {
 Outcome dense_matrix_i8_rows(Device& d, Queue& q, Span w, Span x, Span y, int rows, int K, int tokens);
 Outcome dense_matrix_fp8_rows(Device& d, Queue& q, const Fp8MatvecArgs& a);
 Outcome dense_matrix_bf16_rows(Device& d, Queue& q, Span w, Span x, Span y, int rows, int K, int tokens);
+/// What the head's product on int8 cooperative matrices needs of a call: the codes of the weights in windows of whole rows, the row's scales bound apart, the coded activations and the tokens' scales (the
+/// scratch the op made), and the results.
+struct HeadMatrixCall {
+    ops_detail::Rows weights;                            // the codes of the weights, in windows of whole rows
+    Binding scales, values, token_scales, y; // the row's scales, the coded activations, the tokens' scales, the results
+    uint64_t scales_at = 0;                  // the first row's scale, in elements
+    uint64_t y_offset = 0;                   // the first element of the results
+    int rows = 0, K = 0, tokens = 0;
+};
+/// The head's product on int8 cooperative matrices (KernelChoices::int8_matrix, vk_ops_dense_matrix.cpp): the codes of the head's rows in windows of whole rows, the row's scales, the coded
+/// activations and the tokens' scales (the scratch the op made) and the results. Not in the op table: the plain head runs it when the plan names the kernel.
+Outcome head_i8_matrix_rows(Device& d, Queue& q, const HeadMatrixCall& c);
 /// Fills the table's fields for the hyper-connections and the per-layer n-gram block (hc_read, hc_write, ple_block): vk_ops_hc.cpp.
 void fill_hc_ops(OpTable& t);
 /// Fills the table's fields for the attention half of a sparse-attention layer (qsa_attend_splitk, qsa_merge, qsa_gate_apply): vk_ops_qsa_attend.cpp.
