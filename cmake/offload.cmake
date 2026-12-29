@@ -286,6 +286,8 @@ if(BUILD_TESTING)
       basalt_vulkan_run(model_vulkan_int8_matrix_test model_vulkan_test int8_matrix)
       set_tests_properties(model_vulkan_int8_matrix_test PROPERTIES TIMEOUT 1800)
       set_property(TEST model_vulkan_int8_matrix_test APPEND PROPERTY ENVIRONMENT ${_vk_env_coopmat})
+      # VulkanOptions::dense_act_min_rows: which passes round the activations of the dense int8 projections
+      basalt_vulkan_run(model_vulkan_prompt_act_test model_vulkan_test prompt_act)
       # KernelChoices::expert_kernel in the whole model. The tiny model's experts are too narrow for the fp16 kernel (n_ff 128): refused by name, and auto runs the plain one's bits. The same program
       # built with n_ff 512 runs it: decode, chunks and a verify window agree byte for byte, and it stays near the plain kernel
       basalt_vulkan_run(model_vulkan_expert_kernel_refused_test model_vulkan_test expert_kernel)

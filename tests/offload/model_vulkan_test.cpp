@@ -12,10 +12,6 @@
 
 // (the tolerances, the traces and the comparison helpers are in model_vulkan_common.hpp)
 // the whole test: what main made once (the weights, the pack on disk, the run with half the experts on the card) and one member for each section that follows
-bool has_arg(int argc, char** argv, const char* word) {
-    return std::any_of(argv + 1, argv + argc, [word](const char* a) { return std::string(a) == word; });
-}
-
 struct ModelRun {
     cpu::NativeFmt f;
     std::string err;
@@ -147,14 +143,9 @@ struct ModelRun {
         if (has_arg(argc, argv, "determinism")) return mode_determinism();
         if (has_arg(argc, argv, "sync")) return mode_sync();
         if (has_arg(argc, argv, "plan-memory")) return plan_memory_against_the_device(path, base);
-        if (has_arg(argc, argv, "false-ids")) return ChunkModes{path, base}.mode_false_ids();
-        if (has_arg(argc, argv, "chunk-memory")) return ChunkModes{path, base}.mode_chunk_memory();
-        if (has_arg(argc, argv, "chunk-dispatches")) return ChunkModes{path, base}.mode_chunk_dispatches();
-        if (has_arg(argc, argv, "large-chunks")) return ChunkModes{path, base}.mode_large_chunks();
-        if (has_arg(argc, argv, "chunks")) return ChunkModes{path, base}.mode_chunks();
+        if (const int rc = ChunkModes{path, base}.named_mode(argc, argv); rc >= 0) return rc;
         if (has_arg(argc, argv, "dense_tokens")) return mode_dense_tokens();
         if (has_arg(argc, argv, "dense_matrix")) return mode_dense_matrix();
-        if (has_arg(argc, argv, "int8_matrix")) return ChunkModes{path, base}.mode_int8_matrix();
         if (has_arg(argc, argv, "expert_kernel")) return FF % 512 == 0 ? ExpertModes{path, base}.mode_expert_kernel() : ExpertModes{path, base}.mode_expert_kernel_refused();
         return -1;
     }

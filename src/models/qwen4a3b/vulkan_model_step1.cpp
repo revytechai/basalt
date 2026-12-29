@@ -93,7 +93,7 @@ Outcome Lay::hc_write(const Span& base, const Span& block, const Span& inject, c
 
 Outcome Lay::i8(const char* name, const Span& x, const Span& out, int rows, int K) const {
     // the diagnostic: the engine's int8 product rounds the activation to int8 with one scale a token first (include/basalt/prefill/i8_gemm.hpp:1-5); the head op is that product
-    if (st.m.opt.dense_act_w8a8) return st.t.head_i8_w8a8(st.dev, st.q, W(N(name)), x, out, rows, K, 1);
+    if (st.m.opt.rounds_dense_act(1)) return st.t.head_i8_w8a8(st.dev, st.q, W(N(name)), x, out, rows, K, 1);
     return st.t.matvec_i8_rows(st.dev, st.q, W(N(name)), x, out, rows, K);
 }
 

@@ -47,6 +47,13 @@ struct VulkanOptions {
     int max_cells = 4096;                ///< the KV capacity in cells (a multiple of 4)
     bool hc_act_e4m3 = false;            ///< a diagnostic: the hyper-connection read's products read E4M3-rounded activations, as the engine's FP8 read does (vk hc_read act_e4m3)
     bool dense_act_w8a8 = false;         ///< a diagnostic: the dense int8 projections read activations rounded to int8 with one scale a token (amax / 127), as the engine's int8 product does
+    /// dense_act_w8a8 holds only for passes of at least this many rows; 1: every pass, a decode step too. With kPromptRows the chunks of a prompt alone are rounded, as the CUDA engine rounds them when it
+    /// reads a prompt, and a decode step, a drafting window and a short rest of a prompt are not: the bits then depend on how the prompt was cut into chunks (model_run --dense-act prompt).
+    int dense_act_min_rows = 1;
+    static constexpr int kPromptRows = 32;
+    static_assert(kPromptRows > kDecodeWindowRows, "a drafting window is never rounded as a prompt's chunk");
+    /// Whether a pass of `rows` rows rounds the activations of the dense int8 projections.
+    bool rounds_dense_act(int rows) const { return dense_act_w8a8 && rows >= dense_act_min_rows; }
     bool expert_act_f16 = false;         ///< a diagnostic: the experts read f16-rounded activations (as the CUDA engine's card tiles do) instead of the Q8_0 rule shared with the host
     bool serialize = false;              ///< a diagnostic: the device is idled after each stage of a step (and after each op of the card's experts), so a result that changes with it has a missing dependency
     uint64_t allocation_limit_bytes = 0; ///< the most one allocation holds (a bank is one allocation); 0: the device's own. The banks are cut by the smaller of this and binding_range_bytes

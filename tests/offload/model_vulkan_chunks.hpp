@@ -187,6 +187,39 @@ struct ChunkModes {
         check_pick_control();
         return finish("model_vulkan_test int8_matrix");
     }
+
+    // VulkanOptions::dense_act_min_rows: with the limit at a prompt's chunks, a prompt read in whole chunks of 32 has the bits of rounding everywhere, one read in chunks of 31, of 16 or a token at a time
+    // the bits of no rounding, and one of 32 rows and 2 more those of neither
+    int mode_prompt_act() {
+        q4::VulkanOptions f32 = base;
+        f32.expert_card_slots = E;
+        f32.max_cells = 192;
+        q4::VulkanOptions all = f32, prompt = f32;
+        all.dense_act_w8a8 = prompt.dense_act_w8a8 = true;
+        prompt.dense_act_min_rows = q4::VulkanOptions::kPromptRows;
+        struct Case { int chunk, tokens; bool like_all, like_f32; };
+        for (const Case& c : {Case{32, 64, true, false}, Case{31, 31, false, true}, Case{16, 64, false, true}, Case{32, 1, false, true}, Case{1, 34, false, true}, Case{32, 34, false, false}}) {
+            const Snapshot p = prefill_snapshot(path, prompt, c.chunk, c.tokens), a = prefill_snapshot(path, all, c.chunk, c.tokens), f = prefill_snapshot(path, f32, c.chunk, c.tokens);
+            CHECK_MSG(p.ok && a.ok && f.ok, "%d tokens in chunks of %d: %s | %s | %s", c.tokens, c.chunk, p.why.c_str(), a.why.c_str(), f.why.c_str());
+            if (!p.ok || !a.ok || !f.ok) continue;
+            CHECK_MSG(!a.logits.empty() && differing_values(a.logits, f.logits) != 0, "%d tokens in chunks of %d: rounding changes nothing, so this case shows nothing", c.tokens, c.chunk);
+            CHECK_MSG((differing_values(p.logits, a.logits) == 0) == c.like_all, "%d tokens in chunks of %d: %s rounding everywhere", c.tokens, c.chunk, c.like_all ? "not the bits of" : "the bits of");
+            CHECK_MSG((differing_values(p.logits, f.logits) == 0) == c.like_f32, "%d tokens in chunks of %d: %s no rounding", c.tokens, c.chunk, c.like_f32 ? "not the bits of" : "the bits of");
+        }
+        return finish("model_vulkan_test prompt_act");
+    }
+
+    // the modes of this file that an argument names; -1: none
+    int named_mode(int argc, char** argv) {
+        if (has_arg(argc, argv, "false-ids")) return mode_false_ids();
+        if (has_arg(argc, argv, "chunk-memory")) return mode_chunk_memory();
+        if (has_arg(argc, argv, "chunk-dispatches")) return mode_chunk_dispatches();
+        if (has_arg(argc, argv, "large-chunks")) return mode_large_chunks();
+        if (has_arg(argc, argv, "chunks")) return mode_chunks();
+        if (has_arg(argc, argv, "int8_matrix")) return mode_int8_matrix();
+        if (has_arg(argc, argv, "prompt_act")) return mode_prompt_act();
+        return -1;
+    }
 };
 
 }  // namespace
