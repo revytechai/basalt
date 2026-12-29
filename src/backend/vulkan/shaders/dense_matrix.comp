@@ -5,7 +5,7 @@
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
 // The dense products of a window of activation rows on fp16 cooperative matrices (KernelChoices::dense_matrix): the int8 rows, the E4M3 rows and the BF16 rows of a matrix against the coded
-// activations of the window (dense_code.comp). The shape is the device's (M x N x K, 8 or 16 of each: the GB10's is 16 x 16 x 16, a software driver's is 8 x 8 x 8).
+// activations of the window (dense_code.comp). The shape is the device's (M x N x K, 8 or 16 of each).
 //
 // A WORKGROUP A FEW MATRIX ROWS AND A FEW TOKENS: four subgroups, each with two tiles of N tokens, and four tiles of M rows (as the experts' pairs). The weights of the workgroup's rows are
 // decoded to fp16 once a step into shared memory, and shared by all the tokens; the coded activations are read from the buffer, a tile of N tokens at a time.
@@ -16,8 +16,8 @@
 //
 // -D DENSE_FP8=1 reads the weights as E4M3 codes with a bf16 scale a row; -D DENSE_BF16=1 reads them as BF16 values (two a word) and makes the row's scale in the workgroup (a BF16 value may lie
 // outside fp16's range); without either they are int8 codes with an f32 scale a row. That is the whole difference between the three builds.
-// The shape is a build-time constant (COOP_M, COOP_N, COOP_K: the device's 8 x 8 x 8 or 16 x 16 x 16), not a specialization constant: a cooperative matrix whose dimensions are
-// specialization constants makes the lavapipe of the tests assert (the driver folds them into an error), so there is a module a shape and the plan picks the one the device has.
+// The shape is a build-time constant (COOP_M, COOP_N, COOP_K: the device's 8 x 8 x 8 or 16 x 16 x 16), not a specialization constant: a driver may refuse a cooperative
+// matrix whose dimensions are specialization constants, so there is a module a shape and the plan picks the one the device has.
 // The workgroup's width is a specialization constant (the device's subgroup width times the four subgroups).
 #ifndef DENSE_FP8
 #define DENSE_FP8 0

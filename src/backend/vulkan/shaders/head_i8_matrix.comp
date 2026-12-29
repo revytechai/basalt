@@ -7,16 +7,15 @@
 // The head's product on int8 cooperative matrices (KernelChoices::int8_matrix): y[t][r] = (float)(sum_k q[t][k] * codes[r][k]) * s[t] * scale[r]. It is the whole-number product of head_i8.comp,
 // on the cooperative matrices, and it is EXACT: an int32 sum is the same in any order, so a result that differs from the plain kernel's in one bit is a fault, not a tolerance.
 //
-// THE SHAPE IS THE DEVICE'S (M x N x K), a build-time constant (COOP_M, COOP_N, COOP_K), not a specialization constant: a cooperative matrix whose dimensions are specialization constants makes
-// the lavapipe of the tests abort, so there is a module a shape and the plan picks the one the device has. The GB10 lists 16 x 16 x 32 and 16 x 8 x 32 for int8 with an int32 result; the software driver
-// lists 8 x 8 x 8.
+// THE SHAPE IS THE DEVICE'S (M x N x K), a build-time constant (COOP_M, COOP_N, COOP_K), not a specialization constant: a driver may refuse a cooperative matrix whose dimensions are specialization
+// constants. So there is a module a shape, and the plan picks one the device has.
 //
 // A WORKGROUP A FEW MATRIX ROWS AND A FEW TOKENS, as dense_matrix.comp: four subgroups, each with two tiles of N tokens, and four tiles of M rows. The codes of the workgroup's rows are staged a step into
 // shared memory and shared by all the tokens; the coded activations are the codes of w8a8_quantize.comp, unchanged, read from the buffer a tile of N tokens at a time.
 //   y[t][r] = the row's scale x the token's scale x the sum of the row and the token, the sum in int32 and the two products in the order of head_i8.comp.
 //
-// THE SIGNS: the components of A, B, C and the result are signed (the four Cooperative Matrix Operands of the SPIR-V extension), and the accumulation does not saturate: an int8 code is read as -128 to 127, and
-// a sum of at most 8192 terms is inside 2^28, so the low-order 32 bits of the correct sum are the sum. Without the four bits the codes are zero-extended, and the products are of the wrong numbers.
+// THE SIGNS: the components of A, B, C and the result are signed types, and the four Cooperative Matrix Operands of the SPIR-V extension say so too (a compiler sets them from the types). The accumulation does
+// not saturate: an int8 code is read as -128 to 127, and a sum of at most 8192 terms is inside 2^28, so the low-order 32 bits of the correct sum are the sum.
 //
 // The last tile of tokens may reach past the call's: the buffer of the codes is as long as whole tiles, so the load stays inside it, and what stands there (codes of an earlier call) is multiplied like the
 // rest. A column's sums are its own token's alone and are whole numbers, so the call's results do not depend on it, and the sums of those columns are never emitted. A tile that begins past the call's
@@ -56,13 +55,13 @@ const int kSignedB = 0x2;         // MatrixBSignedComponentsKHR
 const int kSignedC = 0x4;         // MatrixCSignedComponentsKHR
 const int kSignedResult = 0x8;    // MatrixResultSignedComponentsKHR
 #ifdef FAULT_UNSIGNED_CODES
-const int kSignedOperands = 0x0;   // the fault: the codes are read as unsigned (the operand that says the components are signed left out)
+const int kSignedOperands = 0x0;   // the components of the faulty build are unsigned
 #else
 const int kSignedOperands = kSignedA | kSignedB | kSignedC | kSignedResult;
 #endif
 
 #ifdef FAULT_UNSIGNED_CODES
-// The fault: the codes read as unsigned (the operand that says the components are signed left out), and the accumulator unsigned (the shape a device lists for the unsigned codes).
+// The fault: the codes in unsigned types, so a negative code is read as 256 more than it is, and an unsigned accumulator (the shape a device lists for unsigned codes).
 #define ACC coopmat<uint, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>
 #define WEIGHTS coopmat<uint8_t, gl_ScopeSubgroup, M, K, gl_MatrixUseA>
 #define ACTS coopmat<uint8_t, gl_ScopeSubgroup, K, N, gl_MatrixUseB>

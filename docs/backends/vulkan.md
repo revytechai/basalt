@@ -49,7 +49,7 @@ When the driver reports a lost device, the running request fails, the engine end
 
 - **Where:** `src/backend/vulkan`, its shaders in `shaders/`, the model in `src/models/qwen4a3b`.
 - **Tests** run on lavapipe (`ctest -L vulkan-lavapipe`; `-DBASALT_LAVAPIPE_ICD=FILE` names the driver) and on a GPU (`-L vulkan-gpu`).
-- **Shaders** use no 64-bit floats, work at any subgroup size and need no cooperative matrices, which only make them faster.
+- **Shaders** use no 64-bit floats, work at any subgroup size and need no cooperative matrices. The kernels that use them are optional and off; `model_run` switches them on.
 - **Waits** end with an error after 10 seconds on a GPU and 600 on a CPU driver. After a lost device every call fails.
 - **Large tensors:** a weight matrix or embedding table above `maxStorageBufferRange` is read in parts; any other tensor above it is refused.
 - **Pipelines** are cached in the user's cache directory, one file a driver. A damaged file is ignored.
