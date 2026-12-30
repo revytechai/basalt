@@ -101,7 +101,7 @@ bool running_copy_out(const RunningState& rs, uint8_t*, std::string& error) { re
 bool running_copy_in(const RunningState& rs, const uint8_t*, std::string& error) { return no_bytes(device_bytes(rs), error); }
 
 CheckpointDeferral::~CheckpointDeferral() = default;
-bool CheckpointDeferral::reserve(size_t bytes, std::string& error) { return no_bytes(bytes, error); }
+bool CheckpointDeferral::reserve(size_t bytes, std::string& error, size_t) { return no_bytes(bytes, error); }
 bool CheckpointDeferral::save(const std::vector<SaveSegment>& s, cudaStream_t, const void*, std::string& error) { return no_bytes(device_bytes(s), error); }
 bool CheckpointDeferral::restore(const std::vector<RestoreSegment>& s, cudaStream_t, std::string& error) { return no_bytes(device_bytes(s), error); }
 bool CheckpointDeferral::finish(std::string&) { return true; }   // no save is ever in flight

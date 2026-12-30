@@ -174,7 +174,13 @@ public:
     // session_pool.cpp
     basalt::model::Result restore_running_from(const basalt::core::CheckpointBytes& from, int64_t pos);
     bool reserve_checkpoints();
-    bool reserve_card_spares(size_t bytes, const StateHome& home, size_t pinned, uint64_t free_ram);
+    /// What a fault of the device after the reservations names: the pool's bytes, how they are held and the host RAM that was free.
+    struct PoolReport {
+        size_t bytes = 0;
+        const char* kind = "";
+        uint64_t free_ram = 0;
+    };
+    bool reserve_card_spares(const StateHome& home, const std::vector<size_t>& card_bytes, const std::vector<size_t>& caps, const PoolReport& pool);
     std::vector<std::pair<double, int>> pool_idle(int keep, bool solo) const;
     /// True when idle conversation `b` (a batch slot, -1: the solo session's) stayed in VRAM in its current idle spell because
     /// neither RAM nor the disk tier keeps it (pool_park's yield, park_idle_slot): deterministic refusals hold for the whole
@@ -294,6 +300,7 @@ public:
     void decode_stats_begin();
     int max_window() const { return rt_.session().max_window(); }
     int max_lookup_window() const { return rt_.session().max_lookup_window(); }
+    int max_greedy_lookup_window() const { return rt_.session().max_greedy_lookup_window(); }
     int max_verify_window() const { return std::max({1, rt_.session().max_window(), rt_.session().max_verify_window()}); }
     int draft_window();
     int64_t most_rows() const;
