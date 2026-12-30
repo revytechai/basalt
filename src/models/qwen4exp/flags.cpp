@@ -2,6 +2,7 @@
 #include "models/qwen4exp/adapter.hpp"
 
 #include "basalt/core/diag_names.hpp"
+#include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/flag_table.hpp"
 #include "basalt/model/flags.hpp"
@@ -17,7 +18,7 @@
 namespace basalt::models::qwen4exp {
 namespace {
 constexpr float kRelaxedDraftingDefault = 0.5f;
-constexpr int kTopK = 10;                // the routed experts per token
+constexpr int kTopK = 10;                // the routed experts per token when no pack says (Flash-Next's)
 constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log probability
 
 // Worker mode: the flags only this fork has. Kept out of apply_flag, which asks it last, so apply_flag's complexity stays at
@@ -32,6 +33,15 @@ bool apply_worker_flag(const model::FlagRow& row, const std::string& text, Optio
     case Flag::worker_connect: o.worker_connect = text; return true;
     default: return false;
     }
+}
+
+// The routed experts per token of the model o names: 10 on Flash-Next, 8 on Qwen4-35B-A3B.
+int routed_top_k(const Options& o) {
+    core::ModelFile file;
+    std::string err;   // a pack that does not open is refused by the start, with its reason
+    const core::Json* kv = !o.model.empty() && file.open(o.model, err) && file.load_meta(err) ? file.meta().get("gguf_kv") : nullptr;
+    const core::Json* used = kv ? kv->get("qwen4exp.expert_used_count") : nullptr;
+    return used ? (int) used->num() : kTopK;
 }
 }  // namespace
 
@@ -157,7 +167,7 @@ std::optional<int> finish_flags(Options& o) {
         std::snprintf(effect, sizeof effect, "--relaxed-drafting %g accepts draft tokens the model would not pick", (double) o.relaxed_drafting);
         o.lossy.push_back({"--relaxed-drafting", effect});
     }
-    return model::finish_route_flags(o, kTopK, kRoutePriorBare, "basalt");
+    return model::finish_route_flags(o, o.route.tail_skip != 0 ? routed_top_k(o) : kTopK, kRoutePriorBare, "basalt");
 }
 
 }  // namespace basalt::models::qwen4exp
