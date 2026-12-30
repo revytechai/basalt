@@ -92,6 +92,8 @@ Changes on `main` since [0.12.0](changelog/0.12.0.md), for the next release.
   changes without them. [Backends](backends.md).
 - **Drafting without `--spec`.** The server drafts on Vulkan by itself, up to 4 rows a window, when the device is a GPU and the pack's
   DFlash 2 drafter fits beside the model. `--spec 0` turns it off.
+- **A refused token is drawn again with a new draw.** A row a grammar mask or a script's bias refuses is drawn again with the row's own
+  number and the bit of what refused it, as on CUDA, so a seeded text changes at a refused token on Vulkan as it did on CUDA.
 
 ## Expert worker
 

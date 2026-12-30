@@ -23,6 +23,12 @@ if(BUILD_TESTING)
   target_link_libraries(gguf_reader_test PRIVATE artifact)
   basalt_cpu_test(NAME gguf_reader_test COMMAND gguf_reader_test)
 
+  # masked and biased redraws use disjoint Philox counters: the rule is in a header that needs no CUDA, so the check runs in this build too
+  add_executable(redraw_counter_test tests/core/redraw_counter_test.cpp)
+  target_include_directories(redraw_counter_test PRIVATE ${BASALT_CMAKE_ROOT}/include)
+  target_link_libraries(redraw_counter_test PRIVATE warnings)
+  basalt_cpu_test(NAME redraw_counter_test COMMAND redraw_counter_test)
+
   add_executable(spec_tests tests/spec/spec_suite_main.cpp tests/spec/suffix_drafter_test.cpp
                  tests/spec/controller_test.cpp tests/spec/draft_policy_test.cpp)
   target_link_libraries(spec_tests PRIVATE spec)

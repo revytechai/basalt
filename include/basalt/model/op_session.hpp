@@ -71,7 +71,8 @@ public:
     Result set_logit_bias(const float* bias) override;
     /// The bias is this session's own, so a request in a slot (every served request runs in one) may carry one.
     bool slot_logit_bias() const override { return true; }
-    /// Draws the last window's token again under a token mask (bit v & 31 of word v >> 5 clear bans v) and a bias over the same logits and the same draw.
+    /// Draws the last window's token again under a token mask (bit v & 31 of word v >> 5 clear bans v) and a bias over the same logits. The draw is the row's own number with the
+    /// mask's bit (or the bias's, when there is no mask), so the refused draw is not used again.
     Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
 
     int64_t positions() const { return model_.position(); }

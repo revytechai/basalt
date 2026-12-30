@@ -1,5 +1,5 @@
 // tests/core/redraw_counter_test.cpp - CPU check that masked and biased redraws use disjoint Philox counters.
-#include "basalt/core/head_draws.hpp"
+#include "basalt/core/redraw_counter.hpp"
 
 #include <cmath>
 #include <cstdint>

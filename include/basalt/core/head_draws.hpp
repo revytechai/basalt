@@ -7,6 +7,7 @@
 // reads the request's bias through bias().
 #pragma once
 
+#include "basalt/core/redraw_counter.hpp"
 #include "basalt/kernels/sampler.hpp"
 
 #include <cuda_runtime.h>
@@ -17,19 +18,6 @@
 #include <string>
 
 namespace basalt::core {
-
-/// High counter bits XORed into a redraw's Philox counter so a masked or biased redraw never reuses the refused pick's
-/// uniform draw, and mask redraws stay independent of bias-only redraws.
-inline constexpr uint64_t kRedrawMaskBit = 1ull << 63;
-inline constexpr uint64_t kRedrawBiasBit = 1ull << 62;
-
-/// Counter for a row redraw: flips `kRedrawMaskBit` when masked, else `kRedrawBiasBit` when a redraw bias overrides the
-/// request's bias, else leaves `counter` unchanged.
-inline uint64_t redraw_counter(uint64_t counter, bool has_mask, bool has_bias) noexcept {
-    if (has_mask) return counter ^ kRedrawMaskBit;
-    if (has_bias) return counter ^ kRedrawBiasBit;
-    return counter;
-}
 
 /// Where a window left its head rows, as the session states it at each call.
 struct HeadRows {

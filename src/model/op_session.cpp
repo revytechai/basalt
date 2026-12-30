@@ -3,6 +3,7 @@
 
 #include "basalt/backend/sampler_reference.hpp"
 #include "basalt/core/conversation_cache.hpp"
+#include "basalt/core/redraw_counter.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/log.hpp"
 
@@ -502,7 +503,10 @@ Result OpSession::resample_row(int row, const uint32_t* allow_mask, const float*
     if (bias != nullptr) own.assign(bias, bias + V);
     if (row >= (int) rows_.size()) return {Status::NotImplemented, label_ + ": the last window has no row " + std::to_string(row)};
     Row& at = rows_[(size_t) row];
-    const int t = pick(l, bias != nullptr ? own : bias_, allow_mask, at.draw,
+    // the row keeps its own number: a redraw draws with that number and the bit of what refused the token, so the refused draw is not used again
+    backend::SamplerParams draw = at.draw;
+    draw.counter = core::redraw_counter(draw.counter, allow_mask != nullptr, bias != nullptr);
+    const int t = pick(l, bias != nullptr ? own : bias_, allow_mask, draw,
                        draw_history_len_ > 0 ? draw_history_.data() + (size_t) row * (size_t) draw_history_len_ : nullptr, draw_history_len_, why);
     if (t < 0) return {Status::Error, label_ + ": " + why};
     token = t;
