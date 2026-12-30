@@ -69,9 +69,18 @@ elseif(NOT BASALT_CUDA AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|
                                ggml_mxfp8_q8_0_rows=ggml_mxfp8_q8_0_rows_${_isa})
     set_target_properties(ggml_dots_${_isa}_host PROPERTIES C_STANDARD 11 C_EXTENSIONS ON POSITION_INDEPENDENT_CODE ON)
   endforeach()
-  # the rung with the half broadcast is optional, as in the engine build: a compiler without the instructions leaves it out
+  # the rungs with the GFNI unpacking and with the half broadcast are optional, as in the engine build: a compiler without the instructions leaves them out
   include(CheckCXXSourceCompiles)
   include(CMakePushCheckState)
+  cmake_push_check_state(RESET)
+  set(_gfni_flags ${_isa_avxvnni_flags} -mgfni)
+  string(JOIN " " CMAKE_REQUIRED_FLAGS ${_gfni_flags})
+  check_cxx_source_compiles("#include <immintrin.h>
+    int main() {
+      __m256i x = _mm256_setzero_si256();
+      return _mm256_movemask_epi8(_mm256_gf2p8affine_epi64_epi8(x, x, 0));
+    }" BASALT_HAVE_Q2_GFNI)
+  cmake_pop_check_state()
   cmake_push_check_state(RESET)
   set(_ne_flags ${_isa_avxvnni_flags} -mavxneconvert)
   string(JOIN " " CMAKE_REQUIRED_FLAGS ${_ne_flags})
@@ -102,8 +111,14 @@ elseif(NOT BASALT_CUDA AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|
               src/kernels/cpu/stq_pair_cpu.cpp src/kernels/cpu/stq_pair_avx2.cpp
               src/kernels/cpu/stq_pair_avx2_vnni.cpp src/kernels/cpu/stq_pair_avx512.cpp
               $<TARGET_OBJECTS:ggml_dots_avx2_host> $<TARGET_OBJECTS:ggml_dots_avx512_host>)
+  if(BASALT_HAVE_Q2_GFNI)
+    target_sources(kernels_cpu_host PRIVATE src/kernels/cpu/q2_avx2_gfni.cpp)
+  endif()
   if(BASALT_HAVE_AVXNECONVERT)
     target_sources(kernels_cpu_host PRIVATE src/kernels/cpu/q2_avx2_ne.cpp)
+    if(BASALT_HAVE_Q2_GFNI)
+      target_sources(kernels_cpu_host PRIVATE src/kernels/cpu/q2_avx2_gfni_ne.cpp)
+    endif()
   endif()
   # x86-sources: end
   target_include_directories(kernels_cpu_host PUBLIC include)
@@ -116,6 +131,14 @@ elseif(NOT BASALT_CUDA AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|
   if(BASALT_HAVE_AVXNECONVERT)
     set_source_files_properties(src/kernels/cpu/q2_avx2_ne.cpp PROPERTIES COMPILE_OPTIONS "${_ne_flags}")
     set_property(SOURCE src/kernels/cpu/q2_avx2.cpp APPEND PROPERTY COMPILE_DEFINITIONS BASALT_HAVE_AVXNECONVERT=1)
+  endif()
+  if(BASALT_HAVE_Q2_GFNI)
+    set_source_files_properties(src/kernels/cpu/q2_avx2_gfni.cpp PROPERTIES COMPILE_OPTIONS "${_gfni_flags}")
+    set_property(SOURCE src/kernels/cpu/q2_avx2.cpp APPEND PROPERTY COMPILE_DEFINITIONS BASALT_HAVE_Q2_GFNI=1)
+    if(BASALT_HAVE_AVXNECONVERT)
+      set(_gfni_ne_flags ${_gfni_flags} -mavxneconvert)
+      set_source_files_properties(src/kernels/cpu/q2_avx2_gfni_ne.cpp PROPERTIES COMPILE_OPTIONS "${_gfni_ne_flags}")
+    endif()
   endif()
   set_source_files_properties(src/kernels/cpu/iq_avx512.cpp src/kernels/cpu/kq_avx512.cpp PROPERTIES COMPILE_OPTIONS "${_isa_avx512_flags};-mbmi2")
   set_source_files_properties(src/kernels/cpu/iq_novbmi_avx512.cpp PROPERTIES COMPILE_OPTIONS
