@@ -203,6 +203,8 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/op_start.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/program.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/stq_fixture.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/backend/device_contract.cmake)
+# the red set: the tests that stand for the rows of the Vulkan coverage matrix that are missing (their own target)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/red_set.cmake)
 # the offload layer: the expert placement tier and what hangs off it (CPU only, both builds)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/offload.cmake)
 

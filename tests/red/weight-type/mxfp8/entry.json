@@ -1,0 +1,17 @@
+{
+  "rows": [
+    "weight-type:46-MXFP8",
+    "pack:Qwen4-35B-A3B-MXFP8.basalt"
+  ],
+  "code": "form-refused",
+  "needs": "none",
+  "binary": "red_mxfp8_test",
+  "subjects": [
+    "real",
+    "right",
+    "wrong",
+    "lazy",
+    "control"
+  ],
+  "what": "the placement must read the MXFP8 experts, so a pack that carries them opens on this backend"
+}

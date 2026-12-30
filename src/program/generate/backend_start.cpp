@@ -49,6 +49,7 @@ Result start_on_backend(basalt::program::CommonOptions& o, const basalt::model::
     req.vram_reserve_mib = o.vram_reserve_mib;
     req.vram_reserve_given = o.vram_reserve_given;
     req.kv = o.kv;   // the model says which formats it runs and refuses the rest by name
+    req.rope_scaling_factor = o.rope.scale;   // --rope-scale F; 0: the pack's own
     // --spec as the CUDA start reads it (0 or 1: no speculation). The rows of a verify window: the user's (--spec; 0 and 1 are given too: one row a window), or the start's own where the device and the
     // memory allow it. The drafts are the pack's own drafter's, where it has one, and the server's prompt lookup's (--suffix-draft). `basalt generate` drafts nothing here yet: its start asks for one row
     req.window_rows = o.serve ? (o.spec_given ? o.spec : 0) : 1;

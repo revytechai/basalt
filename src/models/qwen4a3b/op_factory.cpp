@@ -44,6 +44,14 @@ std::string asked_chunk_note(int64_t rows) {
     return "--prefill " + std::to_string(rows) + ": a prompt chunk on this backend has " + std::to_string(kProgramPrefillRows) + " to " + std::to_string(kMaxPrefillChunk) + " rows, " + std::to_string(taken) + " are taken";
 }
 
+VulkanOptions asked_options(const model::OpModelRequest& request, int n_expert, bool kv_int8, int window_rows, backend::DeviceKind kind) {
+    VulkanOptions opt = start_options(request.max_context, request.expert_cache, n_expert, kv_int8, window_rows);
+    opt.sequences = std::max(1, request.sessions);
+    opt.prefill_chunk = asked_chunk(request.prompt_chunk_rows, kind);
+    opt.rope_scaling_factor = request.rope_scaling_factor;
+    return opt;
+}
+
 namespace {
 
 // the placement with the drafter and without it: the same, or what the drafter costs
@@ -236,6 +244,16 @@ std::string active_line(const VulkanOptions& o, int n_expert, const std::string&
 
 std::string active_line(const VulkanModel& model, int n_expert, const std::string& drafts) { return active_line(model.options(), n_expert, drafts); }
 
+/// Whether a start may run `sessions` requests at once on this backend: the most is kProgramRequests. False with the
+/// reason in `err` when it asked for more. The words are the program's own: a user with a real pack is refused here,
+/// before the pack is read.
+bool check_requests(int sessions, std::string& err) {
+    if (sessions <= kProgramRequests) return true;
+    err = "--max-running " + std::to_string(sessions) + ": this backend runs at most " + std::to_string(kProgramRequests) +
+          " requests at once; with --max-running " + std::to_string(kProgramRequests) + " the others wait for a place";
+    return false;
+}
+
 namespace {
 
 namespace {
@@ -268,11 +286,7 @@ bool make_start(MakeCtx& c) {
         if (!given.ok) { c.err = given.err; return false; }
         c.rows = given.rows;
     }
-    if (c.req.sessions > kProgramRequests) {
-        c.err = "--max-running " + std::to_string(c.req.sessions) + ": this backend runs at most " + std::to_string(kProgramRequests) + " requests at once; with --max-running " +
-              std::to_string(kProgramRequests) + " the others wait for a place";
-        return false;
-    }
+    if (!check_requests(c.req.sessions, c.err)) return false;
     return true;
 }
 
@@ -285,9 +299,7 @@ bool make_sizing(MakeCtx& c) {
     if (!c.rows_given || c.rows >= 2 || !c.req.drafter.empty()) c.own = read_pack_drafter(c.pack);
     // the drafter the user named: this backend runs the pack's DFlash 2 alone, and it must run here (in every case: a window of one row does not excuse it)
     if (!drafter_named_ok(c.own, c.req.drafter, c.err)) return false;
-    c.asked = start_options(c.req.max_context, c.req.expert_cache, c.n_expert, c.int8, c.rows);
-    c.asked.sequences = std::max(1, c.req.sessions);
-    c.asked.prefill_chunk = asked_chunk(c.req.prompt_chunk_rows, c.device.desc().kind);
+    c.asked = asked_options(c.req, c.n_expert, c.int8, c.rows, c.device.desc().kind);
     if (const std::string note = asked_chunk_note(c.req.prompt_chunk_rows); !note.empty()) c.req.notes.push_back(note);
     // the placement with the drafter and without it: the start chooses its rows where the two are the same
     c.with_drafter = c.asked;

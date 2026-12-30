@@ -1,0 +1,16 @@
+{
+  "rows": [
+    "flag-engine:rope-scaling"
+  ],
+  "code": "flag-refused",
+  "needs": "none",
+  "binary": "red_rope_scaling_test",
+  "subjects": [
+    "real",
+    "right",
+    "wrong",
+    "lazy",
+    "control"
+  ],
+  "what": "a start on another backend that is given --rope-scaling must rotate the positions with the factor the flag asks for"
+}

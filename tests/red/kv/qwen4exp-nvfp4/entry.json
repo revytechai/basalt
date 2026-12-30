@@ -1,0 +1,16 @@
+{
+  "rows": [
+    "kv:Qwen4-35B-A3B/nvfp4"
+  ],
+  "code": "form-refused",
+  "needs": "none",
+  "binary": "red_kv_nvfp4_test",
+  "subjects": [
+    "real",
+    "right",
+    "wrong",
+    "lazy",
+    "control"
+  ],
+  "what": "the start must run the cache in the nvfp4 form the Qwen4 model declares, in the bytes that form needs"
+}
