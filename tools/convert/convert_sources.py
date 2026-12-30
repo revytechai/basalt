@@ -89,10 +89,33 @@ def checkpoint_files(ck, dense_src, ples, with_experts, with_mtp, vision) -> lis
     return sorted(files)
 
 
+MTP_DENSE = MTP_LAYER_SECTIONS[0]   # the MTP layer's dense section, which --mtp-dense replaces
+
+
+def copied_sections(a, base, base_meta, src) -> tuple[list[str], list[str], list[str]]:
+    """BASE's sections that are taken as they are, those of them that keep BASE's bytes (a tuned mtp/dense does not), and the matrices for
+    want of which its MTP layer stays behind."""
+    if base is None:
+        return [], [], []
+    mtp_lost = mtp_lost_matrices(base, base_meta)
+    if mtp_lost:
+        if a.mtp_dense:
+            die(f"--mtp-dense: {src.name}'s MTP layer cannot be copied: its hyper-connection matrices are only in hc_fp8")
+        print(mtp_lost_note(src.name), flush=True)
+    # BASE's DFlash 2 drafter reads the model's own hidden states and tokens
+    copied = [n for n in base.names()
+              if (n.startswith(("mtp/", "vision/")) and not (mtp_lost and n in MTP_LAYER_SECTIONS))
+              or (n == "dflash2" and not a.drafter)]
+    if "dflash2" in copied and not base_meta.get("dflash2"):
+        die(f"{src} has a dflash2 section but no dflash2 record in its metadata")
+    return copied, [n for n in copied if not (n == MTP_DENSE and a.mtp_dense)], mtp_lost
+
+
 def from_checkpoint(a) -> None:
     """The language model straight from an NVFP4 safetensors checkpoint (routed experts moved into Basalt's layout,
     every other tensor converted once from BF16, the n-gram table from FP8 or NVFP4, metadata and tokenizer from the
-    checkpoint's files); drafter and vision are copied from BASE byte for byte."""
+    checkpoint's files); drafter and vision are copied from BASE byte for byte, but for an MTP layer whose
+    hyper-connection matrices only BASE's hc_fp8 holds, which is left out."""
     # the size pass rides on a copy of the arguments, so the signature (and its lizard finding) stays as it was
     size_pass = getattr(a, "size_pass", None)
     import multiprocessing
@@ -170,6 +193,7 @@ def from_checkpoint(a) -> None:
             Q35.image_processor(ck)
         except S.ConvertError as e:
             die(f"{e}; --no-vision leaves the tower out")
+    copied, kept, mtp_lost = copied_sections(a, base, base_meta, src)
     # #lizard forgives -- from_checkpoint's write steps, moved unchanged into the staged-pack body (the function was over the limits before)
     def body(job):
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool, contextlib.ExitStack() as stack:
@@ -205,23 +229,22 @@ def from_checkpoint(a) -> None:
             ple_names = ["per_layer_token_embd.weight"] + [f"per_layer_token_embd.{k}.weight" for k in range(1, len(ples))]
             names = [n for n in dense_src.tensors if n not in dropped] + ple_names[:len(ples)]
             tuned_sha = None
-            for name in (base.names() if base is not None else ()):
-                if name.startswith(("mtp/", "vision/")):
-                    off, size = base.section(name)
-                    if name == "mtp/dense" and a.mtp_dense:
-                        tuned = Path(a.mtp_dense)
-                        if tuned.stat().st_size != size:
-                            die(f"{tuned}: {tuned.stat().st_size} bytes, {src}'s mtp/dense is {size}")
-                        h = hashlib.sha256()
-                        with open(tuned, "rb") as f:
-                            for b in iter(lambda: f.read(1 << 24), b""):
-                                h.update(b)
-                        tuned_sha = h.hexdigest()
-                        job.file(name, tuned)
-                        continue
-                    job.file(name, src, off, size)
+            for name in copied:
+                off, size = base.section(name)
+                if name == MTP_DENSE and a.mtp_dense:
+                    tuned = Path(a.mtp_dense)
+                    if tuned.stat().st_size != size:
+                        die(f"{tuned}: {tuned.stat().st_size} bytes, {src}'s mtp/dense is {size}")
+                    h = hashlib.sha256()
+                    with open(tuned, "rb") as f:
+                        for b in iter(lambda: f.read(1 << 24), b""):
+                            h.update(b)
+                    tuned_sha = h.hexdigest()
+                    job.file(name, tuned)
+                    continue
+                job.file(name, src, off, size)
             if ck_mtp is not None:
-                job.chunks("mtp/dense", ck_mtp.dense_chunks())
+                job.chunks(MTP_DENSE, ck_mtp.dense_chunks())
                 job.bytes("mtp/dense.index", ck_mtp.dense_index())
                 job.chunks("mtp/experts", ck_mtp.expert_chunks(pool), ck_mtp.expert_bytes)
                 if draft_vocab is not None:
@@ -248,9 +271,7 @@ def from_checkpoint(a) -> None:
                 dtmp.close()   # the job reads it by name
                 job.file("dflash2", Path(dtmp.name), 0, df2["bytes"])
             for name, _, _, digest in job.w.entries:
-                if base is not None and name in base.sections and name.startswith(("mtp/", "vision/")) \
-                        and not (name == "mtp/dense" and a.mtp_dense) \
-                        and digest != base.sections[name][2]:
+                if name in kept and digest != base.sections[name][2]:
                     die(f"section {name}: the copy's SHA-256 differs from {src}'s")
             every = {n: t for n, t in dense_src.tensors.items() if n not in dropped}
             for pn, ple in zip(ple_names, ples):
@@ -269,6 +290,10 @@ def from_checkpoint(a) -> None:
             }
             for k in ("mtp", "vision"):
                 meta[k] = base_meta.get(k)
+            if mtp_lost:
+                meta["mtp"] = None
+            if "dflash2" in copied:
+                meta["dflash2"] = base_meta["dflash2"]
             if dense_i8 is not None:
                 meta["dense_i8"] = dense_i8.record(a.dense_i8 == "only")
             if vision:
@@ -306,7 +331,7 @@ def from_checkpoint(a) -> None:
                 "sections_from": None if base is None else {
                     "path": src.name, "size": src.stat().st_size,
                     "fingerprint_sha256_first_last_64mib_and_size": fingerprint(src),
-                    "copied": [n for n in base.names() if n.startswith(("mtp/", "vision/"))]}}
+                    "copied": kept}}
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
     job = P.write_staged_pack(out, a.force, Job, die, body, size_pass)

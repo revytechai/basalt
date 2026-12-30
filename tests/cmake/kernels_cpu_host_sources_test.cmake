@@ -11,9 +11,9 @@ file(READ "${_engine}" _e)
 file(READ "${SOURCE}/cmake/long_compiles.cmake" _e_first)   # the add_library itself; cpu_prefill_libs.cmake adds to it
 file(READ "${_host}" _h)
 
-# the sources: every src/kernels/cpu/... .cpp of kernels_cpu's add_library and its target_sources
+# the sources: every src/kernels/cpu/... .cpp of kernels_cpu's add_library and of each of its target_sources
 string(REGEX MATCH "add_library\\(kernels_cpu STATIC[^)]*\\)" _e_lib "${_e_first}")
-string(REGEX MATCH "target_sources\\(kernels_cpu PRIVATE[^)]*\\)" _e_more "${_e}")
+string(REGEX MATCHALL "target_sources\\(kernels_cpu PRIVATE[^)]*\\)" _e_more "${_e}")
 string(REGEX MATCH "# x86-sources: begin(.*)# x86-sources: end" _h_srcs "${_h}")
 if(NOT _e_lib OR NOT _e_more OR NOT _h_srcs)
   message(FATAL_ERROR "kernels_cpu_host_sources_test: cannot find the source lists (engine ${_e_lib}${_e_more}; host ${_h_srcs})")
@@ -33,10 +33,13 @@ if(NOT "${_e_list}" STREQUAL "${_h_list}")
 endif()
 list(LENGTH _e_list _n)
 
-# the flags: set_source_files_properties(<file> PROPERTIES COMPILE_OPTIONS "<flags>") of each file, whitespace squeezed
+# the flags: set_source_files_properties(<file> PROPERTIES COMPILE_OPTIONS "<flags>") of each file, and the definitions added
+# to one with set_property (without its definition a rung is built and never called), whitespace squeezed
 function(_flags text out)
   string(REPLACE ";" "|" text "${text}")   # a flag list has semicolons, which would split the matches
   string(REGEX MATCHALL "set_source_files_properties\\(src/kernels/cpu/[A-Za-z0-9_/]+\\.cpp[ \n]+PROPERTIES COMPILE_OPTIONS[ \n]+\"[^\"]*\"\\)" _all "${text}")
+  string(REGEX MATCHALL "set_property\\(SOURCE src/kernels/cpu/[A-Za-z0-9_/]+\\.cpp APPEND PROPERTY COMPILE_DEFINITIONS [^)]*\\)" _defs "${text}")
+  list(APPEND _all ${_defs})
   set(_r "")
   foreach(_s IN LISTS _all)
     string(REGEX REPLACE "[ \n]+" " " _s "${_s}")

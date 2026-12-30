@@ -183,11 +183,13 @@ function(basalt_version_resource target)
 endfunction()
 
 if(BUILD_TESTING)
-  # in both builds: the fault it looks for shows with libc++ alone
-  add_executable(ram_guard_exit_test tests/platform/ram_guard_exit_test.cpp)
-  target_link_libraries(ram_guard_exit_test PRIVATE platform warnings)
-  basalt_cpu_test(NAME ram_guard_exit_test COMMAND ram_guard_exit_test)
-  set_tests_properties(ram_guard_exit_test PROPERTIES TIMEOUT 30)
+  if(NOT BASALT_CUDA)   # a build with CUDA has it from cmake/tests_host.cmake; the fault it looks for shows with libc++ alone
+    add_executable(ram_guard_exit_test tests/platform/ram_guard_exit_test.cpp)
+    target_link_libraries(ram_guard_exit_test PRIVATE platform warnings)
+    basalt_cpu_test(NAME ram_guard_exit_test COMMAND ram_guard_exit_test)
+    basalt_cpu_test(NAME ram_guard_exit_paused_test COMMAND ram_guard_exit_test paused)
+    set_tests_properties(ram_guard_exit_test ram_guard_exit_paused_test PROPERTIES TIMEOUT 30)
+  endif()
   add_executable(direct_file_backing_test tests/platform/direct_file_backing_test.cpp)
   target_link_libraries(direct_file_backing_test PRIVATE platform warnings)
   target_compile_definitions(direct_file_backing_test PRIVATE BASALT_TEST_TMPDIR="${CMAKE_CURRENT_BINARY_DIR}")
