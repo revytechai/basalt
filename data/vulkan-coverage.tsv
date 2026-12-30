@@ -1,0 +1,848 @@
+# data/vulkan-coverage.tsv - the Vulkan backend's coverage matrix: one row per item of the surface the
+# backend must reach, with the status of that item on Vulkan and the test that proves it.
+# matrix version: 1.0.0
+# cut from: upstream 0.12.0
+# columns: id | target | status | test | needed_by | source | ticket | note
+# status is exactly one of: covered-and-tested, implemented-untested, missing.
+# test: the test that proves the item (covered-and-tested); for a missing row the red test, or no-known-path
+#   or needs-hardware with one sentence; empty for a row that is still to fill (data/vulkan-coverage-unfilled.txt).
+flag-engine:help	all	implemented-untested		qwen4	data/flags.toml:44	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+flag-engine:model	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:45	2907	op_session_test ran green in the test run of this tree
+flag-engine:expert-profile	all	missing		qwen4	data/flags.toml:47	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:tokens	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:50	2907	op_session_test ran green in the test run of this tree
+flag-engine:tokens-file	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:53	2907	op_session_test ran green in the test run of this tree
+flag-engine:ple-io	all	missing		qwen4	data/flags.toml:56	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:ple-row-cache	all	missing		qwen4	data/flags.toml:59	2910	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:ple-inflight	all	missing		qwen4	data/flags.toml:62	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:ple-delay-us	all	missing		qwen4	data/flags.toml:65	2911	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:kv	all	covered-and-tested	serve_loop_chat_fp16_test, serve_loop_chat_int8_test	qwen4	data/flags.toml:68	2910	serve_loop_chat_fp16_test, serve_loop_chat_int8_test ran green in the test run of this tree
+flag-engine:kv-resident	all	missing		qwen4	data/flags.toml:77	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:kv-disk	all	missing		qwen4	data/flags.toml:80	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:serve	all	implemented-untested		qwen4	data/flags.toml:83	2907	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:exp	all	missing		qwen4	data/flags.toml:85	2907	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:backend	all	implemented-untested		qwen4	data/flags.toml:87	2907	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:device	all	implemented-untested		qwen4	data/flags.toml:89	2907	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:backend-allow-unpaired	all	implemented-untested		qwen4	data/flags.toml:91	2907	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:gpu	all	implemented-untested		qwen4	data/flags.toml:92	2919	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:gpu-mode	all	missing		qwen4	data/flags.toml:94	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:gpu-share	all	missing		qwen4	data/flags.toml:96	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:gpu-plan	all	implemented-untested		qwen4	data/flags.toml:98	2919	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:plan-reclaim-mib	all	missing		qwen4	data/flags.toml:101	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:mtp-window	all	missing		qwen4	data/flags.toml:104	2913	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:stop-eos	all	implemented-untested		qwen4	data/flags.toml:107	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:eos-ids	all	implemented-untested		qwen4	data/flags.toml:109	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:prompt-cache-root	all	implemented-untested		qwen4	data/flags.toml:112	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:stall-seconds	all	missing		qwen4	data/flags.toml:115	2910	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:max-new	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:118	2907	op_session_test ran green in the test run of this tree
+flag-engine:max-context	all	covered-and-tested	op_start_flags_test, op_session_test	qwen4	data/flags.toml:121	2910	op_start_flags_test, op_session_test ran green in the test run of this tree
+flag-engine:rope-scaling	all	missing	tests/red/flag-engine/rope-scaling	qwen4	data/flags.toml:124	2910	the red test tests/red/flag-engine/rope-scaling stands for this row
+flag-engine:rope-scale	all	missing		qwen4	data/flags.toml:127	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:rope-freq-base	all	missing		qwen4	data/flags.toml:130	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:rope-freq-scale	all	missing		qwen4	data/flags.toml:133	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:yarn-orig-ctx	all	missing		qwen4	data/flags.toml:136	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:yarn-ext-factor	all	missing		qwen4	data/flags.toml:139	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:yarn-attn-factor	all	missing		qwen4	data/flags.toml:142	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:yarn-beta-fast	all	missing		qwen4	data/flags.toml:145	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:yarn-beta-slow	all	missing		qwen4	data/flags.toml:148	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:greedy	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:151	2907	op_session_test ran green in the test run of this tree
+flag-engine:seed	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:153	2910	op_session_test ran green in the test run of this tree
+flag-engine:top-k	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:156	2910	op_session_test ran green in the test run of this tree
+flag-engine:top-p	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:158	2910	op_session_test ran green in the test run of this tree
+flag-engine:temperature	all	covered-and-tested	op_session_test	qwen4	data/flags.toml:160	2910	op_session_test ran green in the test run of this tree
+flag-engine:dump-residual	all	covered-and-tested	backend_flags_test	qwen4	data/flags.toml:162	2920	backend_flags_test ran green in the test run of this tree
+flag-engine:dump-routing	all	missing		qwen4	data/flags.toml:165	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:no-capture	all	missing		qwen4	data/flags.toml:168	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:vision	all	missing		qwen4	data/flags.toml:171	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:vision-external	all	missing		qwen4	data/flags.toml:172	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:no-prompt-skip	all	missing		qwen4	data/flags.toml:174	2910	the Vulkan path does not reach what the CUDA path reaches
+flag-engine:prompt-cache	all	covered-and-tested	serve_loop_restart_test	qwen4	data/flags.toml:177	2910	serve_loop_restart_test ran green in the test run of this tree
+flag-engine:checkpoint-pool-mib	all	covered-and-tested	serve_loop_restart_test	qwen4	data/flags.toml:180	2910	serve_loop_restart_test ran green in the test run of this tree
+flag-engine:conversation-cache-mib	all	covered-and-tested	serve_loop_restart_test	qwen4	data/flags.toml:183	2910	serve_loop_restart_test ran green in the test run of this tree
+flag-engine:conversation-cache-page-lock	all	covered-and-tested	serve_loop_restart_test	qwen4	data/flags.toml:186	2910	serve_loop_restart_test ran green in the test run of this tree
+flag-engine:conversation-cache-prefault-mib	all	missing		qwen4	data/flags.toml:189	2910	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:conversation-cache-slots	all	covered-and-tested	serve_loop_restart_test	qwen4	data/flags.toml:192	2910	serve_loop_restart_test ran green in the test run of this tree
+flag-engine:conversation-cache-min-free-mib	all	implemented-untested		qwen4	data/flags.toml:195	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:ram-reserve-mib	all	implemented-untested		qwen4	data/flags.toml:198	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-cache-min-tokens	all	implemented-untested		qwen4	data/flags.toml:201	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-idle-seconds	all	implemented-untested		qwen4	data/flags.toml:204	2907	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-cache-disk-min-tokens	all	implemented-untested		qwen4	data/flags.toml:207	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-cache-disk-mib	all	implemented-untested		qwen4	data/flags.toml:210	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-cache-disk-queue-mib	all	implemented-untested		qwen4	data/flags.toml:213	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-cache-eviction	all	implemented-untested		qwen4	data/flags.toml:216	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-cache-park-mode	all	implemented-untested		qwen4	data/flags.toml:219	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:conversation-cache-dir	all	implemented-untested		qwen4	data/flags.toml:222	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:vram-elastic	all	missing		qwen4	data/flags.toml:225	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:vram-segment-mib	all	missing		qwen4	data/flags.toml:228	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:max-running	all	covered-and-tested	serve_loop_slots_test	qwen4	data/flags.toml:231	2914	serve_loop_slots_test ran green in the test run of this tree
+flag-engine:prompt-cache-every	all	implemented-untested		qwen4	data/flags.toml:233	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:turn-token	all	implemented-untested		qwen4	data/flags.toml:239	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:tail-role-token	all	implemented-untested		qwen4	data/flags.toml:242	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:short-read	all	missing		qwen4	data/flags.toml:245	2910	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:suffix-draft	all	covered-and-tested	serve_loop_lookup_test	qwen4	data/flags.toml:248	2913	serve_loop_lookup_test ran green in the test run of this tree
+flag-engine:spec	all	covered-and-tested	serve_loop_requests_test, serve_loop_lookup_test	qwen4	data/flags.toml:251	2913	serve_loop_requests_test, serve_loop_lookup_test ran green in the test run of this tree
+flag-engine:drafter	all	covered-and-tested	op_start_flags_test, serve_loop_drafter_test, serve_loop_pack_drafter_test	qwen4	data/flags.toml:254	2913	op_start_flags_test, serve_loop_drafter_test, serve_loop_pack_drafter_test ran green in the test run of this tree
+flag-engine:dmtp-weights	all	missing		qwen4	data/flags.toml:257	2913	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:draft-vocab	all	missing		qwen4	data/flags.toml:259	2913	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:draft-experts	all	missing		qwen4	data/flags.toml:262	2913	the Vulkan path does not reach what the CUDA path reaches
+flag-engine:relaxed-drafting	all	missing		qwen4	data/flags.toml:265	2913	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:route-tail-skip	all	missing		qwen4	data/flags.toml:268	2911	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:route-prior	all	missing		qwen4	data/flags.toml:271	2911	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:grammar	all	covered-and-tested	serve_loop_requests_test	qwen4	data/flags.toml:274	2910	serve_loop_requests_test ran green in the test run of this tree
+flag-engine:script-filter	all	covered-and-tested	serve_loop_requests_test	qwen4	data/flags.toml:276	2910	serve_loop_requests_test ran green in the test run of this tree
+flag-engine:more-samplers	all	implemented-untested		qwen4	data/flags.toml:279	2910	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:kv-pool	all	missing		qwen4	data/flags.toml:281	2910	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:mtp-max-t	all	missing		qwen4	data/flags.toml:283	2913	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:prefill	all	covered-and-tested	serve_loop_requests_test	qwen4	data/flags.toml:289	2911	serve_loop_requests_test ran green in the test run of this tree
+flag-engine:no-pool	all	missing		qwen4	data/flags.toml:292	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:dump-mixed	all	missing		qwen4	data/flags.toml:295	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:dump-final-r	all	missing		qwen4	data/flags.toml:298	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:stage-timing	all	missing		qwen4	data/flags.toml:301	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:graph-only	all	missing		qwen4	data/flags.toml:304	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:gpu-only-full	all	missing		qwen4	data/flags.toml:307	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:stats	all	missing		qwen4	data/flags.toml:310	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:profile	all	missing		qwen4	data/flags.toml:313	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:wait-stats	all	missing		qwen4	data/flags.toml:316	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:gap-warnings	all	missing		qwen4	data/flags.toml:319	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:trace-ring	all	missing		qwen4	data/flags.toml:324	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:trace-dir	all	missing		qwen4	data/flags.toml:327	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:trace-gap-ms	all	missing		qwen4	data/flags.toml:330	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:decode-timing	all	missing		qwen4	data/flags.toml:333	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:draft-log	all	covered-and-tested	serve_loop_pack_drafter_test	qwen4	data/flags.toml:336	2920	serve_loop_pack_drafter_test ran green in the test run of this tree
+flag-engine:reproducible	all	implemented-untested		qwen4	data/flags.toml:339	2907	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:force-zero-doorbell	all	missing		qwen4	data/flags.toml:341	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:ppl-base	all	implemented-untested		qwen4	data/flags.toml:344	2920	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:ppl-out	all	implemented-untested		qwen4	data/flags.toml:347	2920	the Vulkan start reads the flag; no registered test would notice if it stopped
+flag-engine:gpu-stages	all	missing		qwen4	data/flags.toml:350	2920	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:expert-profile-save	all	missing		qwen4	data/flags.toml:353	2911	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:expert-profile-save-every	all	missing		qwen4	data/flags.toml:356	2911	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:expert-worker	all	missing		qwen4	data/flags.toml:359	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:worker-listen	all	missing		qwen4	data/flags.toml:362	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:worker-experts	all	missing		qwen4	data/flags.toml:368	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:worker-connect	all	missing		qwen4	data/flags.toml:371	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:expert-cache	all	covered-and-tested	op_start_flags_test	qwen4	data/flags.toml:374	2910	op_start_flags_test ran green in the test run of this tree
+flag-engine:vram-reserve-mib	all	covered-and-tested	backend_start_reserves_test	qwen4	data/flags.toml:377	2910	backend_start_reserves_test ran green in the test run of this tree
+flag-engine:peer-exclusive	all	missing		qwen4	data/flags.toml:382	2919	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:no-prompt-split	all	missing		qwen4	data/flags.toml:384	2919	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:peer-reserve-mib	all	missing		qwen4	data/flags.toml:386	2919	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:adapt-every	all	missing		qwen4	data/flags.toml:391	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:adapt-decay	all	missing		qwen4	data/flags.toml:394	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:prefill-cpu-share	all	missing		qwen4	data/flags.toml:397	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:adapt-swaps	all	missing		qwen4	data/flags.toml:400	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:peer-adapt-swaps	all	missing		qwen4	data/flags.toml:403	2919	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:pool-workers	all	missing		qwen4	data/flags.toml:408	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:pool-affinity	all	missing		qwen4	data/flags.toml:410	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:mmap-experts	all	missing		qwen4	data/flags.toml:412	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:shared-expert-arena	all	missing		qwen4	data/flags.toml:415	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:resident-cpu-experts	all	missing		qwen4	data/flags.toml:418	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:resident-experts	all	missing		qwen4	data/flags.toml:421	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:resident-budget-gib	all	missing		qwen4	data/flags.toml:424	2911	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:diag-batch-check	all	missing		qwen4	data/flags.toml:427	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-drafter-gpu	all	missing		qwen4	data/flags.toml:429	2920	the Vulkan path does not reach what the CUDA path reaches
+flag-engine:diag-dump	all	missing		qwen4	data/flags.toml:431	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-fixed-experts	all	missing		qwen4	data/flags.toml:433	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-gpu-check	all	missing		qwen4	data/flags.toml:435	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-gpu-cut	all	missing		qwen4	data/flags.toml:437	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-gpu-ref	all	missing		qwen4	data/flags.toml:439	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-gpu-same	all	missing		qwen4	data/flags.toml:440	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-gpu-trace	all	missing		qwen4	data/flags.toml:442	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-logits	all	covered-and-tested	backend_flags_test	qwen4	data/flags.toml:443	2920	backend_flags_test ran green in the test run of this tree
+flag-engine:diag-main-card-bits	all	missing		qwen4	data/flags.toml:445	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-rows	all	missing		qwen4	data/flags.toml:447	2920	the Vulkan path does not reach what the CUDA path reaches
+flag-engine:diag-serial-prompt	all	missing		qwen4	data/flags.toml:449	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-teacher	all	missing		qwen4	data/flags.toml:451	2920	the Vulkan path does not reach what the CUDA path reaches
+flag-engine:diag-tensor-link	all	missing		qwen4	data/flags.toml:453	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-tier-frozen	all	missing		qwen4	data/flags.toml:455	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-sleep-refuse	all	missing		qwen4	data/flags.toml:457	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-tier-ram	all	missing		qwen4	data/flags.toml:458	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-tier-vram	all	missing		qwen4	data/flags.toml:460	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:diag-tree-verify	all	missing		qwen4	data/flags.toml:462	2920	the Vulkan path does not reach what the CUDA path reaches
+flag-engine:image	all	missing		qwen4	data/flags.toml:464	2917	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:image-at	all	missing		qwen4	data/flags.toml:467	2917	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:image-pad-id	all	missing		qwen4	data/flags.toml:470	2917	the Vulkan start ignores the flag and prints one notice; no test names it
+flag-engine:prefill-until	all	missing		qwen4	data/flags.toml:473	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:spec-corrupt	all	missing		qwen4	data/flags.toml:476	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:spec-oracle	all	missing		qwen4	data/flags.toml:479	2920	the Vulkan start refuses the flag by name; no test names this flag
+flag-engine:version	all	implemented-untested		qwen4	data/flags.toml:482	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+flag-engine:list-flags	all	implemented-untested		qwen4	data/flags.toml:483	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+flag-engine:list-backends	all	covered-and-tested	list_command_test	qwen4	data/flags.toml:485	2907	list_command_test ran green in the test run of this tree
+flag-engine:late-edit-checkpoint	all	missing		qwen4	data/flags.toml:236	2910	the Vulkan path does not reach what the CUDA path reaches
+flag-engine:adapter	all	missing		qwen4	data/flags.toml:286	2910	the Vulkan path refuses the capability; no test notices its loss
+flag-engine:worker-allow-network	all	missing		qwen4	data/flags.toml:365	2919	the Vulkan path refuses the capability; no test notices its loss
+flag-server:mock-engine	all	covered-and-tested	serve/tests/test_lifecycle.py	qwen4	data/flags.toml:489	2907	serve/tests/test_lifecycle.py ran green in the test run of this tree
+flag-server:model	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:492	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:engine-bin	all	covered-and-tested	serve/tests/test_backend_forward.py	qwen4	data/flags.toml:495	2907	serve/tests/test_backend_forward.py ran green in the test run of this tree
+flag-server:alias	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:496	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:max-running	all	covered-and-tested	serve/tests/test_parallel_slots.py	qwen4	data/flags.toml:499	2907	serve/tests/test_parallel_slots.py ran green in the test run of this tree
+flag-server:kv-pool	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:502	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:pool-spread	all	covered-and-tested	serve/tests/test_pool_routing.py	qwen4	data/flags.toml:505	2907	serve/tests/test_pool_routing.py ran green in the test run of this tree
+flag-server:config	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:508	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:vision	all	missing		qwen4	data/flags.toml:511	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:vision-exe	all	missing		qwen4	data/flags.toml:514	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:vision-cache-mib	all	missing		qwen4	data/flags.toml:517	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:media-cache	all	missing		qwen4	data/flags.toml:520	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:image-url-host	all	missing		qwen4	data/flags.toml:523	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:image-dir	all	missing		qwen4	data/flags.toml:526	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:image-remote-only	all	missing		qwen4	data/flags.toml:529	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:host	all	covered-and-tested	serve/tests/test_listen_fd.py	qwen4	data/flags.toml:532	2907	serve/tests/test_listen_fd.py ran green in the test run of this tree
+flag-server:script	all	implemented-untested		qwen4	data/flags.toml:535	2907	the behaviour is there on either backend; no registered test names it
+flag-server:port	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:538	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:listen-fd	all	covered-and-tested	serve/tests/test_listen_fd.py	qwen4	data/flags.toml:541	2907	serve/tests/test_listen_fd.py ran green in the test run of this tree
+flag-server:web-host	all	covered-and-tested	serve/tests/test_serve_split.py	qwen4	data/flags.toml:544	2907	serve/tests/test_serve_split.py ran green in the test run of this tree
+flag-server:web-port	all	covered-and-tested	serve/tests/test_serve_split.py	qwen4	data/flags.toml:547	2907	serve/tests/test_serve_split.py ran green in the test run of this tree
+flag-server:gpu	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:550	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:gpu-mode	all	missing		qwen4	data/flags.toml:553	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:gpu-share	all	missing		qwen4	data/flags.toml:556	2907	the Vulkan path refuses the capability; no test notices its loss
+flag-server:backend	all	covered-and-tested	serve/tests/test_backend_forward.py	qwen4	data/flags.toml:559	2907	serve/tests/test_backend_forward.py ran green in the test run of this tree
+flag-server:device	all	covered-and-tested	serve/tests/test_backend_forward.py	qwen4	data/flags.toml:562	2907	serve/tests/test_backend_forward.py ran green in the test run of this tree
+flag-server:backend-allow-unpaired	all	covered-and-tested	serve/tests/test_backend_forward.py	qwen4	data/flags.toml:565	2907	serve/tests/test_backend_forward.py ran green in the test run of this tree
+flag-server:tokenizer	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:568	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:open	all	covered-and-tested	serve/tests/test_router_startup.py	qwen4	data/flags.toml:571	2907	serve/tests/test_router_startup.py ran green in the test run of this tree
+flag-server:fit-max-tokens	all	covered-and-tested	serve/tests/test_server.py	qwen4	data/flags.toml:574	2907	serve/tests/test_server.py ran green in the test run of this tree
+flag-server:grammar	all	covered-and-tested	serve/tests/test_grammar.py	qwen4	data/flags.toml:577	2907	serve/tests/test_grammar.py ran green in the test run of this tree
+flag-server:more-samplers	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:580	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:gbnf-grammar	all	covered-and-tested	serve/tests/test_raw_api.py	qwen4	data/flags.toml:583	2907	serve/tests/test_raw_api.py ran green in the test run of this tree
+flag-server:api-key	all	covered-and-tested	serve/tests/test_security.py	qwen4	data/flags.toml:586	2907	serve/tests/test_security.py ran green in the test run of this tree
+flag-server:api-key-file	all	covered-and-tested	serve/tests/test_security.py	qwen4	data/flags.toml:589	2907	serve/tests/test_security.py ran green in the test run of this tree
+flag-server:allowed-host	all	covered-and-tested	serve/tests/test_security.py	qwen4	data/flags.toml:592	2907	serve/tests/test_security.py ran green in the test run of this tree
+flag-server:cors-origin	all	covered-and-tested	serve/tests/test_security.py	qwen4	data/flags.toml:595	2907	serve/tests/test_security.py ran green in the test run of this tree
+flag-server:session-headers	all	covered-and-tested	serve/tests/test_parallel_slots.py	qwen4	data/flags.toml:598	2907	serve/tests/test_parallel_slots.py ran green in the test run of this tree
+flag-server:max-payload-mib	all	covered-and-tested	serve/tests/test_chunked_body.py	qwen4	data/flags.toml:601	2907	serve/tests/test_chunked_body.py ran green in the test run of this tree
+flag-server:debug	all	covered-and-tested	serve/tests/test_engine_restart.py	qwen4	data/flags.toml:604	2907	serve/tests/test_engine_restart.py ran green in the test run of this tree
+flag-server:request-lines	all	covered-and-tested	serve/tests/test_protocol_facts.py	qwen4	data/flags.toml:607	2907	serve/tests/test_protocol_facts.py ran green in the test run of this tree
+flag-server:lazy	all	covered-and-tested	serve/tests/test_lazy_vision.py	qwen4	data/flags.toml:613	2907	serve/tests/test_lazy_vision.py ran green in the test run of this tree
+flag-server:idle-unload	all	covered-and-tested	serve/tests/test_sleep.py	qwen4	data/flags.toml:616	2907	serve/tests/test_sleep.py ran green in the test run of this tree
+flag-server:model-cache-mib	all	implemented-untested		qwen4	data/flags.toml:619	2907	the behaviour is there on either backend; no registered test names it
+flag-server:max-loaded-models	all	covered-and-tested	serve/tests/test_co_resident.py	qwen4	data/flags.toml:622	2907	serve/tests/test_co_resident.py ran green in the test run of this tree
+flag-server:max-queue	all	covered-and-tested	serve/tests/test_slot_queue_limits.py	qwen4	data/flags.toml:625	2907	serve/tests/test_slot_queue_limits.py ran green in the test run of this tree
+flag-server:queue-timeout	all	covered-and-tested	serve/tests/test_slot_queue_limits.py	qwen4	data/flags.toml:628	2907	serve/tests/test_slot_queue_limits.py ran green in the test run of this tree
+flag-server:idle-sleep	all	covered-and-tested	serve/tests/test_config.py	qwen4	data/flags.toml:631	2907	serve/tests/test_config.py ran green in the test run of this tree
+flag-server:temperature	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:634	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:top-p	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:637	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:top-k	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:640	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:min-p	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:643	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:presence-penalty	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:646	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:frequency-penalty	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:649	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:repetition-penalty	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:652	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:penalty-last-n	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:655	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:seed	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:658	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:tfs	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:661	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:typical	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:664	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:top-a	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:667	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:xtc-threshold	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:670	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:xtc-probability	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:673	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:dynatemp-min	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:676	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:dynatemp-max	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:679	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:dynatemp-exponent	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:682	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:smoothing-factor	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:685	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:smoothing-curve	all	covered-and-tested	serve/tests/test_raw_gates.py	qwen4	data/flags.toml:688	2907	serve/tests/test_raw_gates.py ran green in the test run of this tree
+flag-server:thinking-temperature	all	covered-and-tested	serve/tests/test_thinking_temperature.py	qwen4	data/flags.toml:691	2907	serve/tests/test_thinking_temperature.py ran green in the test run of this tree
+flag-server:min-free-vram-mib	all	implemented-untested		qwen4	data/flags.toml:694	2907	the behaviour is there on either backend; no registered test names it
+flag-server:reasoning-effort	all	covered-and-tested	serve/tests/test_reasoning_effort.py	qwen4	data/flags.toml:697	2907	serve/tests/test_reasoning_effort.py ran green in the test run of this tree
+flag-server:reasoning-budget-tokens	all	covered-and-tested	serve/tests/test_thinking_budget.py	qwen4	data/flags.toml:703	2907	serve/tests/test_thinking_budget.py ran green in the test run of this tree
+flag-server:reasoning-wrap-up	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:706	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:thinking-loop-tokens	all	implemented-untested		qwen4	data/flags.toml:709	2907	the behaviour is there on either backend; no registered test names it
+flag-server:thinking-max-codeblocks	all	implemented-untested		qwen4	data/flags.toml:712	2907	the behaviour is there on either backend; no registered test names it
+flag-server:force-call-on-reopen	all	implemented-untested		qwen4	data/flags.toml:715	2907	the behaviour is there on either backend; no registered test names it
+flag-server:video-max-tokens	all	implemented-untested		qwen4	data/flags.toml:718	2907	the behaviour is there on either backend; no registered test names it
+flag-server:answer-room	all	covered-and-tested	serve/tests/test_config_sampling.py	qwen4	data/flags.toml:721	2907	serve/tests/test_config_sampling.py ran green in the test run of this tree
+flag-server:totals-file	all	covered-and-tested	serve/tests/test_totals_paths.py	qwen4	data/flags.toml:724	2907	serve/tests/test_totals_paths.py ran green in the test run of this tree
+flag-server:health-loading	all	covered-and-tested	serve/tests/test_loading.py	qwen4	data/flags.toml:727	2907	serve/tests/test_loading.py ran green in the test run of this tree
+flag-server:totals-reset	all	covered-and-tested	serve/tests/test_totals_uptime.py	qwen4	data/flags.toml:730	2907	serve/tests/test_totals_uptime.py ran green in the test run of this tree
+flag-server:cost-in	all	covered-and-tested	serve/tests/test_totals_uptime.py	qwen4	data/flags.toml:733	2907	serve/tests/test_totals_uptime.py ran green in the test run of this tree
+flag-server:cost-out	all	covered-and-tested	serve/tests/test_totals_uptime.py	qwen4	data/flags.toml:736	2907	serve/tests/test_totals_uptime.py ran green in the test run of this tree
+flag-server:cost-cache-write	all	covered-and-tested	serve/tests/test_totals_uptime.py	qwen4	data/flags.toml:739	2907	serve/tests/test_totals_uptime.py ran green in the test run of this tree
+flag-server:cost-cache-hit	all	covered-and-tested	serve/tests/test_totals_uptime.py	qwen4	data/flags.toml:742	2907	serve/tests/test_totals_uptime.py ran green in the test run of this tree
+flag-server:log-colors	all	implemented-untested		qwen4	data/flags.toml:610	2907	the behaviour is there on either backend; no registered test names it
+flag-server:terse	all	covered-and-tested	serve/tests/test_qwen4_dialect.py	qwen4	data/flags.toml:700	2907	serve/tests/test_qwen4_dialect.py ran green in the test run of this tree
+flag-bench:-t	all	covered-and-tested	tools/test_bench_fixtures.py	qwen4	data/flags.toml:747	2907	tools/test_bench_fixtures.py ran green in the test run of this tree
+flag-bench:-p	all	implemented-untested		qwen4	data/flags.toml:750	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:-r	all	implemented-untested		qwen4	data/flags.toml:753	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:quality	all	implemented-untested		qwen4	data/flags.toml:756	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:smoke	all	implemented-untested		qwen4	data/flags.toml:759	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:quality-top	all	implemented-untested		qwen4	data/flags.toml:762	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:quality-role	all	implemented-untested		qwen4	data/flags.toml:765	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:quality-max-context	all	implemented-untested		qwen4	data/flags.toml:768	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:quality-boot	all	implemented-untested		qwen4	data/flags.toml:771	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:kld	all	implemented-untested		qwen4	data/flags.toml:774	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:kld-base	all	implemented-untested		qwen4	data/flags.toml:777	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:kld-t	all	implemented-untested		qwen4	data/flags.toml:780	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:seed	all	implemented-untested		qwen4	data/flags.toml:783	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:community	all	covered-and-tested	tools/test_community_gate.py	qwen4	data/flags.toml:786	2907	tools/test_community_gate.py ran green in the test run of this tree
+flag-bench:submitter	all	covered-and-tested	tools/test_community_gate.py	qwen4	data/flags.toml:789	2907	tools/test_community_gate.py ran green in the test run of this tree
+flag-bench:community-dir	all	covered-and-tested	tools/test_community_gate.py	qwen4	data/flags.toml:795	2907	tools/test_community_gate.py ran green in the test run of this tree
+flag-bench:hardware	all	implemented-untested		qwen4	data/flags.toml:798	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:model	all	implemented-untested		qwen4	data/flags.toml:801	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:config	all	implemented-untested		qwen4	data/flags.toml:803	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:gpu	all	implemented-untested		qwen4	data/flags.toml:806	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:gpu-mode	all	missing		qwen4	data/flags.toml:808	2907	the Vulkan start refuses the flag by name; no test names this flag
+flag-bench:gpu-share	all	missing		qwen4	data/flags.toml:809	2907	the Vulkan start refuses the flag by name; no test names this flag
+flag-bench:backend	all	implemented-untested		qwen4	data/flags.toml:810	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:print-command	all	implemented-untested		qwen4	data/flags.toml:811	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:engine	all	implemented-untested		qwen4	data/flags.toml:813	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:set	all	implemented-untested		qwen4	data/flags.toml:816	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:spec	all	implemented-untested		qwen4	data/flags.toml:819	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:-o	all	implemented-untested		qwen4	data/flags.toml:821	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:power-label	all	implemented-untested		qwen4	data/flags.toml:823	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:logs	all	implemented-untested		qwen4	data/flags.toml:826	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:no-windows	all	implemented-untested		qwen4	data/flags.toml:829	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:fixtures	all	covered-and-tested	tools/test_bench_fixtures.py	qwen4	data/flags.toml:832	2907	tools/test_bench_fixtures.py ran green in the test run of this tree
+flag-bench:concurrency	all	implemented-untested		qwen4	data/flags.toml:756	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:help	all	implemented-untested		qwen4	data/flags.toml:834	2907	the bench passes the flag to the engine; no registered test names it
+flag-bench:notes	all	implemented-untested		qwen4	data/flags.toml:792	2907	the bench passes the flag to the engine; no registered test names it
+flag-launcher:python	all	implemented-untested		qwen4	data/flags.toml:837	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+flag-launcher:model	all	implemented-untested		qwen4	data/flags.toml:838	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+flag-launcher:config	all	implemented-untested		qwen4	data/flags.toml:839	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+sampling:top_k	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:27	2910	op_session_test ran green in the test run of this tree
+sampling:top_p	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:28	2910	op_session_test ran green in the test run of this tree
+sampling:min_p	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:29	2910	op_session_test ran green in the test run of this tree
+sampling:temperature	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:30	2910	op_session_test ran green in the test run of this tree
+sampling:think_temperature	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:34	2910	op_session_test ran green in the test run of this tree
+sampling:think_close_id	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:35	2910	op_session_test ran green in the test run of this tree
+sampling:think_close_seq	all	implemented-untested		qwen4	include/basalt/kernels/sampler.hpp:36	2910	the Vulkan path draws on the host; the named test does not pin it there
+sampling:think_close_seq_n	all	implemented-untested		qwen4	include/basalt/kernels/sampler.hpp:37	2910	the Vulkan path draws on the host; the named test does not pin it there
+sampling:min_keep	all	implemented-untested		qwen4	include/basalt/kernels/sampler.hpp:39	2910	the stage is implemented; no test on the Vulkan path pins it
+sampling:tfs_z	all	implemented-untested		qwen4	include/basalt/kernels/sampler.hpp:45	2910	the stage is implemented; no test on the Vulkan path pins it
+sampling:typical_p	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:47	2910	op_session_test ran green in the test run of this tree
+sampling:top_a	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:48	2910	op_session_test ran green in the test run of this tree
+sampling:xtc_prob	all	implemented-untested		qwen4	include/basalt/kernels/sampler.hpp:49	2910	the stage is implemented; no test on the Vulkan path pins it
+sampling:xtc_thresh	all	implemented-untested		qwen4	include/basalt/kernels/sampler.hpp:50	2910	the stage is implemented; no test on the Vulkan path pins it
+sampling:dyna_low	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:55	2910	op_session_test ran green in the test run of this tree
+sampling:dyna_high	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:56	2910	op_session_test ran green in the test run of this tree
+sampling:dyna_exp	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:57	2910	op_session_test ran green in the test run of this tree
+sampling:smooth_factor	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:58	2910	op_session_test ran green in the test run of this tree
+sampling:smooth_curve	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:59	2910	op_session_test ran green in the test run of this tree
+sampling:penalty_last_n	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:60	2910	op_session_test ran green in the test run of this tree
+sampling:penalty_repeat	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:61	2910	op_session_test ran green in the test run of this tree
+sampling:penalty_freq	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:62	2910	op_session_test ran green in the test run of this tree
+sampling:penalty_present	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:63	2910	op_session_test ran green in the test run of this tree
+sampling:seed	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:64	2910	op_session_test ran green in the test run of this tree
+sampling:counter	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:65	2910	op_session_test ran green in the test run of this tree
+sampling:greedy	all	covered-and-tested	op_session_test	qwen4	include/basalt/kernels/sampler.hpp:73	2910	op_session_test ran green in the test run of this tree
+sampling:n_top	all	missing		qwen4	include/basalt/kernels/sampler.hpp:77	2910	the Vulkan path does not reach what the CUDA path reaches
+sampling:draw_drafts	all	missing		qwen4	include/basalt/kernels/sampler.hpp:86	2910	the Vulkan start refuses the flag by name; no test names this flag
+sampling:q_n	all	missing		qwen4	include/basalt/kernels/sampler.hpp:90	2910	the Vulkan start refuses the flag by name; no test names this flag
+sampling:n_drawn	all	missing		qwen4	include/basalt/kernels/sampler.hpp:91	2910	the Vulkan start refuses the flag by name; no test names this flag
+server-api:/v1/chat/completions	all	covered-and-tested	serve/tests/test_openai_surface.py	qwen4	serve/handler.py:42	2907	serve/tests/test_openai_surface.py ran green in the test run of this tree
+server-api:/v1/completions	all	covered-and-tested	serve/tests/test_raw_api.py	qwen4	serve/handler.py:42	2907	serve/tests/test_raw_api.py ran green in the test run of this tree
+server-api:/v1/completions/stream	all	covered-and-tested	serve/tests/test_completions_stream.py	qwen4	serve/handler.py:42	2907	serve/tests/test_completions_stream.py ran green in the test run of this tree
+server-api:/v1/messages	all	covered-and-tested	serve/tests/test_openai_surface.py	qwen4	serve/handler.py:42	2907	serve/tests/test_openai_surface.py ran green in the test run of this tree
+server-api:/v1/messages/count_tokens	all	covered-and-tested	serve/tests/test_openai_surface.py	qwen4	serve/handler.py:42	2907	serve/tests/test_openai_surface.py ran green in the test run of this tree
+server-api:/v1/responses	all	covered-and-tested	serve/tests/test_responses.py	qwen4	serve/handler.py:43	2907	serve/tests/test_responses.py ran green in the test run of this tree
+server-api:/v1/models	all	implemented-untested		qwen4	serve/handler.py:558	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/v1/load	all	implemented-untested		qwen4	serve/handler.py:75	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/v1/unload	all	implemented-untested		qwen4	serve/handler.py:76	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/v1/answer_now	all	covered-and-tested	serve/tests/test_answer_now.py	qwen4	serve/handler.py:755	2907	serve/tests/test_answer_now.py ran green in the test run of this tree
+server-api:/v1/cache/clear	all	implemented-untested		qwen4	serve/handler.py:83	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/v1/status	all	implemented-untested		qwen4	serve/handler.py:572	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/v1/vram	all	implemented-untested		qwen4	serve/handler.py:81	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/v1/trace	all	covered-and-tested	serve/tests/test_trace.py	qwen4	serve/handler.py:82	2907	serve/tests/test_trace.py ran green in the test run of this tree
+server-api:/models/load	all	implemented-untested		qwen4	serve/handler.py:77	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/models/unload	all	implemented-untested		qwen4	serve/handler.py:78	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/models	all	implemented-untested		qwen4	serve/handler.py:558	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/tokenize	all	covered-and-tested	serve/tests/test_tokenize.py	qwen4	serve/handler.py:43	2907	serve/tests/test_tokenize.py ran green in the test run of this tree
+server-api:/detokenize	all	covered-and-tested	serve/tests/test_detok.py	qwen4	serve/handler.py:43	2907	serve/tests/test_detok.py ran green in the test run of this tree
+server-api:/apply-template	all	covered-and-tested	serve/tests/test_tokenize.py	qwen4	serve/handler.py:64	2907	serve/tests/test_tokenize.py ran green in the test run of this tree
+server-api:/health	all	implemented-untested		qwen4	serve/handler.py:118	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/health	all	implemented-untested		qwen4	serve/handler.py:118	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/metrics	all	implemented-untested		qwen4	serve/handler.py:509	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/props	all	implemented-untested		qwen4	serve/handler.py:566	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/slots	all	implemented-untested		qwen4	serve/handler.py:569	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/status	all	implemented-untested		qwen4	serve/handler.py:110	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/v1/generate	all	covered-and-tested	serve/tests/test_raw_api.py	qwen4	serve/handler.py:43	2907	serve/tests/test_raw_api.py ran green in the test run of this tree
+server-api:/api/extra/generate/stream	all	covered-and-tested	serve/tests/test_raw_api.py	qwen4	serve/handler.py:43	2907	serve/tests/test_raw_api.py ran green in the test run of this tree
+server-api:/api/extra/tokencount	all	covered-and-tested	serve/tests/test_raw_api.py	qwen4	serve/handler.py:44	2907	serve/tests/test_raw_api.py ran green in the test run of this tree
+server-api:/api/extra/version	all	covered-and-tested	serve/tests/test_raw_api.py	qwen4	serve/handler.py:556	2907	serve/tests/test_raw_api.py ran green in the test run of this tree
+server-api:/openapi.json	all	implemented-untested		qwen4	serve/handler.py:118	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+server-api:/docs	all	implemented-untested		qwen4	serve/handler.py:118	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+server-api:/redoc	all	implemented-untested		qwen4	serve/handler.py:118	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+server-api:/load	all	implemented-untested		qwen4	serve/handler.py:74	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/unload	all	implemented-untested		qwen4	serve/handler.py:73	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/sleep	all	implemented-untested		qwen4	serve/handler.py:70	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/wake	all	implemented-untested		qwen4	serve/handler.py:71	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/pause	all	implemented-untested		qwen4	serve/handler.py:72	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/monitor	all	implemented-untested		qwen4	serve/handler.py:111	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/monitor/clear	all	implemented-untested		qwen4	serve/handler.py:69	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/logs	all	covered-and-tested	serve/tests/test_logbuf.py	qwen4	serve/handler.py:111	2907	serve/tests/test_logbuf.py ran green in the test run of this tree
+server-api:/api/logs/stream	all	covered-and-tested	serve/tests/test_sse_streams.py	qwen4	serve/handler.py:111	2907	serve/tests/test_sse_streams.py ran green in the test run of this tree
+server-api:/api/state/stream	all	implemented-untested		qwen4	serve/handler.py:111	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/docs/search	all	covered-and-tested	serve/tests/test_salty_api.py	qwen4	serve/handler.py:112	2907	serve/tests/test_salty_api.py ran green in the test run of this tree
+server-api:/api/docs/read	all	covered-and-tested	serve/tests/test_salty_api.py	qwen4	serve/handler.py:112	2907	serve/tests/test_salty_api.py ran green in the test run of this tree
+server-api:/api/salty/config	all	implemented-untested		qwen4	serve/handler.py:112	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/salty/propose	all	implemented-untested		qwen4	serve/handler.py:84	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/salty/save	all	implemented-untested		qwen4	serve/handler.py:85	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/pricing	all	implemented-untested		qwen4	serve/handler.py:79	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/totals-reset	all	implemented-untested		qwen4	serve/handler.py:80	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/config/read	all	implemented-untested		qwen4	serve/handler_pages.py:18	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/config/check	all	covered-and-tested	serve/tests/test_config_check.py	qwen4	serve/handler_pages.py:19	2907	serve/tests/test_config_check.py ran green in the test run of this tree
+server-api:/api/config/merge	all	implemented-untested		qwen4	serve/handler_pages.py:20	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api/config/save	all	implemented-untested		qwen4	serve/handler_pages.py:21	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/ (the page)	all	implemented-untested		qwen4	serve/handler.py:494	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/api-monitor	all	implemented-untested		qwen4	serve/handler.py:110	2907	the route answers; no registered test drives it against a Vulkan engine
+server-api:/web/ and /fonts/ (the page's own files)	all	covered-and-tested	serve/tests/test_web_files.py	qwen4	serve/handler.py:120	2907	serve/tests/test_web_files.py ran green in the test run of this tree
+server-api:/v1/assistants, /v1/audio, /v1/batches, /v1/chatkit, /v1/containers, /v1/conversations, /v1/embeddings, /v1/evals, /v1/files, /v1/fine-tunes, /v1/fine_tuning, /v1/images, /v1/moderations, /v1/organization, /v1/realtime, /v1/skills, /v1/threads, /v1/uploads, /v1/vector_stores, /v1/videos, /v1/webhooks	all	covered-and-tested	serve/tests/test_security.py	qwen4	serve/handler.py:50	2907	serve/tests/test_security.py ran green in the test run of this tree
+platform:Linux	all	missing		qwen4	docs/platforms.md:11	2908	the Vulkan path does not reach what the CUDA path reaches
+platform:Windows	all	missing		qwen4	docs/platforms.md:11	2908	the Vulkan path does not reach what the CUDA path reaches
+platform:Linux Arm64	all	missing		qwen4	docs/platforms.md:11	2908	the Vulkan path does not reach what the CUDA path reaches
+platform:Windows Arm64	all	missing		qwen4	docs/platforms.md:11	2908	the Vulkan path does not reach what the CUDA path reaches
+model:Qwen4-35B-A3B	all	covered-and-tested	model_vulkan_test	qwen4	src/models/registry_table.cpp:19	2907	model_vulkan_test ran green in the test run of this tree
+model:Qwen3.8-Flash-Next	all	missing		Qwen3.8-Flash-Next	src/models/registry_table.cpp:20	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Qwen3.6-35B-A3B	all	missing		Qwen3.6-35B-A3B	src/models/registry_table.cpp:21	2915	the Vulkan path refuses the capability; no test notices its loss
+model:Qwen3.8-27B	all	missing		Qwen3.8-27B	src/models/registry_table.cpp:22	2915	the Vulkan path refuses the capability; no test notices its loss
+model:Gemma-4-26B-A4B	all	missing		Gemma-4-26B-A4B	src/models/registry_table.cpp:23	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Gemma-4-31B	all	missing		Gemma-4-31B	src/models/registry_table.cpp:24	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Gemma-4-12B	all	missing		Gemma-4-12B	src/models/registry_table.cpp:25	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Inkling-2-Mini	all	missing		Inkling-2-Mini	src/models/registry_table.cpp:26	2918	the Vulkan path refuses the capability; no test notices its loss
+model:DeepSeek-V4.1-Flash	all	missing		DeepSeek-V4.1-Flash	src/models/registry_table.cpp:27	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Hy4.1-flash	all	missing		Hy4.1-flash	src/models/registry_table.cpp:28	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Hy4-flash	all	missing		Hy4-flash	src/models/registry_table.cpp:29	2918	the Vulkan path refuses the capability; no test notices its loss
+model:ERNIE-5.5-Flash	all	missing		ERNIE-5.5-Flash	src/models/registry_table.cpp:30	2918	the Vulkan path refuses the capability; no test notices its loss
+model:GLM-5.3-Flash	all	missing		GLM-5.3-Flash	src/models/registry_table.cpp:31	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Mistral-5-Nano	all	missing		Mistral-5-Nano	src/models/registry_table.cpp:32	2918	the Vulkan path refuses the capability; no test notices its loss
+model:Muse-Glimmer-1.5-30B	all	missing		Muse-Glimmer-1.5-30B	src/models/registry_table.cpp:33	2918	the Vulkan path refuses the capability; no test notices its loss
+pack:Qwen3.8-FN-UD-IQ1_S.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-UD-IQ1_M.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-UD-IQ2_XS.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-UD-IQ3_XXS.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-UD-IQ4_XS.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-UD-Q4_K_XL.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-NVFP4-DQ6_K.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-NVFP4-DQ8.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-UD-Q5_K_XL.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-UD-Q6_K_XL.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-FN-Q8_0.basalt	all	missing		Qwen3.8-Flash-Next	docs/models/models.json:3	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt	all	missing		DeepSeek-V4.1-Flash	docs/models/models.json:4	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:DeepSeek-V4.1-Flash-1017-UD-IQ1_M.basalt	all	missing		DeepSeek-V4.1-Flash	docs/models/models.json:4	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS.basalt	all	missing		DeepSeek-V4.1-Flash	docs/models/models.json:4	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:DeepSeek-V4.1-Flash-1017-NVFP4.basalt	all	missing		DeepSeek-V4.1-Flash	docs/models/models.json:4	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen3.8-27B-QUASAR-NVFP4.basalt	all	missing		Qwen3.8-27B	docs/models/models.json:5	2915	the Vulkan path does not reach what the CUDA path reaches
+pack:Qwen4-35B-A3B-NVFP4.basalt	all	implemented-untested		qwen4	docs/models/models.json:6	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+pack:Qwen4-35B-A3B-MXFP8.basalt	all	missing	tests/red/weight-type/mxfp8	qwen4	docs/models/models.json:6	2916	the red test tests/red/weight-type/mxfp8 stands for this row
+pack:Qwen3.6-35B-A3B-NVFP4.basalt	all	missing		Qwen3.6-35B-A3B	docs/models/models.json:7	2915	the Vulkan path does not reach what the CUDA path reaches
+pack:Hy4.1-flash-NVFP4.basalt	all	missing		Hy4.1-flash	docs/models/models.json:8	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Hy4-flash-NVFP4.basalt	all	missing		Hy4-flash	docs/models/models.json:9	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Inkling-2-Mini-NVFP4-MX8.basalt	all	missing		Inkling-2-Mini	docs/models/models.json:10	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:ERNIE-5.5-Flash-Preview-MXFP4.basalt	all	missing		ERNIE-5.5-Flash	docs/models/models.json:11	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Gemma-4-26B-A4B-it-NVFP4-F8.basalt	all	missing		Gemma-4-26B-A4B	docs/models/models.json:12	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Gemma-4-31B-it-NVFP4-F8.basalt	all	missing		Gemma-4-31B	docs/models/models.json:13	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Gemma-4-12B-it-F8.basalt	all	missing		Gemma-4-12B	docs/models/models.json:14	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Mistral-5-Nano-Preview-MXFP4.basalt	all	missing		Mistral-5-Nano	docs/models/models.json:16	2918	the Vulkan path does not reach what the CUDA path reaches
+pack:Muse-Glimmer-1.5-30B-NVFP4.basalt	all	missing		Muse-Glimmer-1.5-30B	docs/models/models.json:17	2918	the Vulkan path does not reach what the CUDA path reaches
+weight-type:0-F32	all	covered-and-tested	model_vulkan_test	spec only	src/artifact/gguf_file.cpp:17	2907	model_vulkan_test ran green in the test run of this tree
+weight-type:1-F16	all	missing		spec only	src/artifact/gguf_file.cpp:19	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:2-Q4_0	all	missing		spec only	src/artifact/gguf_file.cpp:21	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:3-Q4_1	all	missing		spec only	src/artifact/gguf_file.cpp:23	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:6-Q5_0	all	missing		spec only	src/artifact/gguf_file.cpp:25	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:7-Q5_1	all	missing		spec only	src/artifact/gguf_file.cpp:27	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:8-Q8_0	all	covered-and-tested	vulkan_q8_matvec_dot_test	qwen4	src/artifact/gguf_file.cpp:29	2907	vulkan_q8_matvec_dot_test ran green in the test run of this tree
+weight-type:9-Q8_1	all	missing		spec only	src/artifact/gguf_file.cpp:31	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:10-Q2_K	all	missing		spec only	src/artifact/gguf_file.cpp:33	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:11-Q3_K	all	missing		spec only	src/artifact/gguf_file.cpp:35	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:12-Q4_K	all	missing		spec only	src/artifact/gguf_file.cpp:37	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:13-Q5_K	all	missing		spec only	src/artifact/gguf_file.cpp:39	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:14-Q6_K	all	missing		spec only	src/artifact/gguf_file.cpp:41	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:15-Q8_K	all	missing		spec only	src/artifact/gguf_file.cpp:43	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:16-IQ2_XXS	all	missing		spec only	src/artifact/gguf_file.cpp:45	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:17-IQ2_XS	all	missing		spec only	src/artifact/gguf_file.cpp:47	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:18-IQ3_XXS	all	missing		spec only	src/artifact/gguf_file.cpp:49	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:19-IQ1_S	all	missing		spec only	src/artifact/gguf_file.cpp:51	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:20-IQ4_NL	all	covered-and-tested	vulkan_dense_formats_iq4nl	qwen4	src/artifact/gguf_file.cpp:53	2907	vulkan_dense_formats_iq4nl ran green in the test run of this tree
+weight-type:21-IQ3_S	all	missing		spec only	src/artifact/gguf_file.cpp:55	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:22-IQ2_S	all	missing		spec only	src/artifact/gguf_file.cpp:57	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:23-IQ4_XS	all	missing		spec only	src/artifact/gguf_file.cpp:59	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:24-I8	all	covered-and-tested	vulkan_dense_formats_i8	qwen4	src/artifact/gguf_file.cpp:61	2907	vulkan_dense_formats_i8 ran green in the test run of this tree
+weight-type:29-IQ1_M	all	missing		spec only	src/artifact/gguf_file.cpp:63	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:30-BF16	all	covered-and-tested	vulkan_dense_formats_bf16	qwen4	src/artifact/gguf_file.cpp:65	2907	vulkan_dense_formats_bf16 ran green in the test run of this tree
+weight-type:34-TQ1_0	all	missing		spec only	src/artifact/gguf_file.cpp:67	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:35-TQ2_0	all	missing		spec only	src/artifact/gguf_file.cpp:69	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:39-MXFP4	all	missing		spec only	src/artifact/gguf_file.cpp:71	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:40-NVFP4	all	covered-and-tested	vulkan_moe_parity_nvfp4	qwen4	src/artifact/gguf_file.cpp:73	2907	vulkan_moe_parity_nvfp4 ran green in the test run of this tree
+weight-type:41-Q1_0	all	missing		spec only	src/artifact/gguf_file.cpp:75	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:42-Q2_0	all	missing		spec only	src/artifact/gguf_file.cpp:77	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:44-F8_E4M3	all	missing		spec only	src/artifact/gguf_file.cpp:79	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:45-NVFP4_PLANES	all	missing		spec only	src/artifact/gguf_file.cpp:81	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:46-MXFP8	all	missing	tests/red/weight-type/mxfp8	qwen4	src/artifact/gguf_file.cpp:83	2916	the red test tests/red/weight-type/mxfp8 stands for this row
+weight-type:162-EXL3_1	all	missing		spec only	src/artifact/gguf_file.cpp:86	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:163-EXL3_1_5	all	missing		spec only	src/artifact/gguf_file.cpp:88	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:164-EXL3_2	all	missing		spec only	src/artifact/gguf_file.cpp:90	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:165-EXL3_2_5	all	missing		spec only	src/artifact/gguf_file.cpp:92	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:166-EXL3_3	all	missing		spec only	src/artifact/gguf_file.cpp:94	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:167-EXL3_3_5	all	missing		spec only	src/artifact/gguf_file.cpp:96	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:168-EXL3_4	all	missing		spec only	src/artifact/gguf_file.cpp:98	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:170-EXL3_5	all	missing		spec only	src/artifact/gguf_file.cpp:100	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:172-EXL3_6	all	missing		spec only	src/artifact/gguf_file.cpp:102	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:174-EXL3_7	all	missing		spec only	src/artifact/gguf_file.cpp:104	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:176-EXL3_8	all	missing		spec only	src/artifact/gguf_file.cpp:106	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:181-EXL3R_1	all	missing		spec only	src/artifact/gguf_file.cpp:109	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:182-EXL3R_2	all	missing		spec only	src/artifact/gguf_file.cpp:111	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:183-EXL3R_3	all	missing		spec only	src/artifact/gguf_file.cpp:113	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:184-EXL3R_4	all	missing		spec only	src/artifact/gguf_file.cpp:115	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:185-EXL3R_5	all	missing		spec only	src/artifact/gguf_file.cpp:117	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:186-EXL3R_6	all	missing		spec only	src/artifact/gguf_file.cpp:119	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:187-EXL3R_7	all	missing		spec only	src/artifact/gguf_file.cpp:121	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:188-EXL3R_8	all	missing		spec only	src/artifact/gguf_file.cpp:123	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:192-STQ_P1_N24	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:133	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:193-STQ_P1_N26	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:134	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:194-STQ_P1_N28	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:135	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:195-STQ_P1_N30	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:136	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:196-STQ_P1_N32	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:137	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:197-STQ_P1_N34	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:138	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:198-STQ_P1_N36	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:139	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:199-STQ_P1_N38	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:140	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:200-STQ_P1_N40	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:141	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:201-STQ_P1_N42	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:142	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:202-STQ_P1_N44	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:143	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:203-STQ_P1_N46	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:144	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:204-STQ_P1_N48	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:145	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:205-STQ_P1_N50	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:146	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:206-STQ_P1_N52	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:147	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:207-STQ_P1_N54	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:148	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:208-STQ_P1_N56	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:149	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:209-STQ_P1_N58	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:150	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:210-STQ_P1_N60	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:151	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:211-STQ_P1_N62	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:152	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:212-STQ_P1_N64	all	covered-and-tested	vulkan_stq_parity_rows	qwen4	src/artifact/gguf_file.cpp:153	2907	vulkan_stq_parity_rows ran green in the test run of this tree
+weight-type:213-STQ_P1_N16	all	missing		spec only	src/artifact/gguf_file.cpp:127	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:214-STQ_P1_N18	all	missing		spec only	src/artifact/gguf_file.cpp:128	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:215-STQ_P1_N20	all	missing		spec only	src/artifact/gguf_file.cpp:129	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:216-STQ_P1_N22	all	missing		spec only	src/artifact/gguf_file.cpp:130	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:217-STQ_P1_W18_N44	all	missing		spec only	src/artifact/gguf_file.cpp:153	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:218-STQ_P1_W18_N46	all	missing		spec only	src/artifact/gguf_file.cpp:154	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:219-STQ_P1_W18_N48	all	missing		spec only	src/artifact/gguf_file.cpp:155	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:220-STQ_P1_W18_N50	all	missing		spec only	src/artifact/gguf_file.cpp:156	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:221-STQ_P1_W18_N52	all	missing		spec only	src/artifact/gguf_file.cpp:157	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:222-STQ_P1_W18_N54	all	missing		spec only	src/artifact/gguf_file.cpp:158	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:223-STQ_P1_W18_N56	all	missing		spec only	src/artifact/gguf_file.cpp:159	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:224-STQ_P1_W18_N58	all	missing		spec only	src/artifact/gguf_file.cpp:160	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:225-STQ_P1_W18_N60	all	missing		spec only	src/artifact/gguf_file.cpp:161	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:226-STQ_P1_W18_N62	all	missing		spec only	src/artifact/gguf_file.cpp:162	2916	the Vulkan path does not reach what the CUDA path reaches
+weight-type:227-STQ_P1_W18_N64	all	missing		spec only	src/artifact/gguf_file.cpp:163	2916	the Vulkan path does not reach what the CUDA path reaches
+kv:deepseek41/fp8	all	missing		deepseek41	src/models/deepseek41/adapter.cpp:97	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:deepseek41/fp16	all	missing		deepseek41	src/models/deepseek41/adapter.cpp:97	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:ernie55/fp8	all	missing		ernie55	src/models/ernie55/adapter.cpp:76	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:ernie55/fp16	all	missing		ernie55	src/models/ernie55/adapter.cpp:76	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-26B-A4B/fp16	all	missing		Gemma-4-26B-A4B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-31B/fp16	all	missing		Gemma-4-31B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-12B/fp16	all	missing		Gemma-4-12B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-26B-A4B/fp8	all	missing		Gemma-4-26B-A4B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-31B/fp8	all	missing		Gemma-4-31B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-12B/fp8	all	missing		Gemma-4-12B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-26B-A4B/nvfp4	all	missing		Gemma-4-26B-A4B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-31B/nvfp4	all	missing		Gemma-4-31B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Gemma-4-12B/nvfp4	all	missing		Gemma-4-12B	src/models/gemma4/adapter.cpp:78	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:hy4flash/fp16	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:137	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:hy4flash/fp8	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:137	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:hy4flash/f32	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:137	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:hy4flash/int8	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:137	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:hy4flash/nvfp4	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:137	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:inkling2/fp16	all	missing		inkling2	src/models/inkling2/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:inkling2/fp8	all	missing		inkling2	src/models/inkling2/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:inkling2/int8	all	missing		inkling2	src/models/inkling2/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:inkling2/nvfp4	all	missing		inkling2	src/models/inkling2/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:mistral5/fp8	all	missing		mistral5	src/models/mistral5/adapter.cpp:80	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:mistral5/int8	all	missing		mistral5	src/models/mistral5/adapter.cpp:80	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:museglimmer/fp16	all	missing		museglimmer	src/models/museglimmer/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:museglimmer/fp8	all	missing		museglimmer	src/models/museglimmer/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:museglimmer/int8	all	missing		museglimmer	src/models/museglimmer/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:museglimmer/nvfp4	all	missing		museglimmer	src/models/museglimmer/adapter.cpp:75	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.8-27B/fp16	all	missing		Qwen3.8-27B	src/models/qwen35/adapter.cpp:43	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.6-35B-A3B/fp16	all	missing		Qwen3.6-35B-A3B	src/models/qwen35/adapter.cpp:43	2915	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.8-27B/int8	all	missing		Qwen3.8-27B	src/models/qwen35/adapter.cpp:43	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.6-35B-A3B/int8	all	missing		Qwen3.6-35B-A3B	src/models/qwen35/adapter.cpp:43	2915	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.8-27B/nvfp4	all	missing		Qwen3.8-27B	src/models/qwen35/adapter.cpp:43	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.6-35B-A3B/nvfp4	all	missing		Qwen3.6-35B-A3B	src/models/qwen35/adapter.cpp:43	2915	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.8-27B/k8v5	all	missing		Qwen3.8-27B	src/models/qwen35/adapter.cpp:43	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen3.6-35B-A3B/k8v5	all	missing		Qwen3.6-35B-A3B	src/models/qwen35/adapter.cpp:43	2915	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen4-35B-A3B/fp16	all	covered-and-tested	model_vulkan_test	qwen4	src/models/qwen4exp/flags.cpp:135	2907	model_vulkan_test ran green in the test run of this tree
+kv:Qwen3.8-Flash-Next/fp16	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen4-35B-A3B/int8	all	covered-and-tested	model_vulkan_test	qwen4	src/models/qwen4exp/flags.cpp:135	2910	model_vulkan_test ran green in the test run of this tree
+kv:Qwen3.8-Flash-Next/int8	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen4-35B-A3B/nvfp4	all	missing	tests/red/kv/qwen4exp-nvfp4	qwen4	src/models/qwen4exp/flags.cpp:135	2910	the red test tests/red/kv/qwen4exp-nvfp4 stands for this row
+kv:Qwen3.8-Flash-Next/nvfp4	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen4-35B-A3B/k8v4	all	missing		qwen4	src/models/qwen4exp/flags.cpp:135	2910	the Vulkan path refuses the capability; no test notices its loss
+kv:Qwen3.8-Flash-Next/k8v4	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
+kv:Qwen4-35B-A3B/k8v5	all	missing		qwen4	src/models/qwen4exp/flags.cpp:135	2910	the Vulkan path refuses the capability; no test notices its loss
+kv:Qwen3.8-Flash-Next/k8v5	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:deepseek41/peer	all	missing		deepseek41	src/models/deepseek41/adapter.cpp:83	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:deepseek41/split	all	missing		deepseek41	src/models/deepseek41/adapter.cpp:83	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:ernie55/peer	all	missing		ernie55	src/models/ernie55/adapter.cpp:65	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:ernie55/split	all	missing		ernie55	src/models/ernie55/adapter.cpp:65	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:glm5next/peer	all	missing		glm5next	src/models/glm5next/adapter.cpp:69	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:hy4flash/peer	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:132	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:hy4flash/split	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:132	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:inkling2/peer	all	missing		inkling2	src/models/inkling2/adapter.cpp:65	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:inkling2/split	all	missing		inkling2	src/models/inkling2/adapter.cpp:65	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:mistral5/peer	all	missing		mistral5	src/models/mistral5/adapter.cpp:69	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:mistral5/tensor	all	missing		mistral5	src/models/mistral5/adapter.cpp:69	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:museglimmer/split	all	missing		museglimmer	src/models/museglimmer/adapter.cpp:70	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:qwen35/peer	all	missing		qwen35	src/models/qwen35/adapter.cpp:34	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:qwen35/split	all	missing		qwen35	src/models/qwen35/adapter.cpp:34	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:qwen35moe/peer	all	missing		qwen35moe	src/models/qwen35/adapter.cpp:34	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:qwen35moe/split	all	missing		qwen35moe	src/models/qwen35/adapter.cpp:34	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:qwen4exp/peer	all	missing		qwen4	src/models/qwen4exp/adapter.cpp:119	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:qwen4exp/split	all	missing		qwen4	src/models/qwen4exp/adapter.cpp:119	2919	the Vulkan path does not reach what the CUDA path reaches
+gpu-mode:qwen4exp/tensor	all	missing		qwen4	src/models/qwen4exp/adapter.cpp:119	2919	the Vulkan path does not reach what the CUDA path reaches
+slots:deepseek41	all	missing		deepseek41	src/models/deepseek41/adapter.cpp:78	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:ernie55	all	missing		ernie55	src/models/ernie55/adapter.cpp:67	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:gemma4	all	missing		gemma4	src/models/gemma4/adapter.cpp:74	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:glm5next	all	missing		glm5next	src/models/glm5next/adapter.cpp:50	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:hy4flash	all	missing		hy4flash	src/models/hy4flash/adapter.cpp:127	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:inkling2	all	missing		inkling2	src/models/inkling2/adapter.cpp:60	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:mistral5	all	missing		mistral5	src/models/mistral5/adapter.cpp:71	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:museglimmer	all	missing		museglimmer	src/models/museglimmer/adapter.cpp:72	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:qwen35	all	missing		qwen35	src/models/qwen35/adapter.cpp:23	2914	the Vulkan path does not reach what the CUDA path reaches
+slots:qwen4exp	all	missing	tests/red/slots/qwen4exp	qwen4	src/models/qwen4exp/adapter.cpp:84	2914	the red test tests/red/slots/qwen4exp stands for this row
+session-interface:ModelSession.decode_window	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:236	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.prefill_chunk	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:237	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.can_resume	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:240	2907	the Vulkan path honours the rule; no test checks it there
+session-interface:ModelSession.prefill_window_rows	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:244	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.prefill_alone_rows	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:248	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.prefill_alone_min_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:251	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prefill_running_min_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:254	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prefill_beside_rows	all	covered-and-tested	op_sessions_test	qwen4	include/basalt/model/adapter.hpp:257	2907	op_sessions_test ran green in the test run of this tree
+session-interface:ModelSession.prefill_from	all	missing		qwen4	include/basalt/model/adapter.hpp:260	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prefill_beside_paced	all	missing		qwen4	include/basalt/model/adapter.hpp:263	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.beside_service	all	missing		qwen4	include/basalt/model/adapter.hpp:266	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.beside_step_tokens	all	missing		qwen4	include/basalt/model/adapter.hpp:269	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prefill_between_min_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:272	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_checkpoint_rows	all	covered-and-tested	serve_loop_cancel_test	qwen4	include/basalt/model/adapter.hpp:275	2907	serve_loop_cancel_test ran green in the test run of this tree
+session-interface:ModelSession.fixed_prompt_prefix_cut	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:278	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.shares_prompt_prefixes	all	covered-and-tested	op_session_test	qwen4	include/basalt/model/adapter.hpp:285	2907	op_session_test ran green in the test run of this tree
+session-interface:ModelSession.prefill_yieldable	all	missing		qwen4	include/basalt/model/adapter.hpp:287	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prefill_mixed_images	all	missing		qwen4	include/basalt/model/adapter.hpp:289	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.prefill_image_groups	all	missing		qwen4	include/basalt/model/adapter.hpp:291	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.prefill_mixed_chunk_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:293	2917	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prefill_pictures_as_text	all	missing		qwen4	include/basalt/model/adapter.hpp:296	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.batch_rows	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:298	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.batch_capacity	all	missing		qwen4	include/basalt/model/adapter.hpp:301	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.round_rows	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:305	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.window_rows_class	all	missing		qwen4	include/basalt/model/adapter.hpp:309	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.timed_windows	all	missing		qwen4	include/basalt/model/adapter.hpp:312	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.measured_rounds	all	missing		qwen4	include/basalt/model/adapter.hpp:318	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.full_draft_windows	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:321	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.packed_draft_rows	all	missing		museglimmer	include/basalt/model/adapter.hpp:338	2913	only Muse Glimmer's CUDA session packs draft rounds
+session-interface:ModelSession.max_greedy_lookup_window	all	missing		mistral5	include/basalt/model/adapter.hpp:413	2913	only Mistral 5's CUDA session spans more rows than max_lookup_window
+session-interface:ModelSession.routed_experts	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:323	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.decode_batch	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:327	2914	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.split_pipeline_capable	all	missing		qwen4	include/basalt/model/adapter.hpp:331	2919	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.split_pipeline_draft_on_stage1	all	missing		qwen4	include/basalt/model/adapter.hpp:334	2919	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.split_pipeline_overlap_check	all	missing		qwen4	include/basalt/model/adapter.hpp:337	2919	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.split_pipeline_worthwhile	all	missing		qwen4	include/basalt/model/adapter.hpp:339	2919	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.decode_batch_stage0	all	missing		qwen4	include/basalt/model/adapter.hpp:346	2919	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.decode_batch_stage1	all	missing		qwen4	include/basalt/model/adapter.hpp:350	2919	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.set_split_pipeline_overlap	all	missing		qwen4	include/basalt/model/adapter.hpp:353	2919	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.round_begin	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:356	2914	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.decode_kept	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:361	2914	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.prepare	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:363	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.between_requests	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:365	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.end_serving	all	missing		qwen4	include/basalt/model/adapter.hpp:367	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.end_prompt	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:369	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.admissions_follow	all	missing		qwen4	include/basalt/model/adapter.hpp:371	2914	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.set_logit_bias	all	covered-and-tested	op_session_test	qwen4	include/basalt/model/adapter.hpp:373	2910	op_session_test ran green in the test run of this tree
+session-interface:ModelSession.adapter_id	all	missing		qwen4	include/basalt/model/adapter.hpp:375	2921	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.adapter_decode_only	all	missing		qwen4	include/basalt/model/adapter.hpp:377	2921	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.set_adapter	all	missing		qwen4	include/basalt/model/adapter.hpp:379	2921	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.disk_identity_extra	all	missing		qwen4	include/basalt/model/adapter.hpp:383	2907	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.slot_logit_bias	all	missing		qwen4	include/basalt/model/adapter.hpp:385	2910	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.resample_row	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:389	2910	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.max_window	all	covered-and-tested	op_session_test	qwen4	include/basalt/model/adapter.hpp:391	2907	op_session_test ran green in the test run of this tree
+session-interface:ModelSession.max_lookup_window	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:393	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.full_series_only	all	missing		qwen4	include/basalt/model/adapter.hpp:395	2914	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.solo_series_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:399	2914	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.draft_on_admission	all	missing		qwen4	include/basalt/model/adapter.hpp:401	2913	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.skip_draft_for_series	all	missing		qwen4	include/basalt/model/adapter.hpp:404	2913	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.max_verify_window	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:407	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.window_cold	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:409	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.window_parts	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:412	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.window_capture_ms	all	missing		qwen4	include/basalt/model/adapter.hpp:415	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.decode_adapt_stats	all	missing		qwen4	include/basalt/model/adapter.hpp:417	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_fold_window	all	missing		qwen4	include/basalt/model/adapter.hpp:418	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prefill_burst_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:286	2907	short prompts that arrive together are read before their replies start on CUDA; the Vulkan session says 0
+session-interface:ModelSession.fold_read_tail	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:421	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.prompt_fold_turn_limit	all	missing		qwen4	include/basalt/model/adapter.hpp:423	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.checkpoint_lag_rows	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:427	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.document_checkpoints	all	missing		qwen4	include/basalt/model/adapter.hpp:429	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_fold_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:433	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_fold_with_company	all	missing		qwen4	include/basalt/model/adapter.hpp:437	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_fold_read_limit	all	missing		qwen4	include/basalt/model/adapter.hpp:441	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_fold_headless	all	missing		qwen4	include/basalt/model/adapter.hpp:443	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.first_window_rows	all	missing		qwen4	include/basalt/model/adapter.hpp:446	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.window_limit	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:449	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.own_window	all	missing		qwen4	include/basalt/model/adapter.hpp:453	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.copy_drafts	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:458	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.owns_side_table	all	missing		qwen4	include/basalt/model/adapter.hpp:459	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.lookup_fill_cap	all	missing		qwen4	include/basalt/model/adapter.hpp:464	2913	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.draft_begin	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:467	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.set_draft_launch_hook	all	missing		qwen4	include/basalt/model/adapter.hpp:471	2913	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.draft_batch	all	missing		qwen4	include/basalt/model/adapter.hpp:474	2913	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.draft_end	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:481	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.row_logprobs	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:484	2910	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.copy_logits	all	missing		qwen4	include/basalt/model/adapter.hpp:486	2910	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.set_low_memory	all	missing		qwen4	include/basalt/model/adapter.hpp:490	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.set_vram_reserve	all	missing		qwen4	include/basalt/model/adapter.hpp:493	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.running_bytes	all	covered-and-tested	model_vulkan_chunk_memory_test	qwen4	include/basalt/model/adapter.hpp:499	2907	model_vulkan_chunk_memory_test ran green in the test run of this tree
+session-interface:ModelSession.fixed_running_bytes	all	missing		qwen4	include/basalt/model/adapter.hpp:522	2907	the Vulkan session says 0, so the server probes the state at every position; the CUDA session says its bytes
+session-interface:ModelSession.running_state	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:500	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.running_restored	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:503	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.running_restore_begin	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:506	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.cells_bytes	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:510	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.cells_capture_bytes	all	missing		qwen4	include/basalt/model/adapter.hpp:511	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.save_cells	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:512	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.park_cells_bytes	all	missing		qwen4	include/basalt/model/adapter.hpp:514	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.park_prefault_sizes	all	missing		qwen4	include/basalt/model/adapter.hpp:515	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.save_park_cells	all	missing		qwen4	include/basalt/model/adapter.hpp:516	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.reuses_restored_cells	all	missing		qwen4	include/basalt/model/adapter.hpp:517	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.save_reusing_cells	all	missing		qwen4	include/basalt/model/adapter.hpp:519	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.restore_cells	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:521	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.copies_cells	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:524	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.can_copy_cells_from	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:526	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.copy_cells_from	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:527	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.idle_copy_limit	all	missing		qwen4	include/basalt/model/adapter.hpp:529	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.copy_idle_end	all	missing		qwen4	include/basalt/model/adapter.hpp:530	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.streams_cells	all	missing		qwen4	include/basalt/model/adapter.hpp:534	2907	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.cells_source	all	missing		qwen4	include/basalt/model/adapter.hpp:538	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.restore_cells_read	all	missing		qwen4	include/basalt/model/adapter.hpp:541	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.set_history	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:543	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:ModelSession.disk_min_tokens	all	missing		qwen4	include/basalt/model/adapter.hpp:545	2907	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.disk_row_cells	all	missing		qwen4	include/basalt/model/adapter.hpp:547	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.expert_counts	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:552	2911	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.experts_by_card	all	missing		qwen4	include/basalt/model/adapter.hpp:555	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.off_card_expert_share	all	missing		qwen4	include/basalt/model/adapter.hpp:557	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.kv_by_card	all	missing		qwen4	include/basalt/model/adapter.hpp:561	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.kv_unmapped_by_card	all	missing		qwen4	include/basalt/model/adapter.hpp:564	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.expert_map	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:567	2911	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.weight_map	all	missing		qwen4	include/basalt/model/adapter.hpp:570	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.info_words	all	missing		qwen4	include/basalt/model/adapter.hpp:572	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.kv_back	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:576	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.kv_trim	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:578	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.kv_pool_line	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:580	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.kv_fits_after	all	missing		qwen4	include/basalt/model/adapter.hpp:584	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.kv_room_wanted	all	missing		qwen4	include/basalt/model/adapter.hpp:589	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_room_wanted	all	missing		qwen4	include/basalt/model/adapter.hpp:593	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.prompt_preempt_wanted	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:598	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.kv_room_take	all	missing		qwen4	include/basalt/model/adapter.hpp:601	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.kv_ceiling	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:604	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.kv_above_base	all	missing		qwen4	include/basalt/model/adapter.hpp:606	2907	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.trim_kv	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:609	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+session-interface:ModelSession.take_vram_line	all	missing		qwen4	include/basalt/model/adapter.hpp:612	2911	the Vulkan path does not reach what the CUDA path reaches
+session-interface:ModelSession.encode_image	all	missing		qwen4	include/basalt/model/adapter.hpp:615	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.encode_image_pair	all	missing		qwen4	include/basalt/model/adapter.hpp:618	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.pairs_images	all	missing		qwen4	include/basalt/model/adapter.hpp:621	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.encode_images	all	missing		qwen4	include/basalt/model/adapter.hpp:624	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.batches_images	all	missing		qwen4	include/basalt/model/adapter.hpp:630	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.encode_patches	all	missing		qwen4	include/basalt/model/adapter.hpp:634	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.reads_patches	all	missing		qwen4	include/basalt/model/adapter.hpp:635	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.encode_video	all	missing		qwen4	include/basalt/model/adapter.hpp:640	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.reads_video	all	missing		qwen4	include/basalt/model/adapter.hpp:643	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.images_begin	all	missing		qwen4	include/basalt/model/adapter.hpp:647	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.images_done	all	missing		qwen4	include/basalt/model/adapter.hpp:649	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.prefill_embeddings	all	missing		qwen4	include/basalt/model/adapter.hpp:652	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.prefill_image_group	all	missing		qwen4	include/basalt/model/adapter.hpp:656	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:ModelSession.prefill_image_text_pair	all	missing		qwen4	include/basalt/model/adapter.hpp:659	2917	the Vulkan path refuses the capability; no test notices its loss
+session-interface:LoadedModel.desc	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:667	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:LoadedModel.context	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:669	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:LoadedModel.plan	all	covered-and-tested	model_vulkan_plan_memory_test	qwen4	include/basalt/model/adapter.hpp:674	2907	model_vulkan_plan_memory_test ran green in the test run of this tree
+session-interface:LoadedModel.attach	all	covered-and-tested	model_vulkan_test	qwen4	include/basalt/model/adapter.hpp:677	2907	model_vulkan_test ran green in the test run of this tree
+session-interface:LoadedModel.peer	all	missing		qwen4	include/basalt/model/adapter.hpp:679	2919	the Vulkan path refuses the capability; no test notices its loss
+session-interface:LoadedModel.gpu_report	all	missing		qwen4	include/basalt/model/adapter.hpp:682	2919	the Vulkan path does not reach what the CUDA path reaches
+capability:program-serve	all	implemented-untested		qwen4	src/program/generate/configure.cpp:33	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:program-generate	all	implemented-untested		qwen4	src/program/generate/configure.cpp:33	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:program-bench	all	implemented-untested		qwen4	src/program/bench_main.cpp:101	2912	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:program-quality-suite	all	implemented-untested		qwen4	src/program/quality_suite.cpp:1	2912	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:program-kld	all	implemented-untested		qwen4	data/flags.toml:774	2920	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:program-doctor	all	covered-and-tested	doctor_test	qwen4	src/program/cli/doctor_run.cpp:152	2908	doctor_test ran green in the test run of this tree
+capability:program-gpu-plan	all	implemented-untested		qwen4	src/program/generate/configure.cpp:32	2919	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:fallback-detect-and-choose	all	covered-and-tested	policy_test	qwen4	src/backend/policy.cpp:42	2907	policy_test ran green in the test run of this tree
+capability:fallback-runs-the-model	all	implemented-untested		qwen4	src/program/cli/backend.cpp:85	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:build-without-cuda-toolkit	all	covered-and-tested	no_cuda_parts_test	qwen4	CMakeLists.txt:5	2908	no_cuda_parts_test ran green in the test run of this tree
+capability:freebsd-program	all	covered-and-tested	no_cuda_parts_test	qwen4	cmake/host_only.cmake:3	2908	no_cuda_parts_test ran green in the test run of this tree
+capability:start-on-host-without-nvidia	all	covered-and-tested	gpu_listing_test	qwen4	src/program/cli/gpu.cpp:73	2908	gpu_listing_test ran green in the test run of this tree
+capability:speed-decode-plain	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
+capability:speed-decode-default-drafting	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
+capability:speed-prefill	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:264	2912	the Vulkan path does not reach what the CUDA path reaches
+capability:speed-experts-in-ram	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:41	2912	the Vulkan path does not reach what the CUDA path reaches
+capability:speed-concurrent	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:271	2914	the Vulkan path does not reach what the CUDA path reaches
+capability:prefill-chunk-above-16	all	covered-and-tested	model_vulkan_chunks_test	qwen4	data/flags.toml:289	2912	model_vulkan_chunks_test ran green in the test run of this tree
+capability:long-context-1M	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:122	2910	the Vulkan path refuses the capability; no test notices its loss
+capability:rope-scaling-from-pack	all	covered-and-tested	model_vulkan_test	qwen4	src/model/rope_flags.cpp:28	2907	model_vulkan_test ran green in the test run of this tree
+capability:rope-scaling-longrope-dynamic	all	missing		qwen4	src/model/rope_flags.cpp:1	2910	the Vulkan path refuses the capability; no test notices its loss
+capability:small-context-below-2051	all	missing		qwen4	docs/backends/vulkan.md:25	2910	the Vulkan path does not reach what the CUDA path reaches
+capability:drafter-dflash2	all	implemented-untested		qwen4	docs/models/qwen4-35b-a3b.md:123	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:drafter-mtp	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:41	2913	the Vulkan path refuses the capability; no test notices its loss
+capability:drafter-suffix-lookup	all	implemented-untested		qwen4	data/flags.toml:248	2913	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:experts-in-ram	all	implemented-untested		qwen4	docs/models/qwen4-35b-a3b.md:41	2911	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:experts-adaptive-placement	all	missing		qwen4	data/flags.toml:391	2911	the Vulkan path does not reach what the CUDA path reaches
+capability:experts-on-ssd	all	missing		qwen4	data/flags.toml:412	2911	the Vulkan path does not reach what the CUDA path reaches
+capability:ple-rows-from-ssd-or-ram	all	implemented-untested		qwen4	data/flags.toml:56	2911	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:n-gram-block	all	covered-and-tested	hc_ple_vulkan_ple_block_test	qwen4	docs/models/qwen4-35b-a3b.md:166	2907	hc_ple_vulkan_ple_block_test ran green in the test run of this tree
+capability:vision-images	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:91	2917	the Vulkan path refuses the capability; no test notices its loss
+capability:vision-video	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:110	2917	the Vulkan path refuses the capability; no test notices its loss
+capability:logprobs	all	implemented-untested		qwen4	src/program/serve/logprobs.hpp:1	2910	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:scoring-trace-ppl	all	missing		qwen4	data/flags.toml:347	2920	the Vulkan path does not reach what the CUDA path reaches
+capability:control-vectors	all	missing		qwen4	data/flags.toml:286	2910	the Vulkan path refuses the capability; no test notices its loss
+capability:grammar-constrained	all	implemented-untested		qwen4	data/flags.toml:274	2910	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:repeatable-output-host-routed	all	missing		qwen4	docs/precision/deepseek41.md:12	2906	the Vulkan path does not reach what the CUDA path reaches
+capability:cpu-expert-pool	all	implemented-untested		qwen4	include/basalt/kernels/cpu/pool.hpp:1	2911	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:tool-calls	all	implemented-untested		qwen4	docs/backends/vulkan.md:36	2910	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:prompt-cache	all	implemented-untested		qwen4	docs/backends/vulkan.md:33	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+capability:conversation-cache	all	implemented-untested		qwen4	docs/backends/vulkan.md:33	2907	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:adapters	all	missing		qwen4	src/models/qwen4exp/adapters.cpp:1	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:session-prefix-sharing	all	implemented-untested		qwen4	include/basalt/model/adapter.hpp:285	2921	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:streaming-session	all	implemented-untested		qwen4	src/program/serve/session_swap.cpp:1	2921	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:elastic-kv-cow	all	missing		qwen4	tests/models/qwen4exp/kv_arena_cow_test.cpp:1	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:stq-pair1-w18	all	missing		qwen4	include/basalt/kernels/cpu/exl3_cpu.hpp:114	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:exl3-stq-peer	all	missing		spec only	src/models/hy4flash/stq_peer_prefill.cpp:1	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:dflash2-mean-drafter	all	implemented-untested		qwen4	src/models/qwen4a3b/dflash2_pass.cpp:1	2921	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:mtp-short-windows	all	missing		qwen4	data/flags.toml:283	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:kv-fp16-with-disk	all	missing		qwen4	data/flags.toml:283	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:ple-f8-scaled	all	missing		qwen4	src/models/qwen4exp/kernels/ngram.cpp:233	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:wide-windows	all	missing		qwen4	tests/kernels/q8_wide_window_test.cpp:1	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:lookup-columns	all	missing		qwen4	src/models/qwen4exp/serve/session.hpp:1	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:flags-to-classify	all	covered-and-tested	flag_files_current	qwen4	data/vulkan-flags.toml:1	2921	flag_files_current ran green in the test run of this tree
+upstream-new:models-grown	all	implemented-untested		spec only	docs/models/models.json:3	2921	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:model-hy4-1-flash	all	missing		hy4flash	src/models/registry_table.cpp:28	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:grammar-json-keys	all	implemented-untested		qwen4	tests/program/grammar_guard_keys_test.cpp:1	2921	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:sampler-wide-rows	all	implemented-untested		qwen4	tests/kernels/sampler_rows_wide_parity.cpp:1	2921	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:stq-pair1-v8	all	covered-and-tested	model_vulkan_stq_test	qwen4	src/offload/pack_reader.cpp:527	2921	model_vulkan_stq_test ran green in the test run of this tree
+upstream-new:exl3-mul1-bandpair	all	missing		spec only	src/kernels/cuda/exl3_mul1_band_pair.cuh:1	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:host-vmm-ram-tier	all	missing		qwen4	tests/models/museglimmer/kv_state_test.cpp:1	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:integrated-gpu-experts	all	missing		qwen4	tests/kernels/exl3_gpu_parity.cpp:44	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:vision-multi-image	all	missing		qwen4	include/basalt/model/adapter.hpp:624	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:qwen4exp-i8p-head	all	implemented-untested		qwen4	tests/models/qwen4exp/kernels/i8p_head_parity.cpp:1	2921	the Vulkan path reaches what the CUDA path reaches; no test checks it there
+upstream-new:spill-to-disk-route	all	missing		qwen4	tests/program/disk_spill_restore_test.py:1	2921	the Vulkan path refuses the capability; no test notices its loss
+upstream-new:prefill-degrade-policy	all	missing		qwen4	src/models/mistral5/kv_ensure.hpp:47	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:expert-profiles-persist	all	missing		qwen4	tests/core/expert_profile_save_test.cpp:1	2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:gguf-four-axis-padding	all	missing		inkling2	tools/convert/test_inkling2_gguf.py:1	2921	the Vulkan path refuses the capability; no test notices its loss
+speed:prompt-2048	all	missing	tests/red/speed/prompt-2048	qwen4	docs/backends/vulkan.md:8	2912	the red test tests/red/speed/prompt-2048 stands for this row
+speed:prompt-512	all	missing		qwen4	docs/backends/vulkan.md:8	2912	the Vulkan path does not reach what the CUDA path reaches
+speed:decode-plain	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
+speed:decode-drafted	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
+speed:many-requests	all	missing		qwen4	docs/backends/vulkan.md:31	2912	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:gemma4-nvfp4-kv	all	missing		gemma4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:shared-kv-verify	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:qwen4exp-gdn-fold	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:prefill-moe-iq-int8	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:stq-spill-staging	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:peer-pass-between-images	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:shared-ram-expert-tier	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:sampler-split-64	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:hy4flash-chunk-cap	all	missing		hy4flash		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:prompt-read-beside	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:grouped-prefill	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:vmm-segmented-lending	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:kv-disk-nvme-prefetch	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:stq-prompt-expert-paths	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:prompt-fold-window	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:auto-token-table	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:gdp-tc-prompt-scan	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:file-only-expert-ring	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:host-kv-prompt-loan	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:file-expert-refill	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:media-prefill-yield	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:disk-park-states	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:session-date-pins	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:draft-vocab-check	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:log-echo	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches
+upstream-new:long-prompt-selection	all	missing		qwen4		2921	the CUDA selection of a prompt's cells goes past 128K cells and takes any key stride; not tried on Vulkan
+upstream-new:prompt-last-layer-tail	all	missing		qwen4		2921	the CUDA prompt pass leaves out the end of the last layer where nothing reads it; the Vulkan pass computes it
+upstream-new:ple-rows-once-a-chunk	all	missing		qwen4		2921	the CUDA prompt pass reads a PLE row once for a whole chunk
+upstream-new:disk-restore-beside-windows	all	missing		qwen4		2921	a conversation is read from disk beside the windows of the running slots; there is no test of it over a Vulkan session

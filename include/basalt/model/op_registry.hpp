@@ -27,6 +27,7 @@ struct OpModelRequest {
     bool reproducible = false;      ///< --reproducible: no round is run with or without drafts by the clock
     int64_t prompt_checkpoint_rows = 0;  ///< --prompt-cache-every N: a long message is also checkpointed every N tokens (0: off)
     int64_t prompt_chunk_rows = 0;  ///< --prefill N, or kPromptChunkAuto: the most rows of a prompt chunk, which the start lowers to what the device has room for and says so (0: the model's default)
+    double rope_scaling_factor = 0.0;  ///< --rope-scale F: the factor the rope scaling asks for (0: the pack's own)
     std::vector<std::string> given_flags;   ///< every flag the command line gave, as the engine's table spells it ("--max-context"): what the user set stands, what they did not the start may size
     std::vector<std::string> notes; ///< out: lines for the start (what was limited, what runs on the host and why that matters)
 };

@@ -36,6 +36,11 @@ inline constexpr int64_t kProgramDefaultCells = 8192;
 /// give each user less and no user more. CUDA runs up to 64 (kernels::kMaxBatchSlots), in one pass over the weights.
 inline constexpr int kProgramRequests = 8;
 
+/// Whether a start may run `sessions` requests at once on this backend: the most is kProgramRequests. False with the
+/// reason in `err` (the program's own words) when it asked for more. The start of the model asks this before it opens
+/// anything, so a user with a real pack is refused where the setting is, not where the pack is read.
+bool check_requests(int sessions, std::string& err);
+
 /// The KV formats the program runs Qwen4 with on a backend, the engine's names: fp16 (the default) and int8 (codes with an f16 scale per 64 values, half the cache).
 /// The engine's nvfp4, k8v4 and k8v5 are not here: false with the reason naming what is.
 inline bool parse_kv(const std::string& kv, bool& int8, std::string& err) {
@@ -54,6 +59,10 @@ VulkanOptions start_options(int64_t max_context, int expert_cache, int n_expert,
 int asked_chunk(int64_t rows, backend::DeviceKind kind);
 /// What the start says where --prefill names a number a chunk cannot have on this backend; empty: nothing to say.
 std::string asked_chunk_note(int64_t rows);
+
+/// The options a start request asks for, before the sizing: start_options over the request's own numbers, the requests that run at once, the rows of a prompt chunk and the factor of
+/// --rope-scale (0: the pack's own stands).
+VulkanOptions asked_options(const model::OpModelRequest& request, int n_expert, bool kv_int8, int window_rows, backend::DeviceKind kind);
 
 /// What the user set of a start's placement: kept as given, or refused with what would fit. The rest the start may lower.
 struct UserSet { bool max_context = false, expert_cache = false; };

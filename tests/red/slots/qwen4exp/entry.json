@@ -1,0 +1,16 @@
+{
+  "rows": [
+    "slots:qwen4exp"
+  ],
+  "code": "op-absent",
+  "needs": "none",
+  "binary": "red_slots_test",
+  "subjects": [
+    "real",
+    "right",
+    "wrong",
+    "lazy",
+    "control"
+  ],
+  "what": "the start must run as many requests at once as the model keeps slots, and every one of them must be in work at the same time"
+}

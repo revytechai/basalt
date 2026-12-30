@@ -47,6 +47,7 @@ When the driver reports a lost device, the running request fails, the engine end
 
 ## For developers
 
+- **Coverage:** `data/vulkan-coverage.tsv` is the matrix of what this backend reaches of the CUDA surface; [the guide](../architecture/vulkan-coverage.md) says how to add a row and a red test.
 - **Where:** `src/backend/vulkan`, its shaders in `shaders/`, the model in `src/models/qwen4a3b`.
 - **Tests** run on lavapipe (`ctest -L vulkan-lavapipe`; `-DBASALT_LAVAPIPE_ICD=FILE` names the driver) and on a GPU (`-L vulkan-gpu`).
 - **Shaders** use no 64-bit floats, work at any subgroup size and need no cooperative matrices. The kernels that use them are optional and off; `model_run` switches them on.

@@ -436,7 +436,8 @@ RopeKeys read_rope_keys(const std::string& path, const offload::PackProfile& pro
 
 // The rotation, resolved as the engine resolves it (src/model/rope_flags.cpp resolve_rope_scaling, with no command-line flags): the model file's own keys
 // <arch>.rope.freq_base, .rope.scaling.type (none, linear or yarn), .rope.scaling.factor and .rope.scaling.original_context_length. A pack that names yarn is
-// rotated with YaRN (the ramp between the trained and the interpolated angles, and 1 + 0.1 ln(factor) on every cos and sin), not with the trained angles.
+// rotated with YaRN (the ramp between the trained and the interpolated angles, and 1 + 0.1 ln(factor) on every cos and sin), not with the trained angles. The factor
+// the request carries (--rope-scale F) stands over the pack's own factor, as the flag stands over the model file's keys in the engine.
 bool resolve_rope(const std::string& path, const offload::PackProfile& profile, const VulkanOptions& options, kernels::RopeScaling& scaling, std::string& err) {
     scaling = kernels::RopeScaling{};
     scaling.freq_base = 1e7;
@@ -446,7 +447,8 @@ bool resolve_rope(const std::string& path, const offload::PackProfile& profile, 
     if (k.type == "linear") scaling.type = kernels::RopeScalingType::Linear;
     else if (k.type == "yarn") scaling.type = kernels::RopeScalingType::YaRN;
     else if (!k.type.empty() && k.type != "none") { err = "the model file carries rope.scaling.type '" + k.type + "': this adapter reads none, linear or yarn"; return false; }
-    if (k.factor > 1.0) scaling.factor = k.factor;
+    if (options.rope_scaling_factor > 0.0) scaling.factor = options.rope_scaling_factor;   // the factor the request carries (--rope-scale F)
+    else if (k.factor > 1.0) scaling.factor = k.factor;
     if (k.orig_ctx >= 1) scaling.orig_ctx = k.orig_ctx;
     scaling.ext_factor = scaling.type == kernels::RopeScalingType::YaRN ? 1.0 : 0.0;
     if (scaling.type == kernels::RopeScalingType::None) {   // none is the trained rotation exactly: the knobs are inert
