@@ -46,6 +46,11 @@ no other: a run that failed for another reason (the device lost, no memory, a br
 and its text, and the runner refuses the entry. A run that ended by a signal is not a run that failed its check: the
 runner refuses it too.
 
+A RUN THAT CONTRADICTS ITSELF.  A run that says RED and exits 0 says the check failed and that it did not; a run that
+exits with a failure and says nothing about RED failed for another reason and not for its check. Neither is a run the
+runner can read, and the runner refuses the entry: the code of a run is what the run says and what it does, and a run
+that says one thing and does another says nothing.
+
 THE ENVIRONMENT OF A RUN.  The runner makes a folder of this run alone and hands it over by name (BASALT_RED_RUN_DIR):
 the files of an entry's runs lie in it, so a run never reads the files of an earlier run or of another run at the
 same time. An entry that asks for a card does not get the set's software driver: the runner clears the settings that
@@ -141,6 +146,33 @@ def died_by_signal(done: subprocess.CompletedProcess) -> bool:
     return done.returncode < 0
 
 
+def contradicts_itself(done: subprocess.CompletedProcess) -> str:
+    """The words of a run that contradicts itself: it says RED and exits 0, or it fails and says nothing about RED.
+
+    A run that says RED and exits 0 says the check failed and that it did not. A run that exits with a failure and
+    says nothing about RED failed for another reason (the device was lost, no memory, a broken pack) and not for its
+    check. Neither is a run the runner can read: the code of a run is what the run says and what it does, and a run
+    that says one thing and does another says nothing.
+    """
+    output = done.stdout + done.stderr
+    code = the_code(output)
+    if done.returncode == 0 and code:
+        return f"it says 'RED {code}' and exits 0"
+    if done.returncode == SKIP_STATUS and code:
+        return f"it says 'RED {code}' and exits with the status of a skip"
+    if done.returncode != 0 and done.returncode != SKIP_STATUS and not code:
+        return "it fails and says nothing about RED"
+    return ""
+
+
+def with_contradiction(message: str, done: subprocess.CompletedProcess) -> str:
+    """The message of a problem, with the words of a run that contradicts itself."""
+    contradiction = contradicts_itself(done)
+    if not contradiction:
+        return message
+    return f"{message}: it contradicts itself: {contradiction}"
+
+
 def the_run_dir(build_dir: Path) -> Path:
     """The folder of this run alone: the files of the runs of an entry lie in it, and no other run's files are ever
     read."""
@@ -177,7 +209,8 @@ def check_lazy(entry: Entry, binary: Path, env: dict[str, str]) -> list[str]:
         return [f"{entry.path}: the lazy fake ended by a signal ({-lazy.returncode}): a run that died is not a run "
                 "that failed the check"]
     if lazy.returncode == 0:
-        return [f"{entry.path}: the lazy fake passes: the check cannot tell a lazy subject from a right one"]
+        return [with_contradiction(f"{entry.path}: the lazy fake passes: the check cannot tell a lazy subject from a "
+                                   "right one", lazy)]
     return failed_check(entry, "lazy", lazy)
 
 
@@ -187,7 +220,7 @@ def failed_check(entry: Entry, subject: str, done: subprocess.CompletedProcess) 
     output = done.stdout + done.stderr
     if done.returncode != SKIP_STATUS and the_code(output) in CODES:
         return []
-    return [f"{entry.path}: the {subject} fake does not fail the check: {the_failure(output)}"]
+    return [with_contradiction(f"{entry.path}: the {subject} fake does not fail the check: {the_failure(output)}", done)]
 
 
 def check_control(entry: Entry, binary: Path, env: dict[str, str], real_skipped: bool) -> list[str]:
@@ -203,7 +236,7 @@ def check_control(entry: Entry, binary: Path, env: dict[str, str], real_skipped:
         control = run(binary, "control", env)
     except (OSError, subprocess.SubprocessError) as error:
         return [f"{entry.path}: the program cannot run against the control: {error}"]
-    if control.returncode == SKIP_STATUS:
+    if control.returncode == SKIP_STATUS and not contradicts_itself(control):
         if real_skipped:
             return []
         return [f"{entry.path}: the control skips where the program as it is does not: the real path is never shown to "
@@ -212,8 +245,11 @@ def check_control(entry: Entry, binary: Path, env: dict[str, str], real_skipped:
         return [f"{entry.path}: the control ended by a signal ({-control.returncode}): a run that died is not a run "
                 "that reached the end of the check"]
     if control.returncode != 0:
-        return [f"{entry.path}: the control fails: the real path does not reach the end of the check: "
-                f"{the_failure(control.stdout + control.stderr)}"]
+        return [with_contradiction(f"{entry.path}: the control fails: the real path does not reach the end of the "
+                                   f"check: {the_failure(control.stdout + control.stderr)}", control)]
+    contradiction = contradicts_itself(control)
+    if contradiction:
+        return [f"{entry.path}: the control contradicts itself: {contradiction}"]
     return []
 
 
@@ -238,7 +274,7 @@ def check_entry(entry: Entry, binary: Path, env: dict[str, str]) -> tuple[list[s
 
 def check_real(entry: Entry, real: subprocess.CompletedProcess) -> tuple[list[str], bool, bool]:
     """The run against the program as it is: its problems, whether it ran, and whether it is red."""
-    if real.returncode == SKIP_STATUS:
+    if real.returncode == SKIP_STATUS and not contradicts_itself(real):
         if entry.needs == "none":
             return ([f"{entry.path}: it skips where it needs nothing: a skip is a problem unless the entry names the "
                      "thing that is missing"], False, False)
@@ -246,6 +282,10 @@ def check_real(entry: Entry, real: subprocess.CompletedProcess) -> tuple[list[st
     if died_by_signal(real):
         return ([f"{entry.path}: it ended by a signal ({-real.returncode}): a run that died is not a run that failed "
                  "its check"], True, False)
+    contradiction = contradicts_itself(real)
+    if contradiction:
+        # the run says one thing and does another: the runner cannot say what it means, so it says that
+        return ([f"{entry.path}: it contradicts itself: {contradiction}"], True, False)
     if real.returncode == 0:
         return ([f"{entry.path}: it passes against the program as it is: "
                  "move it to the normal suite and update the matrix"], True, False)
@@ -254,6 +294,21 @@ def check_real(entry: Entry, real: subprocess.CompletedProcess) -> tuple[list[st
         return ([f"{entry.path}: it is red, but not with the code {entry.code}: "
                  f"{the_failure(real.stdout + real.stderr)}"], True, False)
     return [], True, True
+
+
+def fake_problems(entry: Entry, subject: str, passes: bool, done: subprocess.CompletedProcess) -> list[str]:
+    """The problems of one run of a fake that is to pass (the right one) or to fail (the wrong one)."""
+    if died_by_signal(done):
+        return [f"{entry.path}: the {subject} fake ended by a signal ({-done.returncode}): a run that died is "
+                "not a run that failed its check"]
+    if passes and done.returncode != 0:
+        return [with_contradiction(f"{entry.path}: the right fake fails: the check cannot pass", done)]
+    if passes:
+        contradiction = contradicts_itself(done)
+        return [f"{entry.path}: the right fake contradicts itself: {contradiction}"] if contradiction else []
+    if done.returncode == 0:
+        return [with_contradiction(f"{entry.path}: the wrong fake passes: the check cannot fail", done)]
+    return failed_check(entry, subject, done)
 
 
 def check_fakes(entry: Entry, binary: Path, env: dict[str, str]) -> list[str]:
@@ -265,15 +320,7 @@ def check_fakes(entry: Entry, binary: Path, env: dict[str, str]) -> list[str]:
         except (OSError, subprocess.SubprocessError) as error:
             out.append(f"{entry.path}: the program cannot run against the {subject} fake: {error}")
             continue
-        if died_by_signal(done):
-            out.append(f"{entry.path}: the {subject} fake ended by a signal ({-done.returncode}): a run that died is "
-                       "not a run that failed its check")
-            continue
-        if passes and done.returncode != 0:
-            out.append(f"{entry.path}: the right fake fails: the check cannot pass")
-        if not passes:
-            out += ([f"{entry.path}: the wrong fake passes: the check cannot fail"] if done.returncode == 0
-                    else failed_check(entry, subject, done))
+        out += fake_problems(entry, subject, passes, done)
     return out
 
 

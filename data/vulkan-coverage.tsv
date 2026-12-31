@@ -558,9 +558,9 @@ kv:Qwen4-35B-A3B/int8	all	covered-and-tested	model_vulkan_test	qwen4	src/models/
 kv:Qwen3.8-Flash-Next/int8	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
 kv:Qwen4-35B-A3B/nvfp4	all	missing	tests/red/kv/qwen4exp-nvfp4	qwen4	src/models/qwen4exp/flags.cpp:135	2910	the red test tests/red/kv/qwen4exp-nvfp4 stands for this row
 kv:Qwen3.8-Flash-Next/nvfp4	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
-kv:Qwen4-35B-A3B/k8v4	all	missing		qwen4	src/models/qwen4exp/flags.cpp:135	2910	the Vulkan path refuses the capability; no test notices its loss
+kv:Qwen4-35B-A3B/k8v4	all	missing	tests/red/kv/qwen4exp-k8v4	qwen4	src/models/qwen4exp/flags.cpp:135	2910	the red test tests/red/kv/qwen4exp-k8v4 stands for this row
 kv:Qwen3.8-Flash-Next/k8v4	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
-kv:Qwen4-35B-A3B/k8v5	all	missing		qwen4	src/models/qwen4exp/flags.cpp:135	2910	the Vulkan path refuses the capability; no test notices its loss
+kv:Qwen4-35B-A3B/k8v5	all	missing	tests/red/kv/qwen4exp-k8v5	qwen4	src/models/qwen4exp/flags.cpp:135	2910	the red test tests/red/kv/qwen4exp-k8v5 stands for this row
 kv:Qwen3.8-Flash-Next/k8v5	all	missing		Qwen3.8-Flash-Next	src/models/qwen4exp/flags.cpp:135	2918	the Vulkan path does not reach what the CUDA path reaches
 gpu-mode:deepseek41/peer	all	missing		deepseek41	src/models/deepseek41/adapter.cpp:83	2919	the Vulkan path does not reach what the CUDA path reaches
 gpu-mode:deepseek41/split	all	missing		deepseek41	src/models/deepseek41/adapter.cpp:83	2919	the Vulkan path does not reach what the CUDA path reaches
@@ -756,9 +756,9 @@ capability:fallback-runs-the-model	all	implemented-untested		qwen4	src/program/c
 capability:build-without-cuda-toolkit	all	covered-and-tested	no_cuda_parts_test	qwen4	CMakeLists.txt:5	2908	no_cuda_parts_test ran green in the test run of this tree
 capability:freebsd-program	all	covered-and-tested	no_cuda_parts_test	qwen4	cmake/host_only.cmake:3	2908	no_cuda_parts_test ran green in the test run of this tree
 capability:start-on-host-without-nvidia	all	covered-and-tested	gpu_listing_test	qwen4	src/program/cli/gpu.cpp:73	2908	gpu_listing_test ran green in the test run of this tree
-capability:speed-decode-plain	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
+capability:speed-decode-plain	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the CUDA program refuses this pack without verify windows outside the server: the red test has to measure both engines through the server
 capability:speed-decode-default-drafting	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
-capability:speed-prefill	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:264	2912	the Vulkan path does not reach what the CUDA path reaches
+capability:speed-prefill	all	missing	tests/red/speed/prompt-512	qwen4	docs/models/qwen4-35b-a3b.md:264	2912	the red test tests/red/speed/prompt-512 stands for this row
 capability:speed-experts-in-ram	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:41	2912	the Vulkan path does not reach what the CUDA path reaches
 capability:speed-concurrent	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:271	2914	the Vulkan path does not reach what the CUDA path reaches
 capability:prefill-chunk-above-16	all	covered-and-tested	model_vulkan_chunks_test	qwen4	data/flags.toml:289	2912	model_vulkan_chunks_test ran green in the test run of this tree
@@ -813,9 +813,9 @@ upstream-new:prefill-degrade-policy	all	missing		qwen4	src/models/mistral5/kv_en
 upstream-new:expert-profiles-persist	all	missing		qwen4	tests/core/expert_profile_save_test.cpp:1	2921	the Vulkan path does not reach what the CUDA path reaches
 upstream-new:gguf-four-axis-padding	all	missing		inkling2	tools/convert/test_inkling2_gguf.py:1	2921	the Vulkan path refuses the capability; no test notices its loss
 speed:prompt-2048	all	missing	tests/red/speed/prompt-2048	qwen4	docs/backends/vulkan.md:8	2912	the red test tests/red/speed/prompt-2048 stands for this row
-speed:prompt-512	all	missing		qwen4	docs/backends/vulkan.md:8	2912	the Vulkan path does not reach what the CUDA path reaches
-speed:decode-plain	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
-speed:decode-drafted	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the Vulkan path does not reach what the CUDA path reaches
+speed:prompt-512	all	missing	tests/red/speed/prompt-512	qwen4	docs/backends/vulkan.md:8	2912	the red test tests/red/speed/prompt-512 stands for this row
+speed:decode-plain	all	missing		qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the CUDA program refuses this pack without verify windows outside the server: the red test has to measure both engines through the server
+speed:decode-drafted	all	missing	tests/red/speed/decode-drafted	qwen4	docs/models/qwen4-35b-a3b.md:256	2912	the red test tests/red/speed/decode-drafted stands for this row
 speed:many-requests	all	missing		qwen4	docs/backends/vulkan.md:31	2912	the Vulkan path does not reach what the CUDA path reaches
 upstream-new:gemma4-nvfp4-kv	all	missing		gemma4		2921	the Vulkan path does not reach what the CUDA path reaches
 upstream-new:shared-kv-verify	all	missing		qwen4		2921	the Vulkan path does not reach what the CUDA path reaches

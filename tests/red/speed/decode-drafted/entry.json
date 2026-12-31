@@ -1,0 +1,16 @@
+{
+  "rows": [
+    "speed:decode-drafted"
+  ],
+  "code": "too-slow",
+  "needs": "gpu and a pack",
+  "binary": "red_speed_drafted_test",
+  "subjects": [
+    "real",
+    "right",
+    "wrong",
+    "lazy",
+    "control"
+  ],
+  "what": "the decode with the drafter at work must be at least as fast as the CUDA run of the same day, and the run must have drafted"
+}

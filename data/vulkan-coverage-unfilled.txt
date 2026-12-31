@@ -260,9 +260,7 @@ kv:Qwen3.6-35B-A3B/k8v5	all
 kv:Qwen3.8-Flash-Next/fp16	all
 kv:Qwen3.8-Flash-Next/int8	all
 kv:Qwen3.8-Flash-Next/nvfp4	all
-kv:Qwen4-35B-A3B/k8v4	all
 kv:Qwen3.8-Flash-Next/k8v4	all
-kv:Qwen4-35B-A3B/k8v5	all
 kv:Qwen3.8-Flash-Next/k8v5	all
 gpu-mode:deepseek41/peer	all
 gpu-mode:deepseek41/split	all
@@ -387,7 +385,6 @@ session-interface:LoadedModel.peer	all
 session-interface:LoadedModel.gpu_report	all
 capability:speed-decode-plain	all
 capability:speed-decode-default-drafting	all
-capability:speed-prefill	all
 capability:speed-experts-in-ram	all
 capability:speed-concurrent	all
 capability:long-context-1M	all
@@ -419,9 +416,7 @@ upstream-new:spill-to-disk-route	all
 upstream-new:prefill-degrade-policy	all
 upstream-new:expert-profiles-persist	all
 upstream-new:gguf-four-axis-padding	all
-speed:prompt-512	all
 speed:decode-plain	all
-speed:decode-drafted	all
 speed:many-requests	all
 upstream-new:gemma4-nvfp4-kv	all
 upstream-new:shared-kv-verify	all
