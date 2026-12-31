@@ -1,0 +1,16 @@
+{
+  "rows": [
+    "kv:Qwen4-35B-A3B/k8v4"
+  ],
+  "code": "form-refused",
+  "needs": "none",
+  "binary": "red_kv_k8v4_test",
+  "subjects": [
+    "real",
+    "right",
+    "wrong",
+    "lazy",
+    "control"
+  ],
+  "what": "the k8v4 cache form must run in the bytes the form needs, with logits that are the fp16 ones up to a bound"
+}

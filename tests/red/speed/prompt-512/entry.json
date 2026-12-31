@@ -1,0 +1,17 @@
+{
+  "rows": [
+    "speed:prompt-512",
+    "capability:speed-prefill"
+  ],
+  "code": "too-slow",
+  "needs": "gpu and a pack",
+  "binary": "red_speed_prompt512_test",
+  "subjects": [
+    "real",
+    "right",
+    "wrong",
+    "lazy",
+    "control"
+  ],
+  "what": "the read of a 512-token prompt must be at least as fast as the CUDA run of the same day, read from the engine's own line"
+}

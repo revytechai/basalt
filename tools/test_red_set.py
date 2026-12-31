@@ -5,6 +5,7 @@
 """
 import importlib.util
 import os
+import shlex
 import stat
 from pathlib import Path
 
@@ -16,36 +17,27 @@ runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
 
-def program(tmp_path, exits=None, code="flag-refused", lazy_says=True, name="fake_red_test", real_line=None, signal=None,
-            wrong_line="echo 'RED wrong-value: the wrong fake'; "):
+def program(tmp_path, exits=None, code="flag-refused", name="fake_red_test", signal=None, says=None):
     """A program that answers the five subjects as the case says.
 
     `exits` names the subjects whose exit status is not the default one: the program as it is fails, the right fake
     passes, the wrong and the lazy ones fail and the control passes.
 
-    `real_line` is the line the program as it is prints instead of the code's, and `signal` the signal it dies of.
+    `says` names the subjects that say another line than their own before they exit (empty: they say nothing), and
+    `signal` is the signal the program as it is dies of.
     """
     answers = {"real": 1, "right": 0, "wrong": 1, "lazy": 1, "control": 0}
     answers.update(exits or {})
-    lazy_line = f"echo 'RED {code}: the lazy fake does nothing about it'; " if lazy_says else ""
+    lines = {"real": f"RED {code}: the check failed", "right": "", "wrong": "RED wrong-value: the wrong fake",
+             "lazy": f"RED {code}: the lazy fake does nothing about it", "control": ""}
+    lines.update(says or {})
+    ends = {subject: f"exit {status}" for subject, status in answers.items()}
     if signal is not None:
-        real = f"kill -{signal} $$"
-    elif real_line is not None:
-        real = f"{real_line}; exit {answers['real']}"
-    else:
-        real = f"echo 'RED {code}: the check failed'; exit {answers['real']}"
+        ends["real"] = f"kill -{signal} $$"
+    cases = "".join(f"  --subject={subject}) {f'echo {shlex.quote(line)}; ' if line else ''}{ends[subject]};;\n"
+                    for subject, line in lines.items())
     path = tmp_path / name
-    path.write_text(
-        "#!/bin/sh\n"
-        'case "$1" in\n'
-        f"  --subject=real) {real};;\n"
-        f"  --subject=right) exit {answers['right']};;\n"
-        f"  --subject=wrong) {wrong_line}exit {answers['wrong']};;\n"
-        f"  --subject=lazy) {lazy_line}exit {answers['lazy']};;\n"
-        f"  --subject=control) exit {answers['control']};;\n"
-        "esac\n"
-        "exit 1\n",
-        encoding="utf-8")
+    path.write_text(f'#!/bin/sh\ncase "$1" in\n{cases}esac\nexit 1\n', encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return path
 
@@ -73,10 +65,45 @@ def check(made, binary):
 
 
 def test_an_entry_that_passes_against_the_program_as_it_is_is_named(tmp_path):
-    binary = program(tmp_path, exits={"real": 0})
+    binary = program(tmp_path, exits={"real": 0}, says={"real": "ok: the check passed"})
     found, ran, _red = check(entry(), binary)
     assert ran, found
     assert any("move it to the normal suite" in line for line in found), found
+
+
+def test_a_run_against_the_program_as_it_is_that_says_red_and_exits_zero_is_named(tmp_path):
+    binary = program(tmp_path, exits={"real": 0})
+    found, ran, _red = check(entry(), binary)
+    assert ran, found
+    assert any("it contradicts itself" in line for line in found), found
+    assert not _red, found
+
+
+def test_a_run_that_fails_without_saying_red_is_named(tmp_path):
+    binary = program(tmp_path, says={"real": "the device was lost"})
+    found, ran, _red = check(entry(), binary)
+    assert ran, found
+    assert any("it contradicts itself" in line for line in found), found
+    assert not _red, found
+
+
+def test_a_right_fake_that_says_red_and_exits_zero_is_named(tmp_path):
+    binary = program(tmp_path, says={"right": "RED wrong-value: the right fake"})
+    found, _ran, _red = check(entry(), binary)
+    assert any("the right fake contradicts itself" in line for line in found), found
+
+
+def test_a_wrong_fake_that_fails_without_saying_red_is_named(tmp_path):
+    binary = program(tmp_path, says={"wrong": "the device was lost"})
+    found, _ran, _red = check(entry(), binary)
+    assert any("the wrong fake does not fail the check" in line for line in found), found
+    assert any("contradicts itself" in line for line in found), found
+
+
+def test_a_control_that_says_red_and_exits_zero_is_named(tmp_path):
+    binary = program(tmp_path, says={"control": "RED wrong-value: the control"})
+    found, _ran, _red = check(entry(), binary)
+    assert any("the control contradicts itself" in line for line in found), found
 
 
 def test_an_entry_that_is_red_with_another_code_is_named(tmp_path):
@@ -87,7 +114,7 @@ def test_an_entry_that_is_red_with_another_code_is_named(tmp_path):
 
 
 def test_a_code_that_is_only_mentioned_in_the_text_is_not_taken(tmp_path):
-    binary = program(tmp_path, real_line="echo 'RED unexpected: the device was lost (flag-refused is not this one)'")
+    binary = program(tmp_path, says={"real": "RED unexpected: the device was lost (flag-refused is not this one)"})
     found, ran, _red = check(entry(), binary)
     assert ran, found
     assert any("not with the code flag-refused" in line for line in found), found
@@ -156,7 +183,7 @@ def test_an_entry_whose_lazy_fake_passes_is_named(tmp_path):
 
 
 def test_an_entry_whose_lazy_fake_does_not_fail_the_check_is_named(tmp_path):
-    binary = program(tmp_path, lazy_says=False)
+    binary = program(tmp_path, says={"lazy": ""})
     found, _ran, _red = check(entry(), binary)
     assert any("does not fail the check" in line for line in found), found
 
@@ -244,9 +271,9 @@ def test_the_run_of_a_program_is_given_the_folder_and_nothing_else(tmp_path, mon
     assert os.environ.get("BASALT_RED_RUN_DIR") is None
 
 
-@pytest.mark.parametrize("wrong_line, status", [("", 1), ("echo 'RED unexpected: the device was lost'; ", 1), ("echo 'RED wrong-value: x'; ", 77)])
+@pytest.mark.parametrize("wrong_line, status", [("", 1), ("RED unexpected: the device was lost", 1), ("RED wrong-value: x", 77)])
 def test_a_wrong_fake_that_does_not_fail_the_check_itself_is_a_problem(tmp_path, wrong_line, status):
-    binary = program(tmp_path, wrong_line=wrong_line, exits={"wrong": status})
+    binary = program(tmp_path, says={"wrong": wrong_line}, exits={"wrong": status})
     problems, _, _ = runner.check_entry(entry(), binary, dict(os.environ))
     assert len(problems) == 1
     assert "the wrong fake does not fail the check" in problems[0]
