@@ -29,16 +29,20 @@
 
 #include "basalt/platform/system.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace redsupport {
@@ -368,10 +372,38 @@ inline std::string speed_captured_drafted(int offered) {
            " drafts accepted; draft 1.00 ms, verify 2.00 ms per window\n";
 }
 
-/// The output of a run: its own words, on stdout and on stderr.
+/// The words of a run that did not end with 0: they carry no figure, whatever the run printed before it failed.
+inline std::string speed_failed_words(const std::string& status) {
+    return "the run ended with the status " + status + ": its figures do not count\n";
+}
+
+/// The output of a run that ended with 0: its own words, on stdout and on stderr. The shell runs the program with its
+/// arguments as they are and writes how it ended into a file in a folder of this run, which nothing the program prints can
+/// touch.
 inline std::string speed_capture(const std::vector<std::string>& argv) {
-    const std::optional<std::string> out = basalt::platform::capture_output(argv, true);
-    return out ? *out : std::string();
+    std::error_code gone;
+    std::string folder = (std::filesystem::temp_directory_path(gone) / "red-run-XXXXXX").string();   // of this run alone
+    if (gone || mkdtemp(folder.data()) == nullptr) return speed_failed_words("of no folder for it (TMPDIR)");
+    const std::filesystem::path ended = std::filesystem::path(folder) / "status";
+    std::vector<std::string> command = {"/bin/sh", "-c", "\"$@\"; echo $? > \"$0\"", ended.string()};
+    command.insert(command.end(), argv.begin(), argv.end());
+    const std::optional<std::string> out = basalt::platform::capture_output(command, true);
+    std::string status;
+    std::ifstream(ended) >> status;
+    std::filesystem::remove_all(folder, gone);
+    return out && status == "0" ? *out : speed_failed_words(status.empty() ? "of no end" : status);
+}
+
+/// The capture's own cases: a run that prints its line and fails says nothing, and one that ends with 0 says its words.
+inline bool speed_capture_cases(std::string& why) {
+    const std::string line = "basalt generate: batched prefill 511 tokens in 900 ms";
+    const auto run = [&](const char* status) {
+        return speed_capture({"/bin/sh", "-c", "printf '%s\\n' \"$1\"; exit " + std::string(status), "sh", line});
+    };
+    if (run("0").find(line) == std::string::npos) why = "a run that ended with 0 gives: " + run("0");
+    for (const char* status : {"1", "2", "77", "139"})
+        if (run(status) != speed_failed_words(status)) why = "a run that ended with " + std::string(status) + " gives: " + run(status);
+    return why.empty();
 }
 
 /// The prompt's file: the one the environment names, or one the program writes with the row's ids.
@@ -616,7 +648,7 @@ inline bool speed_reader_cases(std::string& why) {
 /// The whole check of one row: the five subjects the runner runs.
 inline int speed_main(const Speed& row, int argc, char** argv) {
     std::string why;
-    if (!speed_reader_cases(why)) {
+    if (!speed_reader_cases(why) || !speed_capture_cases(why)) {
         std::printf("RED wrong-value: the program's own reader is wrong: %s\n", why.c_str());
         return 1;
     }

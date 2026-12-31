@@ -23,6 +23,8 @@ def program(tmp_path, exits=None, code="flag-refused", name="fake_red_test", sig
     `exits` names the subjects whose exit status is not the default one: the program as it is fails, the right fake
     passes, the wrong and the lazy ones fail and the control passes.
 
+    A subject that ends with the status of a skip says what it needs, as a program of the set does.
+
     `says` names the subjects that say another line than their own before they exit (empty: they say nothing), and
     `signal` is the signal the program as it is dies of.
     """
@@ -30,6 +32,7 @@ def program(tmp_path, exits=None, code="flag-refused", name="fake_red_test", sig
     answers.update(exits or {})
     lines = {"real": f"RED {code}: the check failed", "right": "", "wrong": "RED wrong-value: the wrong fake",
              "lazy": f"RED {code}: the lazy fake does nothing about it", "control": ""}
+    lines.update({subject: "SKIP needs a GPU" for subject, status in answers.items() if status == runner.SKIP_STATUS})
     lines.update(says or {})
     ends = {subject: f"exit {status}" for subject, status in answers.items()}
     if signal is not None:
@@ -167,6 +170,14 @@ def test_an_entry_that_needs_hardware_is_not_counted_as_red(tmp_path):
     found, ran, _red = check(entry(needs="gpu"), binary)
     assert not ran, found
     assert found == [], found
+
+
+@pytest.mark.parametrize("subject", ["real", "right", "wrong", "lazy", "control"])
+def test_a_run_that_says_red_and_ends_as_a_skip_contradicts_itself(tmp_path, subject):
+    """An engine that breaks and skips must not vanish from the set."""
+    binary = program(tmp_path, says={subject: "RED wrong-value: x"}, exits={subject: 77})
+    found, _ran, _red = check(entry(needs="gpu"), binary)
+    assert any("exits with the status of a skip" in line for line in found), found
 
 
 def test_an_entry_that_skips_where_it_needs_nothing_is_named(tmp_path):

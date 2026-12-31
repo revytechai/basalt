@@ -158,6 +158,8 @@ def contradicts_itself(done: subprocess.CompletedProcess) -> str:
     code = the_code(output)
     if done.returncode == 0 and code:
         return f"it says 'RED {code}' and exits 0"
+    if done.returncode == SKIP_STATUS and code:
+        return f"it says 'RED {code}' and exits with the status of a skip"
     if done.returncode != 0 and done.returncode != SKIP_STATUS and not code:
         return "it fails and says nothing about RED"
     return ""
@@ -234,7 +236,7 @@ def check_control(entry: Entry, binary: Path, env: dict[str, str], real_skipped:
         control = run(binary, "control", env)
     except (OSError, subprocess.SubprocessError) as error:
         return [f"{entry.path}: the program cannot run against the control: {error}"]
-    if control.returncode == SKIP_STATUS:
+    if control.returncode == SKIP_STATUS and not contradicts_itself(control):
         if real_skipped:
             return []
         return [f"{entry.path}: the control skips where the program as it is does not: the real path is never shown to "
@@ -272,7 +274,7 @@ def check_entry(entry: Entry, binary: Path, env: dict[str, str]) -> tuple[list[s
 
 def check_real(entry: Entry, real: subprocess.CompletedProcess) -> tuple[list[str], bool, bool]:
     """The run against the program as it is: its problems, whether it ran, and whether it is red."""
-    if real.returncode == SKIP_STATUS:
+    if real.returncode == SKIP_STATUS and not contradicts_itself(real):
         if entry.needs == "none":
             return ([f"{entry.path}: it skips where it needs nothing: a skip is a problem unless the entry names the "
                      "thing that is missing"], False, False)
