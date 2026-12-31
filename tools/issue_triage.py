@@ -58,6 +58,8 @@ AREAS = (
     "glm5next",
     "inkling2",
     "qwen35",
+    "qwen4a3b",
+    "ergo",
     "multi-gpu",
     "serve",
     "kv-cache",
