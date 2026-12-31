@@ -27,9 +27,8 @@
 // are equal, which shows that the check reaches its end on what a real run left. Without the captures it skips.
 #pragma once
 
-#include "basalt/platform/system.hpp"
-
-#include <unistd.h>
+#include "basalt/platform/file.hpp"
+#include "basalt/platform/process.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -37,12 +36,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <string>
-#include <system_error>
 #include <vector>
 
 namespace redsupport {
@@ -377,30 +374,35 @@ inline std::string speed_failed_words(const std::string& status) {
     return "the run ended with the status " + status + ": its figures do not count\n";
 }
 
-/// The output of a run that ended with 0: its own words, on stdout and on stderr. The shell runs the program with its
-/// arguments as they are and writes how it ended into a file in a folder of this run, which nothing the program prints can
-/// touch.
-inline std::string speed_capture(const std::vector<std::string>& argv) {
-    std::error_code gone;
-    std::string folder = (std::filesystem::temp_directory_path(gone) / "red-run-XXXXXX").string();   // of this run alone
-    if (gone || mkdtemp(folder.data()) == nullptr) return speed_failed_words("of no folder for it (TMPDIR)");
-    const std::filesystem::path ended = std::filesystem::path(folder) / "status";
-    std::vector<std::string> command = {"/bin/sh", "-c", "\"$@\"; echo $? > \"$0\"", ended.string()};
-    command.insert(command.end(), argv.begin(), argv.end());
-    const std::optional<std::string> out = basalt::platform::capture_output(command, true);
-    std::string status;
-    std::ifstream(ended) >> status;
-    std::filesystem::remove_all(folder, gone);
-    return out && status == "0" ? *out : speed_failed_words(status.empty() ? "of no end" : status);
+/// The output of a run that ended with 0: its own words, on stdout and then on stderr, which passes through a file in the
+/// folder of this run. How the run ended comes from the platform and not from anything the run prints.
+inline std::string speed_capture(const std::vector<std::string>& argv, const std::string& folder) {
+    static int runs = 0;
+    const std::string errors = speed_capture_path(folder, "stderr-" + std::to_string(++runs) + ".txt");
+    basalt::platform::PipedChild run;
+    std::string why, out;
+    if (!basalt::platform::spawn_piped(argv, errors, run, why)) return speed_failed_words("of no start (" + why + ")");
+    basalt::platform::close_fd(run.in_fd);
+    char part[4096];
+    for (int64_t n; (n = basalt::platform::pipe_read(run.out_fd, part, sizeof part)) > 0;) out.append(part, (size_t) n);
+    basalt::platform::close_fd(run.out_fd);
+    const int status = basalt::platform::child_wait(run.child, -1);
+    basalt::platform::child_close(run.child);
+    return status == 0 ? out + speed_read_file(errors) : speed_failed_words(std::to_string(status));
 }
 
-/// The capture's own cases: a run that prints its line and fails says nothing, and one that ends with 0 says its words.
-inline bool speed_capture_cases(std::string& why) {
-    const std::string line = "basalt generate: batched prefill 511 tokens in 900 ms";
-    const auto run = [&](const char* status) {
-        return speed_capture({"/bin/sh", "-c", "printf '%s\\n' \"$1\"; exit " + std::string(status), "sh", line});
-    };
-    if (run("0").find(line) == std::string::npos) why = "a run that ended with 0 gives: " + run("0");
+/// The program as the engine of its own check: it says the line of an engine and ends with the status it is told.
+inline constexpr const char* kEndsWith = "--ends-with=";
+inline constexpr const char* kEngineLine = "basalt generate: batched prefill 511 tokens in 900 ms";
+inline constexpr const char* kEngineErrorLine = "a word on stderr";
+
+/// The capture's own cases: a run that prints its line and fails says nothing but its status, and one that ends with 0
+/// says its words.
+inline bool speed_capture_cases(const char* self, const std::string& folder, std::string& why) {
+    const auto run = [&](const std::string& status) { return speed_capture({self, kEndsWith + status}, folder); };
+    const std::string good = run("0");
+    const size_t line = good.find(kEngineLine), error_line = good.find(kEngineErrorLine);
+    if (line == std::string::npos || error_line == std::string::npos || error_line < line) why = "a run that ended with 0 gives: " + good;
     for (const char* status : {"1", "2", "77", "139"})
         if (run(status) != speed_failed_words(status)) why = "a run that ended with " + std::string(status) + " gives: " + run(status);
     return why.empty();
@@ -448,7 +450,7 @@ inline std::string speed_run(const Speed& row, const char* backend, const std::s
     if (binary == nullptr || pack == nullptr) return "";
     std::string prompt, why;
     if (!speed_prompt_file(row, folder, prompt, why)) return "";
-    const std::string out = speed_capture(speed_argv(binary, pack, prompt, row, backend));
+    const std::string out = speed_capture(speed_argv(binary, pack, prompt, row, backend), folder);
     std::ofstream file(speed_capture_path(folder, std::string(backend) + "-" + std::to_string(number) + ".log"));
     file << out;
     return out;
@@ -647,9 +649,20 @@ inline bool speed_reader_cases(std::string& why) {
 
 /// The whole check of one row: the five subjects the runner runs.
 inline int speed_main(const Speed& row, int argc, char** argv) {
+    const std::string first = argc > 1 ? argv[1] : "";
+    if (first.rfind(kEndsWith, 0) == 0) {   // the engine of the capture's own check
+        std::printf("%s\n", kEngineLine);
+        std::fprintf(stderr, "%s\n", kEngineErrorLine);
+        return std::atoi(first.c_str() + std::strlen(kEndsWith));
+    }
     std::string why;
-    if (!speed_reader_cases(why) || !speed_capture_cases(why)) {
+    if (!speed_reader_cases(why)) {
         std::printf("RED wrong-value: the program's own reader is wrong: %s\n", why.c_str());
+        return 1;
+    }
+    const std::string folder = speed_run_dir();
+    if (!folder.empty() && !speed_capture_cases(argv[0], folder, why)) {
+        std::printf("RED unexpected: the program's own capture is wrong: %s\n", why.c_str());
         return 1;
     }
     const std::string subject = argc > 1 ? argv[1] : "--subject=real";
